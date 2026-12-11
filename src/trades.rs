@@ -150,8 +150,8 @@ impl Ledger {
 
 #[cfg(test)]
 mod tests {
-    use uuid::Uuid;
     use super::*;
+    use uuid::Uuid;
 
     #[test]
     fn trade_journal_and_realized_profit() -> Result<()> {

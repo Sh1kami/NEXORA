@@ -1,0 +1,370 @@
+use reqwest::blocking::{Client, Response};
+use reqwest::{redirect, Url};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::{io::Read, time::Duration};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+const MAX_REPLY: u64 = 2_000_000;
+
+#[derive(Debug, thiserror::Error)]
+pub enum CloudError {
+    #[error("Укажите HTTPS-адрес Apps Script, заканчивающийся на /exec")]
+    InvalidEndpoint,
+    #[error("Сервер недоступен")]
+    Network,
+    #[error("Google запрашивает вход. Проверьте анонимный доступ к веб-приложению")]
+    RequiresLogin,
+    #[error("Некорректный ответ API")]
+    InvalidResponse,
+    #[error("Ник уже занят")]
+    NicknameUnavailable,
+    #[error("Секрет профиля не принят")]
+    Unauthorized,
+    #[error("Сервер занят или достигнута квота")]
+    Busy,
+    #[error("Пакет содержит конфликтующие изменения")]
+    Conflict,
+    #[error("API отклонил запрос")]
+    Rejected,
+    #[error("Невозможно создать или прочитать ключ профиля")]
+    Credential,
+    #[error("Эта база связана с другим профилем")]
+    ProfileAlreadyBound,
+    #[error("Для восстановления начните с пустой локальной базы")]
+    RecoveryRequiresEmptyDatabase,
+    #[error("Неверный код восстановления или повреждённый файл")]
+    RecoveryFile,
+    #[error("Не удалось прочитать или сохранить файл восстановления")]
+    RecoveryIo,
+    #[error(transparent)]
+    Storage(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Ledger(#[from] crate::Error),
+}
+
+pub type Result<T> = std::result::Result<T, CloudError>;
+
+pub struct Secret(Zeroizing<String>);
+
+impl Secret {
+    pub fn generate() -> Result<Self> {
+        let mut bytes = Zeroizing::new([0_u8; 32]);
+        getrandom::fill(bytes.as_mut()).map_err(|_| CloudError::Credential)?;
+        let mut encoded = Zeroizing::new(String::with_capacity(64));
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for byte in bytes.iter().copied() {
+            encoded.push(HEX[(byte >> 4) as usize] as char);
+            encoded.push(HEX[(byte & 15) as usize] as char);
+        }
+        Ok(Self(encoded))
+    }
+
+    pub fn protect(&self) -> Result<Vec<u8>> {
+        crate::vault::protect(self.0.as_bytes()).map_err(|_| CloudError::Credential)
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn unprotect(protected: &[u8]) -> Result<Self> {
+        let plain = crate::vault::unprotect(protected).map_err(|_| CloudError::Credential)?;
+        let encoded = String::from_utf8(plain).map_err(|_| CloudError::Credential)?;
+        Self::from_hex(Zeroizing::new(encoded))
+    }
+
+    pub(crate) fn from_hex(encoded: Zeroizing<String>) -> Result<Self> {
+        if encoded.len() != 64
+            || !encoded
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(CloudError::Credential);
+        }
+        Ok(Self(encoded))
+    }
+}
+
+#[derive(Clone)]
+pub struct Api {
+    client: Client,
+    endpoint: Url,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Identity {
+    pub owner: Uuid,
+    pub nickname: String,
+    pub server: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Change {
+    pub entity: String,
+    pub id: Uuid,
+    pub base: u64,
+    pub deleted: bool,
+    pub data: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Batch {
+    pub revision: u64,
+    pub batch: Uuid,
+    pub changes: Vec<Change>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Pull {
+    pub cursor: u64,
+    pub more: bool,
+    pub batches: Vec<Batch>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RemoteVersion {
+    #[serde(flatten)]
+    pub change: Change,
+    pub revision: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Conflict {
+    pub proposed: Change,
+    pub existing: Option<RemoteVersion>,
+}
+
+#[derive(Debug)]
+pub enum Push {
+    Applied(u64),
+    Conflicts(Vec<Conflict>),
+}
+
+#[derive(Serialize)]
+struct RequestEnvelope<'a, T> {
+    version: u8,
+    action: &'static str,
+    nickname: &'a str,
+    secret: &'a str,
+    #[serde(flatten)]
+    parameters: T,
+}
+
+impl Api {
+    pub fn new(endpoint: &str) -> Result<Self> {
+        let endpoint = parse_endpoint(endpoint)?;
+        let policy = redirect::Policy::custom(|attempt| {
+            let location = attempt.url();
+            if attempt.previous().len() > 2
+                || location.scheme() != "https"
+                || location.host_str() != Some("script.googleusercontent.com")
+                || !location.username().is_empty()
+                || location.password().is_some()
+                || location.port().is_some()
+            {
+                return attempt.stop();
+            }
+            attempt.follow()
+        });
+        let client = Client::builder()
+            .redirect(policy)
+            .timeout(Duration::from_secs(45))
+            .connect_timeout(Duration::from_secs(18))
+            .https_only(true)
+            .build()
+            .map_err(|_| CloudError::Network)?;
+        Ok(Self { client, endpoint })
+    }
+
+    pub fn health(&self) -> Result<()> {
+        let value = decode(
+            self.client
+                .get(self.endpoint.clone())
+                .send()
+                .map_err(|_| CloudError::Network)?,
+        )?;
+        if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true)
+            && value.get("version").and_then(serde_json::Value::as_u64) == Some(1)
+        {
+            Ok(())
+        } else {
+            Err(CloudError::InvalidResponse)
+        }
+    }
+
+    pub fn register(&self, nick: &str, server: &str, secret: &Secret) -> Result<Identity> {
+        parse_ok(self.post(
+            "register",
+            nick,
+            secret,
+            serde_json::json!({ "server": server }),
+        )?)
+    }
+
+    pub fn authenticate(&self, nick: &str, secret: &Secret) -> Result<Identity> {
+        parse_ok(self.post("authenticate", nick, secret, serde_json::json!({}))?)
+    }
+
+    pub fn pull(&self, nick: &str, secret: &Secret, cursor: u64) -> Result<Pull> {
+        parse_ok(self.post("pull", nick, secret, serde_json::json!({ "after": cursor }))?)
+    }
+
+    pub fn push(
+        &self,
+        nick: &str,
+        secret: &Secret,
+        batch: Uuid,
+        changes: &[Change],
+    ) -> Result<Push> {
+        let response = self.post(
+            "push",
+            nick,
+            secret,
+            serde_json::json!({
+                "batch": batch, "changes": changes
+            }),
+        )?;
+        if response.get("error").and_then(serde_json::Value::as_str) == Some("conflict") {
+            let conflicts = response
+                .get("conflicts")
+                .cloned()
+                .ok_or(CloudError::InvalidResponse)?;
+            return serde_json::from_value(conflicts)
+                .map(Push::Conflicts)
+                .map_err(|_| CloudError::InvalidResponse);
+        }
+        #[derive(Deserialize)]
+        struct Receipt {
+            revision: u64,
+        }
+        parse_ok::<Receipt>(response).map(|receipt| Push::Applied(receipt.revision))
+    }
+
+    fn post<T: Serialize>(
+        &self,
+        action: &'static str,
+        nickname: &str,
+        secret: &Secret,
+        parameters: T,
+    ) -> Result<serde_json::Value> {
+        let envelope = RequestEnvelope {
+            version: 1,
+            action,
+            nickname,
+            secret: &secret.0,
+            parameters,
+        };
+        let response = self
+            .client
+            .post(self.endpoint.clone())
+            .json(&envelope)
+            .send()
+            .map_err(|_| CloudError::Network)?;
+        decode(response)
+    }
+}
+
+pub fn parse_endpoint(text: &str) -> Result<Url> {
+    let url = Url::parse(text.trim()).map_err(|_| CloudError::InvalidEndpoint)?;
+    let parts: Vec<_> = url.path_segments().into_iter().flatten().collect();
+    if url.scheme() != "https"
+        || url.host_str() != Some("script.google.com")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || parts.len() != 4
+        || parts[0] != "macros"
+        || parts[1] != "s"
+        || parts[3] != "exec"
+        || parts[2].is_empty()
+        || !parts[2]
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+    {
+        return Err(CloudError::InvalidEndpoint);
+    }
+    Ok(url)
+}
+
+fn decode(response: Response) -> Result<serde_json::Value> {
+    if response.status().is_redirection()
+        || response.status().as_u16() == 401
+        || response.status().as_u16() == 403
+    {
+        return Err(CloudError::RequiresLogin);
+    }
+    if response.status().as_u16() == 429 || response.status().is_server_error() {
+        return Err(CloudError::Busy);
+    }
+    if !response.status().is_success() {
+        return Err(CloudError::InvalidResponse);
+    }
+    let mut body = Vec::new();
+    response
+        .take(MAX_REPLY + 1)
+        .read_to_end(&mut body)
+        .map_err(|_| CloudError::Network)?;
+    if body.len() as u64 > MAX_REPLY {
+        return Err(CloudError::InvalidResponse);
+    }
+    serde_json::from_slice(&body).map_err(|_| CloudError::InvalidResponse)
+}
+
+fn parse_ok<T: DeserializeOwned>(value: serde_json::Value) -> Result<T> {
+    if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+        return serde_json::from_value(value).map_err(|_| CloudError::InvalidResponse);
+    }
+    Err(
+        match value.get("error").and_then(serde_json::Value::as_str) {
+            Some("nickname_unavailable") => CloudError::NicknameUnavailable,
+            Some("unauthorized") => CloudError::Unauthorized,
+            Some("busy" | "temporarily_unavailable") => CloudError::Busy,
+            Some("conflict") => CloudError::Conflict,
+            _ => CloudError::Rejected,
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_accepts_script_execution_urls() {
+        assert!(parse_endpoint("https://script.google.com/macros/s/test_API-1/exec").is_ok());
+        for endpoint in [
+            "http://script.google.com/macros/s/test/exec",
+            "https://script.google.com.evil.invalid/macros/s/test/exec",
+            "https://script.google.com/macros/s/test/dev",
+            "https://script.google.com/macros/s/test/exec?secret=value",
+            "https://id@script.google.com/macros/s/test/exec",
+        ] {
+            assert!(parse_endpoint(endpoint).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "set NEXORA_TEST_API_URL to a real Apps Script deployment"]
+    fn live_health() -> Result<()> {
+        let endpoint =
+            std::env::var("NEXORA_TEST_API_URL").map_err(|_| CloudError::InvalidEndpoint)?;
+        let api = Api::new(&endpoint)?;
+        let response = api
+            .client
+            .get(api.endpoint.clone())
+            .send()
+            .map_err(|error| {
+                eprintln!("Connection diagnosis: {:?}", error.without_url());
+                CloudError::Network
+            })?;
+        let value = decode(response)?;
+        assert_eq!(
+            value.get("version").and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        Ok(())
+    }
+}

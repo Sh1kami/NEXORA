@@ -1,0 +1,620 @@
+use std::collections::BTreeMap;
+
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::cloud::{Api, Change, CloudError, Push, Result};
+use crate::{Error, Ledger};
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Queued {
+    generation: i64,
+    change: Change,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AccountData {
+    server: String,
+    name: String,
+    available: bool,
+    archived: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct EntryData {
+    server: String,
+    kind: i64,
+    amount: String,
+    debit: Option<String>,
+    credit: Option<String>,
+    date: i64,
+    category: String,
+    comment: String,
+    version: i64,
+}
+
+#[derive(Debug, Default)]
+pub struct SyncStatus {
+    pub pending: u64,
+    pub conflicts: u64,
+    pub refreshed: bool,
+}
+
+impl Ledger {
+    pub fn sync_status(&self) -> Result<SyncStatus> {
+        let (pending, conflicts) = self.db.query_row(
+            "SELECT (SELECT COUNT(*) FROM sync_queue),(SELECT COUNT(*) FROM sync_conflicts)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok(SyncStatus {
+            pending,
+            conflicts,
+            refreshed: false,
+        })
+    }
+
+    pub fn sync_once(&mut self) -> Result<SyncStatus> {
+        let Some(auth) = self.cloud_credentials()? else {
+            return self.sync_status();
+        };
+        let profile = &auth.profile;
+        let api = Api::new(&profile.endpoint)?;
+        let identity = self.verify_cloud(&api, &auth)?;
+        let nick = &identity.nickname;
+        let mut refreshed = false;
+
+        for _ in 0..4 {
+            let Some((id, pending)) = self.pending_batch()? else {
+                break;
+            };
+            let changes: Vec<_> = pending.iter().map(|queued| queued.change.clone()).collect();
+            match api.push(nick, &auth.secret, id, &changes)? {
+                Push::Applied(revision) => self.ack_cloud_batch(id, &pending, revision)?,
+                Push::Conflicts(conflicts) => {
+                    if conflicts.is_empty()
+                        || !conflicts.iter().all(|conflict| {
+                            changes.iter().any(|change| {
+                                change.id == conflict.proposed.id
+                                    && change.entity == conflict.proposed.entity
+                            })
+                        })
+                    {
+                        return Err(CloudError::InvalidResponse);
+                    }
+                    let tx = self
+                        .db
+                        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                    for conflict in conflicts {
+                        let proposed = conflict.proposed;
+                        let (revision, remote) = match conflict.existing {
+                            Some(existing)
+                                if existing.change.entity == proposed.entity
+                                    && existing.change.id == proposed.id =>
+                            {
+                                (
+                                    existing.revision,
+                                    serde_json::to_string(&existing.change)
+                                        .map_err(|_| CloudError::InvalidResponse)?,
+                                )
+                            }
+                            Some(_) => return Err(CloudError::InvalidResponse),
+                            None => (0, "null".to_owned()),
+                        };
+                        store_conflict(&tx, &proposed.entity, proposed.id, revision, &remote)?;
+                    }
+                    tx.execute("DELETE FROM sync_pending WHERE id=?1", [id.to_string()])?;
+                    tx.commit()?;
+                }
+            }
+        }
+
+        let mut cursor = profile.cursor;
+        for _ in 0..4 {
+            let page = api.pull(nick, &auth.secret, cursor)?;
+            if page.cursor < cursor || (page.more && page.cursor == cursor) {
+                return Err(CloudError::InvalidResponse);
+            }
+            let tx = self
+                .db
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut previous_revision = cursor;
+            for batch in page.batches {
+                if batch.revision <= previous_revision || batch.revision > page.cursor {
+                    return Err(CloudError::InvalidResponse);
+                }
+                previous_revision = batch.revision;
+                for change in batch.changes {
+                    let id = change.id.to_string();
+                    let head = head(&tx, &change.entity, &id)?;
+                    if batch.revision <= head {
+                        continue;
+                    }
+                    let dirty: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sync_queue WHERE entity=?1 AND id=?2)",
+                        params![change.entity, id],
+                        |row| row.get(0),
+                    )?;
+                    if dirty {
+                        let payload = serde_json::to_string(&change)
+                            .map_err(|_| CloudError::InvalidResponse)?;
+                        store_conflict(&tx, &change.entity, change.id, batch.revision, &payload)?;
+                        continue;
+                    }
+                    apply(&tx, &change, batch.revision)?;
+                    refreshed = true;
+                }
+            }
+            tx.execute(
+                "UPDATE cloud_identity SET cursor=?1 WHERE singleton=1",
+                [page.cursor],
+            )?;
+            tx.commit()?;
+            cursor = page.cursor;
+            if !page.more {
+                break;
+            }
+        }
+        let mut status = self.sync_status()?;
+        status.refreshed = refreshed;
+        Ok(status)
+    }
+
+    fn pending_batch(&mut self) -> Result<Option<(Uuid, Vec<Queued>)>> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let pending: Option<(String, String)> = tx
+            .query_row(
+                "SELECT id,payload FROM sync_pending WHERE singleton=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((id, payload)) = pending {
+            return Ok(Some((
+                Uuid::parse_str(&id).map_err(|_| CloudError::InvalidResponse)?,
+                serde_json::from_str(&payload).map_err(|_| CloudError::InvalidResponse)?,
+            )));
+        }
+        let mut queued = Vec::new();
+        let mut bytes = 0;
+        {
+            let mut statement = tx.prepare(
+                "SELECT q.entity,q.id,q.generation,COALESCE(h.revision,0)
+                 FROM sync_queue q LEFT JOIN sync_heads h ON h.entity=q.entity AND h.id=q.id
+                 LEFT JOIN sync_conflicts c ON c.entity=q.entity AND c.id=q.id
+                 WHERE c.id IS NULL
+                 ORDER BY q.entity,q.id LIMIT 50",
+            )?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                let entity: String = row.get(0)?;
+                let id: String = row.get(1)?;
+                let (deleted, data) = snapshot(&tx, &entity, &id)?;
+                let change = Change {
+                    id: Uuid::parse_str(&id).map_err(|_| CloudError::InvalidResponse)?,
+                    entity,
+                    base: row.get(3)?,
+                    deleted,
+                    data: Some(data),
+                };
+                let size = serde_json::to_vec(&change)
+                    .map_err(|_| CloudError::InvalidResponse)?
+                    .len();
+                if size > 27_000 {
+                    return Err(CloudError::Rejected);
+                }
+                if bytes + size > 28_000 {
+                    break;
+                }
+                bytes += size;
+                queued.push(Queued {
+                    change,
+                    generation: row.get(2)?,
+                });
+            }
+        }
+        if queued.is_empty() {
+            return Ok(None);
+        }
+        let id = Uuid::new_v4();
+        tx.execute(
+            "INSERT INTO sync_pending(singleton,id,payload) VALUES (1,?1,?2)",
+            params![
+                id.to_string(),
+                serde_json::to_string(&queued).map_err(|_| CloudError::InvalidResponse)?
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Some((id, queued)))
+    }
+
+    fn ack_cloud_batch(&mut self, batch: Uuid, queued: &[Queued], revision: u64) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for row in queued {
+            if revision <= row.change.base {
+                return Err(CloudError::InvalidResponse);
+            }
+            let id = row.change.id.to_string();
+            record_head(&tx, &row.change.entity, &id, revision)?;
+            let removed = tx.execute(
+                "DELETE FROM sync_queue WHERE entity=?1 AND id=?2 AND generation=?3",
+                params![row.change.entity, id, row.generation],
+            )?;
+            if removed == 1 && row.change.entity == "transactions" {
+                tx.execute("DELETE FROM outbox WHERE entry_id=?1", [&id])?;
+            }
+        }
+        tx.execute("DELETE FROM sync_pending WHERE id=?1", [batch.to_string()])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn cloud_conflicts(&self) -> Result<Vec<CloudConflict>> {
+        let mut statement = self
+            .db
+            .prepare("SELECT entity,id,revision,remote FROM sync_conflicts ORDER BY entity,id")?;
+        let rows = statement.query_map([], |row| {
+            Ok(CloudConflict {
+                entity: row.get(0)?,
+                id: row.get(1)?,
+                revision: row.get(2)?,
+                remote: row.get(3)?,
+                local: String::new(),
+            })
+        })?;
+        let mut conflicts = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        for conflict in &mut conflicts {
+            let (deleted, data) = snapshot(&self.db, &conflict.entity, &conflict.id)?;
+            conflict.local = serde_json::to_string_pretty(&serde_json::json!({
+                "deleted": deleted,
+                "data": data
+            }))
+            .map_err(|_| CloudError::InvalidResponse)?;
+        }
+        Ok(conflicts)
+    }
+
+    pub fn resolve_cloud_conflict(
+        &mut self,
+        conflict: &CloudConflict,
+        keep_local: bool,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let remote: String = tx
+            .query_row(
+                "SELECT remote FROM sync_conflicts WHERE entity=?1 AND id=?2 AND revision=?3",
+                params![conflict.entity, conflict.id, conflict.revision],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(CloudError::Conflict)?;
+        if keep_local {
+            record_head(&tx, &conflict.entity, &conflict.id, conflict.revision)?;
+        } else {
+            let entry: Change = serde_json::from_str(&remote).map_err(|_| CloudError::Rejected)?;
+            apply(&tx, &entry, conflict.revision)?;
+        }
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE entity=?1 AND id=?2",
+            params![conflict.entity, conflict.id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+pub struct CloudConflict {
+    pub entity: String,
+    pub id: String,
+    pub revision: u64,
+    pub remote: String,
+    pub local: String,
+}
+
+fn snapshot(tx: &Connection, entity: &str, id: &str) -> Result<(bool, serde_json::Value)> {
+    let (deleted, data) = match entity {
+        "accounts" => {
+            let data = tx.query_row(
+                "SELECT server,name,available,archived FROM accounts WHERE id=?1",
+                [id],
+                |row| {
+                    Ok(AccountData {
+                        server: row.get(0)?,
+                        name: row.get(1)?,
+                        available: row.get(2)?,
+                        archived: row.get(3)?,
+                    })
+                },
+            )?;
+            (false, serde_json::to_value(data))
+        }
+        "transactions" => {
+            let (deleted, data) = tx.query_row(
+                "SELECT server,kind,amount,debit,credit,date,category,comment,version,voided FROM entries WHERE id=?1",
+                [id], |row| Ok((row.get(9)?, EntryData {
+                    server: row.get(0)?, kind: row.get(1)?, amount: row.get::<_, i64>(2)?.to_string(),
+                    debit: row.get(3)?, credit: row.get(4)?, date: row.get(5)?,
+                    category: row.get(6)?, comment: row.get(7)?, version: row.get(8)?,
+                })),
+            )?;
+            (deleted, serde_json::to_value(data))
+        }
+        _ => return Err(CloudError::InvalidResponse),
+    };
+    Ok((deleted, data.map_err(|_| CloudError::InvalidResponse)?))
+}
+
+fn head(tx: &Transaction<'_>, entity: &str, id: &str) -> Result<u64> {
+    Ok(tx
+        .query_row(
+            "SELECT revision FROM sync_heads WHERE entity=?1 AND id=?2",
+            params![entity, id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+fn record_head(tx: &Transaction<'_>, entity: &str, id: &str, revision: u64) -> Result<()> {
+    tx.execute(
+        "INSERT INTO sync_heads(entity,id,revision) VALUES (?1,?2,?3)
+         ON CONFLICT(entity,id) DO UPDATE SET revision=excluded.revision",
+        params![entity, id, revision],
+    )?;
+    Ok(())
+}
+
+fn store_conflict(
+    tx: &Transaction<'_>,
+    entity: &str,
+    id: Uuid,
+    revision: u64,
+    remote: &str,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO sync_conflicts(entity,id,revision,remote) VALUES (?1,?2,?3,?4)
+         ON CONFLICT(entity,id) DO UPDATE SET revision=excluded.revision,remote=excluded.remote
+         WHERE excluded.revision>=sync_conflicts.revision",
+        params![entity, id.to_string(), revision, remote],
+    )?;
+    Ok(())
+}
+
+fn apply(tx: &Transaction<'_>, change: &Change, revision: u64) -> Result<()> {
+    let id = change.id.to_string();
+    match change.entity.as_str() {
+        "accounts" if !change.deleted => {
+            let account: AccountData =
+                serde_json::from_value(change.data.clone().ok_or(CloudError::InvalidResponse)?)
+                    .map_err(|_| CloudError::InvalidResponse)?;
+            if account.server.is_empty() || account.name.is_empty() {
+                return Err(CloudError::InvalidResponse);
+            }
+            let changed = tx.execute(
+                "INSERT INTO accounts(id,server,name,available,archived) VALUES (?1,?2,?3,?4,?5)
+                 ON CONFLICT(id) DO UPDATE SET name=excluded.name,available=excluded.available,
+                 archived=excluded.archived WHERE accounts.server=excluded.server",
+                params![
+                    id,
+                    account.server,
+                    account.name,
+                    account.available,
+                    account.archived
+                ],
+            )?;
+            if changed != 1 {
+                return Err(CloudError::InvalidResponse);
+            }
+        }
+        "transactions" => apply_entry(tx, change, &id)?,
+        _ => return Err(CloudError::InvalidResponse),
+    }
+    record_head(tx, &change.entity, &id, revision)?;
+    tx.execute(
+        "DELETE FROM sync_queue WHERE entity=?1 AND id=?2",
+        params![change.entity, id],
+    )?;
+    if change.entity == "transactions" {
+        tx.execute("DELETE FROM outbox WHERE entry_id=?1", [&id])?;
+    }
+    Ok(())
+}
+
+fn apply_entry(tx: &Transaction<'_>, change: &Change, id: &str) -> Result<()> {
+    let previous = tx
+        .query_row(
+            "SELECT server,amount,debit,credit,voided FROM entries WHERE id=?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, bool>(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let new: Option<EntryData> = if change.deleted {
+        None
+    } else {
+        Some(
+            serde_json::from_value(change.data.clone().ok_or(CloudError::InvalidResponse)?)
+                .map_err(|_| CloudError::InvalidResponse)?,
+        )
+    };
+    let server = match (&previous, &new) {
+        (Some(row), Some(data)) if row.0 != data.server => return Err(CloudError::InvalidResponse),
+        (_, Some(data)) => &data.server,
+        (Some(row), _) => &row.0,
+        (None, None) => return Ok(()),
+    };
+    let mut moves = BTreeMap::<&str, i128>::new();
+    if let Some((_, amount, debit, credit, false)) = &previous {
+        track(
+            &mut moves,
+            debit.as_deref(),
+            credit.as_deref(),
+            -i128::from(*amount),
+        );
+    }
+    let mut amount = 0_i64;
+    if let Some(data) = &new {
+        amount = data
+            .amount
+            .parse()
+            .map_err(|_| CloudError::InvalidResponse)?;
+        let shape = (data.debit.is_some(), data.credit.is_some());
+        let valid = match data.kind {
+            1 | 2 | 5 | 9 => shape == (false, true),
+            3 | 4 | 11 => shape == (true, false),
+            6..=8 => shape == (true, true),
+            10 => shape.0 ^ shape.1,
+            _ => false,
+        };
+        if amount <= 0 || data.version <= 0 || data.debit == data.credit || !valid {
+            return Err(CloudError::InvalidResponse);
+        }
+        track(
+            &mut moves,
+            data.debit.as_deref(),
+            data.credit.as_deref(),
+            i128::from(amount),
+        );
+    }
+    for (account, delta) in moves {
+        let balance: i64 = tx
+            .query_row(
+                "SELECT balance FROM accounts WHERE server=?1 AND id=?2",
+                params![server, account],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(Error::AccountUnavailable)?;
+        let balance = i64::try_from(i128::from(balance) + delta).map_err(|_| Error::Overflow)?;
+        tx.execute(
+            "UPDATE accounts SET balance=?1 WHERE id=?2",
+            params![balance, account],
+        )?;
+    }
+    if previous.is_some() {
+        tx.execute(
+            "INSERT INTO entry_revisions(entry,version,amount,debit,credit,date,category,comment,voided)
+             SELECT id,version,amount,debit,credit,date,category,comment,voided FROM entries WHERE id=?1
+             ON CONFLICT(entry,version) DO NOTHING",
+            [id],
+        )?;
+    }
+    if let Some(data) = new {
+        tx.execute(
+            "INSERT INTO entries(id,server,kind,amount,debit,credit,date,category,comment,version)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+             ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,amount=excluded.amount,
+             debit=excluded.debit,credit=excluded.credit,date=excluded.date,category=excluded.category,
+             comment=excluded.comment,version=MAX(entries.version+1,excluded.version),
+             modified=unixepoch(),voided=0",
+            params![id,data.server,data.kind,amount,data.debit,data.credit,data.date,data.category,data.comment,data.version],
+        )?;
+    } else {
+        tx.execute(
+            "UPDATE entries SET voided=1,version=version+1,modified=unixepoch() WHERE id=?1",
+            [id],
+        )?;
+    }
+    Ok(())
+}
+
+fn track<'a>(
+    moves: &mut BTreeMap<&'a str, i128>,
+    debit: Option<&'a str>,
+    credit: Option<&'a str>,
+    amount: i128,
+) {
+    if let Some(debit) = debit {
+        *moves.entry(debit).or_default() -= amount;
+    }
+    if let Some(credit) = credit {
+        *moves.entry(credit).or_default() += amount;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Entry, Kind};
+
+    #[test]
+    fn acknowledge_preserves_concurrent_local_edit() -> Result<()> {
+        let mut ledger = Ledger::open(":memory:")?;
+        let bank = ledger.create_account("QA", "Банк", true)?;
+        let entry = Entry {
+            id: Uuid::new_v4(),
+            server: "QA",
+            kind: Kind::Income,
+            amount: 500,
+            debit: None,
+            credit: Some(&bank),
+            date: 0,
+            category: "",
+            comment: "",
+        };
+        ledger.post(&entry)?;
+        let (batch, queued) = ledger.pending_batch()?.unwrap();
+        ledger.revise_entry("QA", entry.id, 1, Some((750, "", "")))?;
+        assert_eq!(ledger.pending_batch()?.unwrap().0, batch);
+        ledger.ack_cloud_batch(batch, &queued, 1)?;
+        assert_eq!(ledger.sync_status()?.pending, 1);
+        let (_, next) = ledger.pending_batch()?.unwrap();
+        assert_eq!(next[0].change.base, 1);
+        assert_eq!(ledger.balance("QA", &bank)?, 750);
+        Ok(())
+    }
+
+    #[test]
+    fn restored_journal_reapplies_delta_instead_of_crediting_twice() -> Result<()> {
+        let mut ledger = Ledger::open(":memory:")?;
+        let account = Uuid::new_v4();
+        let income = Uuid::new_v4();
+        let mut change = Change {
+            entity: "transactions".into(),
+            id: income,
+            base: 0,
+            deleted: false,
+            data: Some(
+                serde_json::json!({ "server": "QA","kind": 2,"amount": "500","debit": null,
+                "credit": account,"date": 0,"category": "","comment": "","version": 1 }),
+            ),
+        };
+        let tx = ledger.db.transaction()?;
+        apply(
+            &tx,
+            &Change {
+                entity: "accounts".into(),
+                id: account,
+                base: 0,
+                deleted: false,
+                data: Some(
+                    serde_json::json!({ "server": "QA","name": "Банк","available": true,"archived": false }),
+                ),
+            },
+            1,
+        )?;
+        apply(&tx, &change, 1)?;
+        apply(&tx, &change, 2)?;
+        change.deleted = true;
+        apply(&tx, &change, 3)?;
+        apply(&tx, &change, 4)?;
+        tx.commit()?;
+        assert_eq!(ledger.balance("QA", &account.to_string())?, 0);
+        assert_eq!(ledger.sync_status()?.pending, 0);
+        Ok(())
+    }
+}

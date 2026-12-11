@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 mod dashboard;
 mod deposit_panel;
+mod sync_panel;
 mod widgets;
 use widgets::WidgetWindow;
 
@@ -58,10 +59,11 @@ enum Page {
     Trades,
     Farm,
     Widgets,
+    Settings,
 }
 
 impl Page {
-    const ALL: [(Self, &'static str); 7] = [
+    const ALL: [(Self, &'static str); 8] = [
         (Self::Home, "Главная"),
         (Self::Accounts, "Счета"),
         (Self::History, "История"),
@@ -69,6 +71,7 @@ impl Page {
         (Self::Trades, "Перекуп"),
         (Self::Farm, "Фарм"),
         (Self::Widgets, "Виджеты"),
+        (Self::Settings, "Настройки"),
     ];
 }
 
@@ -89,6 +92,7 @@ struct App {
     revision: Option<RevisionForm>,
     history_search: String,
     deposit_panel: deposit_panel::DepositsPanel,
+    sync_panel: sync_panel::SyncPanel,
     server: String,
     active_server: String,
     accounts: Vec<Account>,
@@ -132,6 +136,7 @@ impl App {
             revision: None,
             history_search: String::new(),
             deposit_panel: Default::default(),
+            sync_panel: Default::default(),
             server: active_server.clone(),
             active_server,
             accounts: Vec::new(),
@@ -184,6 +189,7 @@ impl App {
     }
 
     fn reload(&mut self) {
+        self.sync_panel.changed();
         self.reload_timeline();
         if let Err(error) = self.deposit_panel.load(&self.ledger, &self.active_server) {
             self.status = error.to_string();
@@ -939,6 +945,13 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if self.sync_panel.tick(ctx, &self.ledger) {
+            if let Ok(Some(server)) = self.ledger.active_server() {
+                self.active_server = server.clone();
+                self.server = server;
+            }
+            self.reload();
+        }
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -988,6 +1001,9 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.active_server.is_empty() {
                 ui.label("Введите название сервера Majestic RP.");
+                if self.sync_panel.show(ui, &mut self.ledger, "") {
+                    self.reload();
+                }
                 return;
             }
             egui::ScrollArea::vertical()
@@ -1010,6 +1026,14 @@ impl eframe::App for App {
                         Page::Trades => self.show_trades(ui),
                         Page::Farm => self.show_farm(ui),
                         Page::Widgets => self.show_widget_options(ui),
+                        Page::Settings => {
+                            if self
+                                .sync_panel
+                                .show(ui, &mut self.ledger, &self.active_server)
+                            {
+                                self.reload();
+                            }
+                        }
                     }
                     if !self.status.is_empty() {
                         ui.separator();
@@ -1064,7 +1088,13 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "NEXORA",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size([1000.0, 720.0]),
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([1000.0, 720.0])
+                .with_icon(egui::IconData {
+                    rgba: include_bytes!("../packaging/nexora.rgba").to_vec(),
+                    width: 48,
+                    height: 48,
+                }),
             ..Default::default()
         },
         Box::new(|context| {
@@ -1073,7 +1103,10 @@ fn main() -> eframe::Result {
             visuals.window_fill = Color32::from_rgb(27, 27, 38);
             visuals.selection.bg_fill = Color32::from_rgb(95, 68, 172);
             context.egui_ctx.set_visuals(visuals);
-            Ok(Box::new(App::new(Ledger::open(data_path()?)?)?))
+            let path = data_path()?;
+            let mut app = App::new(Ledger::open(&path)?)?;
+            app.sync_panel.use_path(path);
+            Ok(Box::new(app))
         }),
     )
 }

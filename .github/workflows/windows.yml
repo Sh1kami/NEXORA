@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update
-      - run: cargo test --all-targets
+      - run: cargo test --locked --all-targets
       - run: ./packaging/build.ps1
       - uses: actions/upload-artifact@v4
         with:

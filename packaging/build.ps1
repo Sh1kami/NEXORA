@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 Push-Location $project
 try {
-    cargo build --release --target $Target
+    cargo build --locked --release --target $Target
     if ($LASTEXITCODE -ne 0) { throw 'Сборка Rust завершилась ошибкой.' }
 
     New-Item -ItemType Directory -Force dist | Out-Null

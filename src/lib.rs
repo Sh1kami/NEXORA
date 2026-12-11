@@ -52,11 +52,17 @@ pub struct Entry<'a> {
 }
 
 mod analytics;
+pub mod cloud;
+mod cloud_profile;
+mod cloud_sync;
+pub use cloud_profile::CloudProfile;
+pub use cloud_sync::{CloudConflict, SyncStatus};
 mod deposits;
 pub use analytics::Day;
 pub use deposits::{Deposit, DepositTerms};
 mod farm;
 mod finance;
+mod recovery;
 mod revisions;
 pub mod vault;
 pub use farm::{FarmSession, FarmState};
@@ -101,7 +107,7 @@ impl Ledger {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=7).contains(&version) {
+        if !(0..=8).contains(&version) {
             return Err(rusqlite::Error::InvalidQuery.into());
         }
         if version == 0 {
@@ -124,6 +130,9 @@ impl Ledger {
         }
         if version < 7 {
             tx.execute_batch(include_str!("schema_v7.sql"))?;
+        }
+        if version < 8 {
+            tx.execute_batch(include_str!("schema_v8.sql"))?;
         }
         tx.commit()?;
         Ok(Self { db })
