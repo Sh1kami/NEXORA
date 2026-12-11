@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 mod dashboard;
 mod deposit_panel;
+mod players;
 mod reconcile_panel;
 mod sync_panel;
 #[cfg(windows)]
@@ -62,17 +63,23 @@ enum Page {
     Trades,
     Farm,
     Widgets,
+    Achievements,
+    Players,
+    Rankings,
     Settings,
 }
 
 impl Page {
-    const ALL: [(Self, &'static str); 8] = [
+    const ALL: [(Self, &'static str); 11] = [
         (Self::Home, "Главная"),
         (Self::Accounts, "Счета"),
         (Self::History, "История"),
         (Self::Goals, "Цели"),
         (Self::Trades, "Перекуп"),
         (Self::Farm, "Фарм"),
+        (Self::Achievements, "Достижения"),
+        (Self::Players, "Игроки"),
+        (Self::Rankings, "Рейтинги"),
         (Self::Widgets, "Виджеты"),
         (Self::Settings, "Настройки"),
     ];
@@ -92,11 +99,13 @@ struct App {
     page: Page,
     timeline: Vec<Day>,
     period: i64,
+    achievements: Vec<nexora::Achievement>,
     revision: Option<RevisionForm>,
     history_search: String,
     deposit_panel: deposit_panel::DepositsPanel,
     reconcile_panel: reconcile_panel::ReconcilePanel,
     sync_panel: sync_panel::SyncPanel,
+    players: players::Players,
     server: String,
     active_server: String,
     accounts: Vec<Account>,
@@ -149,11 +158,13 @@ impl App {
             page: Page::Home,
             timeline: Vec::new(),
             period: 30,
+            achievements: Vec::new(),
             revision: None,
             history_search: String::new(),
             deposit_panel: Default::default(),
             reconcile_panel,
             sync_panel: Default::default(),
+            players: Default::default(),
             server: active_server.clone(),
             active_server,
             accounts: Vec::new(),
@@ -216,6 +227,10 @@ impl App {
 
     fn reload(&mut self) {
         self.sync_panel.changed();
+        match self.ledger.achievements(&self.active_server, unix_time()) {
+            Ok(achievements) => self.achievements = achievements,
+            Err(error) => self.status = error.to_string(),
+        }
         self.reload_timeline();
         if let Err(error) = self.deposit_panel.load(&self.ledger, &self.active_server) {
             self.status = error.to_string();
@@ -1135,7 +1150,31 @@ impl eframe::App for App {
                         Page::Trades => self.show_trades(ui),
                         Page::Farm => self.show_farm(ui),
                         Page::Widgets => self.show_widget_options(ui),
+                        Page::Achievements => {
+                            ui.heading("Достижения");
+                            let completed = self
+                                .achievements
+                                .iter()
+                                .filter(|item| item.completed())
+                                .count();
+                            ui.label(format!(
+                                "Открыто {completed} из {}",
+                                self.achievements.len()
+                            ));
+                            for item in &self.achievements {
+                                let progress = (item.progress.max(0) as f64 / item.target as f64)
+                                    .min(1.0) as f32;
+                                ui.group(|ui| {
+                                    ui.strong(&item.name);
+                                    ui.label(item.category);
+                                    ui.add(egui::ProgressBar::new(progress).show_percentage());
+                                });
+                            }
+                        }
+                        Page::Players => self.players.show(ui, false),
+                        Page::Rankings => self.players.show(ui, true),
                         Page::Settings => {
+                            self.players.privacy(ui);
                             #[cfg(windows)]
                             self.tray_option(ui);
                             if self
@@ -1216,6 +1255,7 @@ fn main() -> eframe::Result {
             context.egui_ctx.set_visuals(visuals);
             let path = data_path()?;
             let mut app = App::new(Ledger::open(&path)?)?;
+            app.players.use_database(path.clone());
             app.sync_panel.use_path(path);
             #[cfg(windows)]
             match tray::Tray::new(&context.egui_ctx) {

@@ -19,7 +19,7 @@ function initialize() {
   const schema = {
     Users: ['nickname_key', 'nickname', 'server', 'owner_id', 'secret_hash'],
     SyncChanges: ['owner_id', 'batch_id', 'digest', 'changes_json'],
-    SchemaVersions: ['version']
+    SchemaVersions: ['version'], PublicProfiles: ['owner_id', 'options_json']
   };
   for (const [name, header] of Object.entries(schema)) {
     const tab = sheet.getSheetByName(name) || sheet.insertSheet(name);
@@ -95,6 +95,11 @@ function dispatch_(db, request) {
     return { ok: true, owner, nickname: JSON.parse(person[1]), server: JSON.parse(person[2]) };
   }
   const log = db.getSheetByName('SyncChanges');
+  if (request.action === 'privacy_get') return { ok: true, options: privacy_(db, owner) };
+  if (request.action === 'privacy_set') return savePrivacy_(db, owner, request.options);
+  if (request.action === 'players' || request.action === 'rankings') {
+    return publicDirectory_(db, users, log, owner, request);
+  }
   if (request.action === 'pull') return pull_(log, owner, request.after);
   if (request.action === 'push') return push_(log, owner, request);
   return { ok: false, error: 'unknown_action' };
@@ -194,4 +199,151 @@ function digest_(text) {
 
 function response_(result) {
   return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
+}
+
+const PUBLIC_METRICS = [
+  'capital', 'available', 'earnings', 'expense', 'farm', 'hourly',
+  'trade', 'goals', 'achievements', 'farmSeconds'
+];
+
+function privacy_(db, owner) {
+  const tab = db.getSheetByName('PublicProfiles');
+  if (!tab) return {};
+  const row = rows_(tab, 2).find(item => item[0] === owner);
+  return row ? JSON.parse(row[1]) : {};
+}
+
+function savePrivacy_(db, owner, options) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)
+      || Object.keys(options).some(key => !PUBLIC_METRICS.includes(key) || typeof options[key] !== 'boolean')) {
+    return { ok: false, error: 'invalid_options' };
+  }
+  const tab = db.getSheetByName('PublicProfiles');
+  if (!tab) return { ok: false, error: 'not_initialized' };
+  const row = rows_(tab, 2).findIndex(item => item[0] === owner);
+  const payload = JSON.stringify(options);
+  if (row < 0) tab.appendRow([owner, payload]);
+  else tab.getRange(row + 2, 2, 1, 1).setValue(payload);
+  SpreadsheetApp.flush();
+  return { ok: true, options };
+}
+
+function publicDirectory_(db, users, log, owner, request) {
+  const days = { day: 1, week: 7, month: 30, all: null };
+  const period = request.period || 'all';
+  if (!Object.prototype.hasOwnProperty.call(days, period)) return { ok: false, error: 'invalid_period' };
+  const serverFilter = typeof request.server === 'string' ? request.server.trim().toLowerCase() : '';
+  const metric = request.metric;
+  const ranking = request.action === 'rankings';
+  if (ranking && !PUBLIC_METRICS.includes(metric)) return { ok: false, error: 'invalid_metric' };
+  const offset = request.offset === undefined ? 0 : request.offset;
+  if (!Number.isSafeInteger(offset) || offset < 0) return { ok: false, error: 'invalid_cursor' };
+  const directory = rows_(users, 5).map(row => ({
+    nickname: JSON.parse(row[1]), server: JSON.parse(row[2]), owner: row[3], entities: new Map(),
+  })).filter(player => !serverFilter || player.server.toLowerCase() === serverFilter);
+  const lookup = new Map(directory.map(player => [player.owner, player]));
+  const profileSheet = db.getSheetByName('PublicProfiles');
+  const settings = new Map(profileSheet ? rows_(profileSheet, 2).map(row => [row[0], JSON.parse(row[1])]) : []);
+  for (const row of rows_(log, 4)) {
+    const player = lookup.get(row[0]);
+    if (!player || !settings.has(row[0])) continue;
+    for (const item of JSON.parse(row[3])) {
+      const key = item.entity + '/' + item.id;
+      if (item.deleted) player.entities.delete(key);
+      else if (item.data && item.data.server === player.server) player.entities.set(key, item);
+    }
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const since = days[period] === null ? 0 : (Math.floor(now / 86400) - days[period] + 1) * 86400;
+  const players = [];
+  for (const player of directory) {
+    const options = settings.get(player.owner) || {};
+    if (ranking && options[metric] !== true) continue;
+    const totals = publicTotals_(player.entities, since);
+    const stats = {};
+    for (const key of PUBLIC_METRICS) {
+      if (options[key] === true) stats[key] = totals[key].toString();
+    }
+    players.push({ nickname: player.nickname, server: player.server, self: owner === player.owner, stats });
+  }
+  players.sort((a,b) => {
+    if (ranking) {
+      const left = BigInt(a.stats[metric]), right = BigInt(b.stats[metric]);
+      if (left !== right) return left > right ? -1 : 1;
+    }
+    return a.nickname.localeCompare(b.nickname);
+  });
+  return { ok: true, players: players.slice(offset, offset + 50), more: offset + 50 < players.length };
+}
+
+function integer_(value) {
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return BigInt(value);
+  if (typeof value === 'string' && /^-?[0-9]{1,19}$/.test(value)) return BigInt(value);
+  return 0n;
+}
+
+function publicTotals_(changes, since) {
+  const result = Object.fromEntries(PUBLIC_METRICS.map(key => [key, 0n]));
+  const accounts = new Map(), transactions = new Map(), costs = new Set(), farmCosts = new Set();
+  for (const item of changes.values()) {
+    if (item.entity === 'accounts') accounts.set(item.id, item.data);
+    if (item.entity === 'transactions') transactions.set(item.id, item.data);
+    if (item.entity === 'trades' && Array.isArray(item.data.costs)) {
+      for (const id of item.data.costs) costs.add(id);
+    }
+  }
+  const net = entry => entry.kind === 2 ? integer_(entry.amount) :
+    entry.kind === 3 ? -integer_(entry.amount) : 0n;
+  const date = entry => Number.isSafeInteger(entry.date) && entry.date >= since;
+  let deals = 0n, positiveDeals = 0n, expensiveGoals = 0n, sessions = 0n;
+  for (const item of changes.values()) {
+    const data = item.data;
+    if (item.entity === 'trades' && transactions.has(data.purchase) && transactions.has(data.sale)) {
+      const sale = transactions.get(data.sale);
+      if (!date(sale)) continue;
+      let profit = integer_(sale.amount) - integer_(transactions.get(data.purchase).amount);
+      for (const id of new Set(Array.isArray(data.costs) ? data.costs : [])) {
+        if (transactions.has(id)) profit -= integer_(transactions.get(id).amount);
+      }
+      deals += 1n;
+      if (profit > 0n) positiveDeals += 1n;
+      result.trade += profit;
+    } else if (item.entity === 'goals' && transactions.has(data.purchase) && date(transactions.get(data.purchase))) {
+      result.goals += 1n;
+      if (integer_(data.price) > 10000000n) expensiveGoals += 1n;
+    } else if (item.entity === 'farmSessions' && data.state === 2 && Number.isSafeInteger(data.ended) && data.ended >= since) {
+      sessions += 1n;
+      result.farmSeconds += integer_(data.active_seconds);
+      for (const id of Array.isArray(data.entries) ? data.entries : []) {
+        if (transactions.has(id) && !farmCosts.has(id)) {
+          result.farm += net(transactions.get(id));
+          farmCosts.add(id);
+        }
+      }
+    }
+  }
+  for (const [id, entry] of transactions) {
+    const amount = integer_(entry.amount);
+    if (amount <= 0n) continue;
+    for (const [account, direction] of [[entry.debit, -1n], [entry.credit, 1n]]) {
+      if (!accounts.has(account)) continue;
+      result.capital += amount * direction;
+      if (accounts.get(account).available === true && accounts.get(account).archived !== true) result.available += amount * direction;
+    }
+    if (!date(entry)) continue;
+    if (entry.kind === 2 || entry.kind === 9) result.earnings += amount;
+    if ((entry.kind === 3 && !costs.has(id)) || entry.kind === 11) {
+      result.expense += amount;
+      result.earnings -= amount;
+    }
+  }
+  result.earnings += result.trade;
+  if (result.farmSeconds > 0n) result.hourly = result.farm * 3600n / result.farmSeconds;
+  const reached = (value, thresholds) => BigInt(thresholds.filter(target => value >= target).length);
+  result.achievements =
+    reached(result.capital, [1n,5n,10n,25n,50n,100n].map(x => x * 1000000n)) +
+    reached(sessions, [1n]) + reached(result.farmSeconds, [10n,50n,100n,500n].map(x => x * 3600n)) +
+    reached(result.farm, [1000000n]) + reached(positiveDeals, [1n]) + reached(deals, [10n,50n,100n]) +
+    reached(result.trade, [1000000n,10000000n]) + reached(result.goals, [1n,5n,10n]) + reached(expensiveGoals, [1n]);
+  return result;
 }

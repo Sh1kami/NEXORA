@@ -17,6 +17,7 @@ function fixture() {
         appendRow: row => rows.push(row),
         getRange(row, col, count, width) {
           return {
+            setValue: value => { rows[row - 1][col - 1] = value; },
             getValues: () => rows.slice(row - 1, row - 1 + count)
               .map(cells => cells.slice(col - 1, col - 1 + width))
           };
@@ -87,4 +88,25 @@ test('retry keeps the revision and conflicting versions are returned', () => {
   const conflict = call('push', { ...push, batch: randomUUID() });
   assert.equal(conflict.error, 'conflict');
   assert.equal(conflict.conflicts[0].existing.revision, 1);
+});
+
+test('directory and rankings apply opt-in privacy and exclude opening balances from earnings', () => {
+  const call = fixture();
+  call('register', alice);
+  call('register', bob);
+  const account = randomUUID();
+  const accountChange = { entity: 'accounts', id: account, base: 0, deleted: false,
+    data: { server: 'Alpha', available: true, name: 'private-account' } };
+  const income = (kind, amount) => ({ entity: 'transactions', id: randomUUID(), base: 0, deleted: false,
+    data: { server: 'Alpha', kind, amount, credit: account, date: 1, comment: 'private-detail' } });
+  assert.equal(call('push', { ...alice, batch: randomUUID(), changes: [accountChange, income(1, '700'), income(2, '300')] }).ok, true);
+  const before = call('players', bob).players.find(player => player.nickname === 'Alice');
+  assert.deepEqual(before.stats, {});
+  assert.equal(call('privacy_set', { ...alice, options: { capital: true, earnings: true } }).ok, true);
+  const ranked = call('rankings', { ...bob, metric: 'earnings' }).players;
+  assert.equal(ranked.length, 1);
+  assert.deepEqual(ranked[0].stats, { capital: '1000', earnings: '300' });
+  assert.doesNotMatch(JSON.stringify(ranked), /private-account|private-detail/);
+  assert.equal(call('privacy_set', { ...alice, options: { capital: false } }).ok, true);
+  assert.deepEqual(call('rankings', { ...bob, metric: 'capital' }).players, []);
 });

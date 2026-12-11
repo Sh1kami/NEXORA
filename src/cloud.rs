@@ -368,3 +368,61 @@ mod tests {
         Ok(())
     }
 }
+#[derive(Deserialize)]
+pub struct PublicPlayer {
+    pub nickname: String,
+    pub server: String,
+    #[serde(rename = "self")]
+    pub current_user: bool,
+    pub stats: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+pub struct Directory {
+    pub players: Vec<PublicPlayer>,
+    pub more: bool,
+}
+
+pub type Privacy = std::collections::BTreeMap<String, bool>;
+
+impl crate::Ledger {
+    pub fn public_directory(
+        &self,
+        rank: Option<&str>,
+        server: &str,
+        period: &str,
+        offset: usize,
+    ) -> Result<Directory> {
+        let auth = self.cloud_credentials()?.ok_or(CloudError::Unauthorized)?;
+        let api = Api::new(&auth.profile.endpoint)?;
+        parse_ok(api.post(
+            if rank.is_some() { "rankings" } else { "players" }, &auth.profile.nickname, &auth.secret,
+            serde_json::json!({ "metric": rank, "server": server, "period": period, "offset": offset }),
+        )?)
+    }
+
+    pub fn public_privacy(&self, options: Option<Privacy>) -> Result<Privacy> {
+        #[derive(Deserialize)]
+        struct Reply {
+            options: Privacy,
+        }
+        let auth = self.cloud_credentials()?.ok_or(CloudError::Unauthorized)?;
+        let api = Api::new(&auth.profile.endpoint)?;
+        let response = if let Some(options) = options {
+            api.post(
+                "privacy_set",
+                &auth.profile.nickname,
+                &auth.secret,
+                serde_json::json!({"options": options}),
+            )?
+        } else {
+            api.post(
+                "privacy_get",
+                &auth.profile.nickname,
+                &auth.secret,
+                serde_json::json!({}),
+            )?
+        };
+        parse_ok::<Reply>(response).map(|reply| reply.options)
+    }
+}

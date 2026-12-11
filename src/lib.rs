@@ -55,6 +55,8 @@ pub struct Entry<'a> {
     pub comment: &'a str,
 }
 
+mod achievements;
+pub use achievements::Achievement;
 mod analytics;
 mod backups;
 pub mod cloud;
