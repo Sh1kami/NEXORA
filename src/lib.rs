@@ -1,0 +1,320 @@
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use uuid::Uuid;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("Недопустимая запись журнала")]
+    InvalidEntry,
+    #[error("Счёт недоступен на этом сервере")]
+    AccountUnavailable,
+    #[error("Идентификатор операции уже использован")]
+    DuplicateId,
+    #[error("Переполнение денежной суммы")]
+    Overflow,
+    #[error("Сверка требует подтверждения причины")]
+    ReconciliationRequired,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[repr(i64)]
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Opening = 1,
+    Income,
+    Expense,
+    InventoryPurchase,
+    InventorySale,
+    Transfer,
+    DepositIn,
+    DepositOut,
+    Interest,
+    Adjustment,
+    GoalPurchase,
+}
+
+pub struct Entry<'a> {
+    pub id: Uuid,
+    pub server: &'a str,
+    pub kind: Kind,
+    pub amount: i64,
+    pub debit: Option<&'a str>,
+    pub credit: Option<&'a str>,
+    pub date: i64,
+    pub category: &'a str,
+    pub comment: &'a str,
+}
+
+mod finance;
+mod goals;
+mod trades;
+pub use trades::Trade;
+pub use goals::Goal;
+
+pub use finance::{farm_hourly, trade_profit};
+
+#[derive(Debug)]
+pub struct Account {
+    pub id: String,
+    pub name: String,
+    pub balance: i64,
+    pub available: bool,
+}
+
+#[derive(Debug)]
+pub struct HistoryRow {
+    pub date: i64,
+    pub kind: i64,
+    pub amount: i64,
+    pub debit: Option<String>,
+    pub credit: Option<String>,
+    pub comment: String,
+}
+
+pub struct Ledger {
+    db: Connection,
+}
+
+impl Ledger {
+    pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
+        let mut db = Connection::open(path)?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if !(0..=4).contains(&version) {
+            return Err(rusqlite::Error::InvalidQuery.into());
+        }
+        if version == 0 {
+            tx.execute_batch(include_str!("schema.sql"))?;
+        }
+        if version < 2 {
+            tx.execute_batch(include_str!("schema_v2.sql"))?;
+        }
+        if version < 3 {
+            tx.execute_batch(include_str!("schema_v3.sql"))?;
+        }
+        if version < 4 {
+            tx.execute_batch(include_str!("schema_v4.sql"))?;
+        }
+        tx.commit()?;
+        Ok(Self { db })
+    }
+
+    pub fn active_server(&self) -> Result<Option<String>> {
+        Ok(self.db.query_row(
+            "SELECT value FROM local_settings WHERE key='active_server'", [], |row| row.get(0),
+        ).optional()?)
+    }
+
+    pub fn select_server(&mut self, name: &str) -> Result<()> {
+        if name.trim().is_empty() {
+            return Err(Error::InvalidEntry);
+        }
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let has_accounts: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE server=?1)", [name], |row| row.get(0),
+        )?;
+        if !has_accounts {
+            for account in ["Наличные", "Банк"] {
+                tx.execute(
+                    "INSERT INTO accounts(id,server,name,available) VALUES (?1,?2,?3,1)",
+                    params![Uuid::new_v4().to_string(), name, account],
+                )?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO local_settings(key,value) VALUES ('active_server',?1)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [name],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn create_account(&self, server: &str, name: &str, available: bool) -> Result<String> {
+        let id = Uuid::new_v4().to_string();
+        self.db.execute(
+            "INSERT INTO accounts(id,server,name,available) VALUES (?1,?2,?3,?4)",
+            params![id, server, name, available],
+        )?;
+        Ok(id)
+    }
+
+    pub fn balance(&self, server: &str, account: &str) -> Result<i64> {
+        Ok(self.db.query_row(
+            "SELECT balance FROM accounts WHERE id=?1 AND server=?2",
+            params![account, server],
+            |row| row.get(0),
+        ).optional()?.ok_or(Error::AccountUnavailable)?)
+    }
+
+    pub fn accounts(&self, server: &str) -> Result<Vec<Account>> {
+        let mut statement = self.db.prepare(
+            "SELECT id,name,balance,available FROM accounts
+             WHERE server=?1 AND archived=0 ORDER BY name,id",
+        )?;
+        let rows = statement.query_map([server], |row| {
+            Ok(Account {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                balance: row.get(2)?,
+                available: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn history(&self, server: &str, limit: u32) -> Result<Vec<HistoryRow>> {
+        let mut statement = self.db.prepare(
+            "SELECT e.date,e.kind,e.amount,d.name,c.name,e.comment
+             FROM entries e LEFT JOIN accounts d ON d.id=e.debit
+             LEFT JOIN accounts c ON c.id=e.credit
+             WHERE e.server=?1 ORDER BY e.date DESC,e.rowid DESC LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![server, limit], |row| {
+            Ok(HistoryRow {
+                date: row.get(0)?,
+                kind: row.get(1)?,
+                amount: row.get(2)?,
+                debit: row.get(3)?,
+                credit: row.get(4)?,
+                comment: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn post(&mut self, entry: &Entry<'_>) -> Result<bool> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let posted = Self::post_in_transaction(&tx, entry)?;
+        tx.commit()?;
+        Ok(posted)
+    }
+
+    pub fn reconcile(
+        &mut self,
+        server: &str,
+        account: &str,
+        actual: i64,
+        threshold: u64,
+        date: i64,
+    ) -> Result<i64> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let expected = tx.query_row(
+            "SELECT balance FROM accounts WHERE id=?1 AND server=?2 AND archived=0",
+            params![account, server], |row| row.get(0),
+        ).optional()?.ok_or(Error::AccountUnavailable)?;
+        let delta = reconciliation_delta(expected, actual, threshold)?;
+        if delta != 0 {
+            Self::post_in_transaction(&tx, &Entry {
+                id: Uuid::new_v4(),
+                server,
+                kind: Kind::Adjustment,
+                amount: delta.checked_abs().ok_or(Error::Overflow)?,
+                debit: (delta < 0).then_some(account),
+                credit: (delta > 0).then_some(account),
+                date,
+                category: "",
+                comment: "Сверка баланса",
+            })?;
+        }
+        tx.commit()?;
+        Ok(delta)
+    }
+
+    fn post_in_transaction(tx: &Transaction<'_>, entry: &Entry<'_>) -> Result<bool> {
+        let shape = (entry.debit.is_some(), entry.credit.is_some());
+        let allowed = match entry.kind {
+            Kind::Opening | Kind::Income | Kind::InventorySale | Kind::Interest => shape == (false, true),
+            Kind::Expense | Kind::InventoryPurchase | Kind::GoalPurchase => shape == (true, false),
+            Kind::Transfer | Kind::DepositIn | Kind::DepositOut => shape == (true, true),
+            Kind::Adjustment => shape.0 ^ shape.1,
+        };
+        if !allowed || entry.amount <= 0 || entry.debit == entry.credit {
+            return Err(Error::InvalidEntry);
+        }
+        let id = entry.id.to_string();
+        let arguments = params![id, entry.server, entry.kind as i64, entry.amount,
+            entry.debit, entry.credit, entry.date, entry.category, entry.comment];
+        let same: Option<bool> = tx.query_row(
+            "SELECT server=?2 AND kind=?3 AND amount=?4 AND debit IS ?5 AND credit IS ?6
+             AND date=?7 AND category=?8 AND comment=?9 FROM entries WHERE id=?1",
+            arguments, |row| row.get(0),
+        ).optional()?;
+        if let Some(same) = same {
+            return if same { Ok(false) } else { Err(Error::DuplicateId) };
+        }
+        for (account, delta) in [(entry.debit, -entry.amount), (entry.credit, entry.amount)] {
+            if let Some(account) = account {
+                let balance: i64 = tx.query_row(
+                    "SELECT balance FROM accounts WHERE id=?1 AND server=?2 AND archived=0",
+                    params![account, entry.server], |row| row.get(0),
+                ).optional()?.ok_or(Error::AccountUnavailable)?;
+                let next = balance.checked_add(delta).ok_or(Error::Overflow)?;
+                tx.execute("UPDATE accounts SET balance=?1 WHERE id=?2", params![next, account])?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO entries(id,server,kind,amount,debit,credit,date,category,comment)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)", arguments,
+        )?;
+        tx.execute("INSERT INTO outbox(entry_id) VALUES (?1)", [&id])?;
+        Ok(true)
+    }
+}
+
+pub fn reconciliation_delta(expected: i64, actual: i64, threshold: u64) -> Result<i64> {
+    let delta = actual.checked_sub(expected).ok_or(Error::Overflow)?;
+    if delta.unsigned_abs() > threshold {
+        return Err(Error::ReconciliationRequired);
+    }
+    Ok(delta)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transfer_and_replay() -> Result<()> {
+        let mut ledger = Ledger::open(":memory:")?;
+        let cash = ledger.create_account("A", "Наличные", true)?;
+        let bank = ledger.create_account("A", "Банк", true)?;
+        let opening = Entry { id: Uuid::new_v4(), server: "A", kind: Kind::Opening, amount: 1_000_000,
+            debit: None, credit: Some(&cash), date: 0, category: "", comment: "" };
+        assert!(ledger.post(&opening)?);
+        assert!(!ledger.post(&opening)?);
+        let transfer = Entry { id: Uuid::new_v4(), kind: Kind::Transfer, amount: 500_000,
+            debit: Some(&cash), credit: Some(&bank), ..opening };
+        assert!(ledger.post(&transfer)?);
+        assert_eq!(ledger.balance("A", &cash)?, 500_000);
+        assert_eq!(ledger.balance("A", &bank)?, 500_000);
+        Ok(())
+    }
+
+    #[test]
+    fn overflow_rolls_back_both_accounts() -> Result<()> {
+        let mut ledger = Ledger::open(":memory:")?;
+        let cash = ledger.create_account("A", "Наличные", true)?;
+        let bank = ledger.create_account("A", "Банк", true)?;
+        let opening = Entry { id: Uuid::new_v4(), server: "A", kind: Kind::Opening, amount: i64::MAX,
+            debit: None, credit: Some(&bank), date: 0, category: "", comment: "" };
+        ledger.post(&opening)?;
+        let transfer = Entry { id: Uuid::new_v4(), kind: Kind::Transfer, amount: 1,
+            debit: Some(&cash), credit: Some(&bank), ..opening };
+        assert!(matches!(ledger.post(&transfer), Err(Error::Overflow)));
+        assert_eq!(ledger.balance("A", &cash)?, 0);
+        assert_eq!(ledger.balance("A", &bank)?, i64::MAX);
+        Ok(())
+    }
+
+    #[test]
+    fn reconciliation_preserves_exact_difference() -> Result<()> {
+        assert_eq!(reconciliation_delta(1_000_000, 999_800, 500)?, -200);
+        assert!(matches!(reconciliation_delta(1_000_000, 999_499, 500), Err(Error::ReconciliationRequired)));
+        Ok(())
+    }
+}

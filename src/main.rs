@@ -1,0 +1,457 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+use eframe::egui::{self, Color32, RichText};
+use nexora::{Account, Entry, Goal, HistoryRow, Kind, Ledger, Trade};
+use std::{path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Income,
+    Expense,
+    Transfer,
+    Opening,
+    Reconciliation,
+}
+
+impl Mode {
+    const OPTIONS: [Self; 5] = [
+        Self::Income, Self::Expense, Self::Transfer, Self::Opening, Self::Reconciliation,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Income => "Доход",
+            Self::Expense => "Расход",
+            Self::Transfer => "Перевод",
+            Self::Opening => "Начальный баланс",
+            Self::Reconciliation => "Сверка",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TradeMode {
+    Purchase,
+    Sale,
+    Expense,
+}
+
+struct App {
+    ledger: Ledger,
+    server: String,
+    active_server: String,
+    accounts: Vec<Account>,
+    history: Vec<HistoryRow>,
+    goals: Vec<Goal>,
+    trades: Vec<Trade>,
+    trade_title: String,
+    trade_amount: String,
+    selected_trade: String,
+    trade_mode: TradeMode,
+    goal_name: String,
+    goal_price: String,
+    selected_goal: Option<String>,
+    actual_price: String,
+    account_name: String,
+    available: bool,
+    source: String,
+    target: String,
+    amount: String,
+    category: String,
+    comment: String,
+    mode: Mode,
+    status: String,
+}
+
+impl App {
+    fn new(ledger: Ledger) -> nexora::Result<Self> {
+        let active_server = ledger.active_server()?.unwrap_or_default();
+        let mut app = Self {
+            ledger,
+            server: active_server.clone(),
+            active_server,
+            accounts: Vec::new(),
+            history: Vec::new(),
+            goals: Vec::new(),
+            trades: Vec::new(),
+            trade_title: String::new(),
+            trade_amount: String::new(),
+            selected_trade: String::new(),
+            trade_mode: TradeMode::Purchase,
+            goal_name: String::new(),
+            goal_price: String::new(),
+            selected_goal: None,
+            actual_price: String::new(),
+            account_name: String::new(),
+            available: true,
+            source: String::new(),
+            target: String::new(),
+            amount: String::new(),
+            category: String::new(),
+            comment: String::new(),
+            mode: Mode::Income,
+            status: String::new(),
+        };
+        app.reload();
+        Ok(app)
+    }
+
+    fn reload(&mut self) {
+        match self.ledger.trades(&self.active_server) {
+            Ok(trades) => {
+                if !trades.iter().any(|trade| trade.id == self.selected_trade) {
+                    self.selected_trade = trades.first().map(|trade| trade.id.clone()).unwrap_or_default();
+                }
+                self.trades = trades;
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        match self.ledger.goals(&self.active_server) {
+            Ok(goals) => self.goals = goals,
+            Err(error) => self.status = error.to_string(),
+        }
+        match (self.ledger.accounts(&self.active_server), self.ledger.history(&self.active_server, 200)) {
+            (Ok(accounts), Ok(history)) => {
+                if !accounts.iter().any(|account| account.id == self.source) {
+                    self.source = accounts.first().map(|account| account.id.clone()).unwrap_or_default();
+                }
+                if !accounts.iter().any(|account| account.id == self.target) {
+                    self.target = accounts.get(1).map(|account| account.id.clone()).unwrap_or_default();
+                }
+                self.accounts = accounts;
+                self.history = history;
+            }
+            (Err(error), _) | (_, Err(error)) => self.status = error.to_string(),
+        }
+    }
+
+    fn save(&mut self) {
+        let Ok(amount) = self.amount.trim().parse::<i64>() else {
+            self.status = "Введите целую сумму".into();
+            return;
+        };
+        let date = match SystemTime::now().duration_since(UNIX_EPOCH) {
+            Ok(time) => time.as_secs() as i64,
+            Err(error) => {
+                self.status = error.to_string();
+                return;
+            }
+        };
+        let result = if self.mode == Mode::Reconciliation {
+            self.ledger.reconcile(&self.active_server, &self.source, amount, 500, date)
+                .map(|delta| format!("Корректировка: {delta:+}"))
+        } else {
+            let source = Some(self.source.as_str());
+            let target = Some(self.target.as_str());
+            let (kind, debit, credit) = match self.mode {
+                Mode::Income => (Kind::Income, None, source),
+                Mode::Expense => (Kind::Expense, source, None),
+                Mode::Transfer => (Kind::Transfer, source, target),
+                Mode::Opening => (Kind::Opening, None, source),
+                Mode::Reconciliation => unreachable!(),
+            };
+            self.ledger.post(&Entry {
+                id: Uuid::new_v4(), server: &self.active_server, kind, amount, debit, credit, date,
+                category: self.category.trim(), comment: self.comment.trim(),
+            }).map(|_| "Операция сохранена".into())
+        };
+        match result {
+            Ok(status) => {
+                self.status = status;
+                self.amount.clear();
+                self.comment.clear();
+                self.reload();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    fn show_trades(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Перекуп");
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.trade_mode, TradeMode::Purchase, "Купить товар");
+            ui.selectable_value(&mut self.trade_mode, TradeMode::Sale, "Продать товар");
+            ui.selectable_value(&mut self.trade_mode, TradeMode::Expense, "Учесть расход");
+        });
+        if self.trade_mode == TradeMode::Purchase {
+            ui.add(egui::TextEdit::singleline(&mut self.trade_title).hint_text("Название товара"));
+        } else {
+            let selected = self.trades.iter().find(|trade| trade.id == self.selected_trade)
+                .map(|trade| trade.title.as_str()).unwrap_or("Выберите сделку");
+            egui::ComboBox::from_label("Сделка").selected_text(selected).show_ui(ui, |ui| {
+                for trade in &self.trades {
+                    if self.trade_mode != TradeMode::Sale || trade.sale.is_none() {
+                        ui.selectable_value(&mut self.selected_trade, trade.id.clone(), &trade.title);
+                    }
+                }
+            });
+        }
+        Self::account_picker(ui, "Счёт сделки", &mut self.source, &self.accounts);
+        ui.add(egui::TextEdit::singleline(&mut self.trade_amount).hint_text("Сумма"));
+        if ui.button("Провести операцию по сделке").clicked() {
+            match self.save_trade() {
+                Ok(()) => {
+                    self.trade_amount.clear();
+                    self.trade_title.clear();
+                    self.status = "Операция по сделке сохранена".into();
+                    self.reload();
+                }
+                Err(error) => self.status = error,
+            }
+        }
+        for trade in &self.trades {
+            let result = trade.profit.map(|profit| format!("Прибыль: $ {profit:+}"))
+                .unwrap_or("В продаже".into());
+            ui.label(format!("{}   •   Куплено за $ {}   •   Расходы $ {}   •   {result}",
+                trade.title, trade.purchase, trade.expenses));
+        }
+    }
+
+    fn save_trade(&mut self) -> std::result::Result<(), String> {
+        let amount = self.trade_amount.trim().parse::<i64>()
+            .map_err(|_| "Введите целую сумму сделки".to_owned())?;
+        let date = SystemTime::now().duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?.as_secs() as i64;
+        let account = Some(self.source.as_str());
+        let (kind, debit, credit) = match self.trade_mode {
+            TradeMode::Purchase => (Kind::InventoryPurchase, account, None),
+            TradeMode::Sale => (Kind::InventorySale, None, account),
+            TradeMode::Expense => (Kind::Expense, account, None),
+        };
+        let entry = Entry {
+            id: Uuid::new_v4(),
+            server: &self.active_server,
+            kind,
+            amount,
+            debit,
+            credit,
+            date,
+            category: "",
+            comment: self.trade_title.trim(),
+        };
+        let result = match self.trade_mode {
+            TradeMode::Purchase => self.ledger.purchase_item(entry),
+            TradeMode::Sale => self.ledger.sell_item(&self.selected_trade, entry),
+            TradeMode::Expense => self.ledger.add_trade_expense(&self.selected_trade, entry),
+        };
+        result.map_err(|error| error.to_string())
+    }
+
+    fn show_goals(&mut self, ui: &mut egui::Ui, available: i128) {
+        ui.heading("Цели");
+        ui.label("Все цели используют общий доступный баланс.");
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.goal_name).hint_text("Название"));
+            ui.add(egui::TextEdit::singleline(&mut self.goal_price).hint_text("Цена"));
+            if ui.button("Добавить цель").clicked() {
+                match self.goal_price.trim().parse::<i64>() {
+                    Ok(price) => match self.ledger.create_goal(&self.active_server, self.goal_name.trim(), price) {
+                        Ok(_) => {
+                            self.goal_name.clear();
+                            self.goal_price.clear();
+                            self.reload();
+                        }
+                        Err(error) => self.status = error.to_string(),
+                    },
+                    Err(_) => self.status = "Введите целую цену цели".into(),
+                }
+            }
+        });
+        for goal in &self.goals {
+            ui.horizontal(|ui| {
+                ui.strong(&goal.name);
+                let status = if goal.completed {
+                    "Куплено".into()
+                } else {
+                    let percent = available.max(0) * 100 / i128::from(goal.price);
+                    format!("{}% • осталось ${}", percent, (i128::from(goal.price) - available).max(0))
+                };
+                ui.label(status);
+                if !goal.completed && ui.button("Покупка").clicked() {
+                    self.actual_price = goal.price.to_string();
+                    self.selected_goal = Some(goal.id.clone());
+                }
+            });
+        }
+        if let Some(goal) = self.selected_goal.clone() {
+            ui.horizontal(|ui| {
+                ui.label("Фактическая цена");
+                ui.text_edit_singleline(&mut self.actual_price);
+            });
+            Self::account_picker(ui, "Счёт оплаты", &mut self.source, &self.accounts);
+            ui.horizontal(|ui| {
+                if ui.button("Подтвердить списание").clicked() {
+                    let result = self.actual_price.trim().parse::<i64>()
+                        .map_err(|_| "Введите целую цену покупки".to_owned())
+                        .and_then(|price| {
+                            let date = SystemTime::now().duration_since(UNIX_EPOCH)
+                                .map_err(|error| error.to_string())?.as_secs() as i64;
+                            self.ledger.purchase_goal(&self.active_server, &goal, &self.source, price, date)
+                                .map_err(|error| error.to_string())
+                        });
+                    match result {
+                        Ok(()) => {
+                            self.selected_goal = None;
+                            self.status = "Покупка сохранена".into();
+                            self.reload();
+                        }
+                        Err(error) => self.status = error,
+                    }
+                }
+                if ui.button("Отмена").clicked() {
+                    self.selected_goal = None;
+                }
+            });
+        }
+    }
+
+    fn account_picker(ui: &mut egui::Ui, label: &str, value: &mut String, accounts: &[Account]) {
+        let name = accounts.iter().find(|account| account.id == *value)
+            .map(|account| account.name.as_str()).unwrap_or("Выберите счёт");
+        egui::ComboBox::from_label(label).selected_text(name).show_ui(ui, |ui| {
+            for account in accounts {
+                ui.selectable_value(value, account.id.clone(), &account.name);
+            }
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        egui::TopBottomPanel::top("header").show(ctx, |ui| {
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.heading(RichText::new("NEXORA").color(Color32::from_rgb(148, 117, 255)).size(28.0));
+                ui.label("Every step counts.");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Сервер");
+                ui.text_edit_singleline(&mut self.server);
+                if ui.button("Открыть").clicked() && !self.server.trim().is_empty() {
+                    let server = self.server.trim();
+                    match self.ledger.select_server(server) {
+                        Ok(()) => {
+                            self.active_server = server.to_owned();
+                            self.selected_goal = None;
+                            self.status.clear();
+                            self.reload();
+                        }
+                        Err(error) => self.status = error.to_string(),
+                    }
+                }
+                if !self.active_server.is_empty() {
+                    ui.strong(&self.active_server);
+                }
+            });
+            ui.add_space(10.0);
+        });
+        egui::CentralPanel::default().show(ctx, |ui| {
+            if self.active_server.is_empty() {
+                ui.label("Введите название сервера Majestic RP.");
+                return;
+            }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.heading("Счета");
+                let total: i128 = self.accounts.iter().map(|a| i128::from(a.balance)).sum();
+                let available: i128 = self.accounts.iter().filter(|a| a.available)
+                    .map(|a| i128::from(a.balance)).sum();
+                ui.label(format!("Капитал: ${total}     Доступно: ${available}"));
+                for account in &self.accounts {
+                    ui.label(format!("{}    ${}", account.name, account.balance));
+                }
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut self.account_name);
+                    ui.checkbox(&mut self.available, "Доступен для покупок");
+                    if ui.button("Добавить счёт").clicked() && !self.account_name.trim().is_empty() {
+                        match self.ledger.create_account(&self.active_server, self.account_name.trim(), self.available) {
+                            Ok(_) => {
+                                self.account_name.clear();
+                                self.reload();
+                            }
+                            Err(error) => self.status = error.to_string(),
+                        }
+                    }
+                });
+
+                ui.separator();
+                ui.heading("Новая операция");
+                ui.horizontal_wrapped(|ui| {
+                    for mode in Mode::OPTIONS {
+                        ui.selectable_value(&mut self.mode, mode, mode.label());
+                    }
+                });
+                Self::account_picker(ui, "Счёт", &mut self.source, &self.accounts);
+                if self.mode == Mode::Transfer {
+                    Self::account_picker(ui, "Счёт зачисления", &mut self.target, &self.accounts);
+                }
+                ui.horizontal(|ui| {
+                    ui.label(if self.mode == Mode::Reconciliation { "Фактический баланс" } else { "Сумма" });
+                    ui.text_edit_singleline(&mut self.amount);
+                });
+                if self.mode != Mode::Reconciliation {
+                    ui.horizontal(|ui| {
+                        ui.label("Категория");
+                        ui.text_edit_singleline(&mut self.category);
+                        ui.label("Комментарий");
+                        ui.text_edit_singleline(&mut self.comment);
+                    });
+                }
+                if ui.button("Сохранить").clicked() {
+                    self.save();
+                }
+
+                ui.separator();
+                self.show_goals(ui, available);
+                ui.separator();
+                self.show_trades(ui);
+                ui.label(&self.status);
+                ui.separator();
+                ui.heading("История операций");
+                for row in &self.history {
+                    let name = match row.kind {
+                        1 => "Начальный баланс", 2 => "Доход", 3 => "Расход",
+                        4 => "Покупка товара", 5 => "Продажа товара", 6 => "Перевод",
+                        7 => "Пополнение вклада", 8 => "Снятие вклада", 9 => "Проценты",
+                        10 => "Корректировка", 11 => "Покупка цели", _ => "Операция",
+                    };
+                    ui.label(format!("{name}   ${}   {} → {}   {}", row.amount,
+                        row.debit.as_deref().unwrap_or("—"),
+                        row.credit.as_deref().unwrap_or("—"), row.comment));
+                }
+            });
+        });
+    }
+}
+
+fn data_path() -> std::io::Result<PathBuf> {
+    let executable = std::env::current_exe()?;
+    let executable_dir = executable.parent().unwrap_or(std::path::Path::new("."));
+    let portable = executable_dir.join("nexora-data");
+    let root = if executable_dir.join("nexora-portable").exists() {
+        portable
+    } else {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir).join("Nexora")
+    };
+    std::fs::create_dir_all(&root)?;
+    Ok(root.join("ledger.sqlite3"))
+}
+
+fn main() -> eframe::Result {
+    eframe::run_native(
+        "NEXORA",
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default().with_inner_size([1000.0, 720.0]),
+            ..Default::default()
+        },
+        Box::new(|context| {
+            let mut visuals = egui::Visuals::dark();
+            visuals.panel_fill = Color32::from_rgb(17, 17, 24);
+            visuals.window_fill = Color32::from_rgb(27, 27, 38);
+            visuals.selection.bg_fill = Color32::from_rgb(95, 68, 172);
+            context.egui_ctx.set_visuals(visuals);
+            Ok(Box::new(App::new(Ledger::open(data_path()?)?)?))
+        }),
+    )
+}
