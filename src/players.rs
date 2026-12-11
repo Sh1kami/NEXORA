@@ -25,11 +25,13 @@ const METRICS: [(&str, &str); 10] = [
 enum Reply {
     Directory(Directory),
     Privacy(Privacy),
+    Photo(String, egui::ColorImage),
 }
 
 enum Request {
     Directory(Option<String>, String, String, usize),
     Privacy(Option<Privacy>),
+    Photo(String, uuid::Uuid, String),
 }
 
 pub struct Players {
@@ -39,10 +41,12 @@ pub struct Players {
     metric: &'static str,
     directory: Option<Directory>,
     directory_rank: bool,
+    widget_cache: [Vec<String>; 2],
     offset: usize,
     options: Option<Privacy>,
     worker: Option<Receiver<Result<Reply, CloudError>>>,
     message: String,
+    photo: Option<(String, egui::TextureHandle)>,
 }
 
 impl Default for Players {
@@ -54,21 +58,38 @@ impl Default for Players {
             metric: "capital",
             directory: None,
             directory_rank: false,
+            widget_cache: Default::default(),
             offset: 0,
             options: None,
             worker: None,
             message: String::new(),
+            photo: None,
         }
     }
 }
 
 impl Players {
+    pub fn widget_data(&self, ranking: bool) -> Vec<String> {
+        let lines = &self.widget_cache[usize::from(ranking)];
+        if lines.is_empty() {
+            let section = if ranking {
+                "Рейтинги"
+            } else {
+                "Игроки"
+            };
+            vec![format!("Загрузите данные в разделе «{section}».")]
+        } else {
+            lines.clone()
+        }
+    }
+
     pub fn use_database(&mut self, path: PathBuf) {
         self.path = Some(path);
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, ranking: bool) {
         self.poll(ui.ctx());
+        let mut photo_request = None;
         ui.heading(if ranking {
             "Рейтинги"
         } else {
@@ -135,6 +156,42 @@ impl Players {
                             ui.label(format!("{} {}", label(key), formatted(key, value)));
                         }
                     });
+                    if let Some(work) = &player.last_work {
+                        ui.label(format!("Последняя работа · {work}"));
+                    }
+                    if let Some(date) = player.last_sync {
+                        ui.label(format!(
+                            "Данные обновлены · {} UTC",
+                            crate::analytics_panel::date_label(date)
+                        ));
+                    }
+                    for goal in &player.goals {
+                        ui.push_id(goal.id, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                if goal.main {
+                                    ui.strong("Основная цель");
+                                }
+                                ui.label(&goal.title);
+                                if let Some(percent) = goal.percent {
+                                    ui.label(format!("{percent}%"));
+                                }
+                                if goal.photo
+                                    && ui
+                                        .add_enabled(
+                                            self.worker.is_none(),
+                                            egui::Button::new("Фото").small(),
+                                        )
+                                        .clicked()
+                                {
+                                    photo_request = Some(Request::Photo(
+                                        player.nickname.clone(),
+                                        goal.id,
+                                        goal.title.clone(),
+                                    ));
+                                }
+                            });
+                        });
+                    }
                 });
             }
             let previous = self.offset > 0;
@@ -168,6 +225,21 @@ impl Players {
                 ));
             }
         }
+        if let Some(request) = photo_request {
+            self.start(request);
+        }
+        if let Some((title, texture)) = &self.photo {
+            let mut open = true;
+            egui::Window::new(title)
+                .id(egui::Id::new("public-goal-photo"))
+                .open(&mut open)
+                .show(ui.ctx(), |ui| {
+                    ui.image((texture.id(), texture.size_vec2()));
+                });
+            if !open {
+                self.photo = None;
+            }
+        }
         ui.label(&self.message);
     }
 
@@ -188,6 +260,13 @@ impl Players {
                 if let Some(options) = &mut self.options {
                     for (metric, title) in METRICS {
                         ui.checkbox(options.entry(metric.into()).or_insert(false), title);
+                    }
+                    for (key, title) in [
+                        ("lastWork", "Последняя работа"),
+                        ("lastSync", "Дата обновления данных"),
+                        ("goalProgress", "Процент публичных целей"),
+                    ] {
+                        ui.checkbox(options.entry(key.into()).or_insert(false), title);
                     }
                     if ui
                         .add_enabled(
@@ -211,12 +290,43 @@ impl Players {
         };
         match worker.try_recv() {
             Ok(Ok(Reply::Directory(result))) => {
+                let ranking = self.directory_rank;
+                let lines = &mut self.widget_cache[usize::from(ranking)];
+                *lines = result
+                    .players
+                    .iter()
+                    .take(10)
+                    .enumerate()
+                    .map(|(index, player)| {
+                        let name = format!("{} · {}", player.nickname, player.server);
+                        if ranking {
+                            let metric = player
+                                .stats
+                                .get(self.metric)
+                                .map(|value| formatted(self.metric, value))
+                                .unwrap_or_default();
+                            format!("{}. {name} · {metric}", self.offset + index + 1)
+                        } else {
+                            name
+                        }
+                    })
+                    .collect();
+                if lines.is_empty() {
+                    lines.push("По выбранным условиям игроков нет.".into());
+                }
                 self.directory = Some(result);
                 self.message.clear();
             }
             Ok(Ok(Reply::Privacy(result))) => {
                 self.options = Some(result);
                 self.message = "Настройки получены".into();
+            }
+            Ok(Ok(Reply::Photo(title, pixels))) => {
+                self.photo = Some((
+                    title,
+                    ctx.load_texture("public-goal", pixels, egui::TextureOptions::LINEAR),
+                ));
+                self.message.clear();
             }
             Ok(Err(CloudError::Rejected)) => {
                 self.message = "Обновите развёртывание Apps Script для каталога и рейтингов.".into()
@@ -250,6 +360,17 @@ impl Players {
                             .map(Reply::Directory),
                         Request::Privacy(options) => {
                             ledger.public_privacy(options).map(Reply::Privacy)
+                        }
+                        Request::Photo(player, goal, title) => {
+                            let bytes = ledger.public_goal_image(&player, goal)?;
+                            let rgba = nexora::photos::decode(&bytes)?
+                                .thumbnail(680, 500)
+                                .into_rgba8();
+                            let size = [rgba.width() as usize, rgba.height() as usize];
+                            Ok(Reply::Photo(
+                                title,
+                                egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()),
+                            ))
                         }
                     });
                 let _ = sender.send(result);

@@ -1,7 +1,7 @@
 [Setup]
 AppId=NEXORA.Desktop
 AppName=NEXORA
-AppVersion=0.1.0
+AppVersion={#AppVersion}
 DefaultDirName={localappdata}\Programs\NEXORA
 DefaultGroupName=NEXORA
 PrivilegesRequired=lowest
@@ -10,7 +10,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
 OutputBaseFilename=Nexora-Setup
 SetupIconFile=nexora.ico
-VersionInfoVersion=0.1.0
+VersionInfoVersion={#AppVersion}
 VersionInfoCompany=NEXORA
 VersionInfoDescription=NEXORA Setup
 Compression=lzma2
@@ -35,3 +35,15 @@ Type: files; Name: "{app}\nexora-installed"
 [Icons]
 Name: "{group}\NEXORA"; Filename: "{app}\Nexora.exe"
 Name: "{autodesktop}\NEXORA"; Filename: "{app}\Nexora.exe"; Tasks: desktopicon
+
+[Code]
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+var
+  Value: String;
+begin
+  if Step <> usUninstall then
+    Exit;
+  if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'NEXORA.Desktop', Value) and
+     (CompareText(Value, '"' + ExpandConstant('{app}\Nexora.exe') + '"') = 0) then
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'NEXORA.Desktop');
+end;

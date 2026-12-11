@@ -29,9 +29,12 @@ pub struct FarmSession {
     pub id: String,
     pub title: String,
     pub started: i64,
+    pub transition_at: i64,
     pub ended: Option<i64>,
     pub opening_balance: i64,
     pub closing_balance: Option<i64>,
+    pub account: String,
+    pub comment: String,
     pub state: FarmState,
     pub active_seconds: u64,
     pub income: i64,
@@ -49,7 +52,7 @@ impl Ledger {
         now: i64,
     ) -> Result<String> {
         let title = title.trim();
-        if title.is_empty() || now < 0 {
+        if title.is_empty() || title.chars().count() > 128 || now < 0 {
             return Err(Error::InvalidEntry);
         }
         let id = Uuid::new_v4().to_string();
@@ -73,12 +76,43 @@ impl Ledger {
         now: i64,
         actual_balance: Option<i64>,
     ) -> Result<()> {
+        self.transition_farm(server, session, next, now, actual_balance, None)
+    }
+
+    /// Assign only the unrecorded difference to this session after user confirmation.
+    pub fn settle_farm(
+        &mut self,
+        server: &str,
+        session: &str,
+        now: i64,
+        actual_balance: i64,
+        expected_balance: i64,
+    ) -> Result<()> {
+        self.transition_farm(
+            server,
+            session,
+            FarmState::Finished,
+            now,
+            Some(actual_balance),
+            Some(expected_balance),
+        )
+    }
+
+    fn transition_farm(
+        &mut self,
+        server: &str,
+        session: &str,
+        next: FarmState,
+        now: i64,
+        actual_balance: Option<i64>,
+        expected_balance: Option<i64>,
+    ) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (state, then, active): (i64, i64, i64) = tx.query_row(
-            "SELECT state,transition_at,active_seconds FROM farm_sessions WHERE id=?1 AND server=?2",
-            params![session, server], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        let (state, then, active, account): (i64, i64, i64, String) = tx.query_row(
+            "SELECT state,transition_at,active_seconds,account FROM farm_sessions WHERE id=?1 AND server=?2",
+            params![session, server], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         ).optional()?.ok_or(Error::InvalidEntry)?;
         let state = FarmState::try_from(state)?;
         let valid_transition = matches!(
@@ -99,6 +133,42 @@ impl Ledger {
         }
         let active = active_time(active, state, then, now)?;
         let ended = matches!(next, FarmState::Finished | FarmState::Cancelled).then_some(now);
+        if let (Some(actual), Some(expected)) = (actual_balance, expected_balance) {
+            let current: i64 = tx
+                .query_row(
+                    "SELECT balance FROM accounts WHERE id=?1 AND server=?2 AND archived=0",
+                    params![account, server],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or(Error::AccountUnavailable)?;
+            if current != expected {
+                return Err(Error::StaleEntry);
+            }
+            let difference = actual.checked_sub(current).ok_or(Error::Overflow)?;
+            if difference != 0 {
+                let entry = Entry {
+                    id: Uuid::new_v4(),
+                    server,
+                    kind: if difference > 0 {
+                        Kind::Income
+                    } else {
+                        Kind::Expense
+                    },
+                    amount: difference.checked_abs().ok_or(Error::Overflow)?,
+                    debit: (difference < 0).then_some(account.as_str()),
+                    credit: (difference > 0).then_some(account.as_str()),
+                    date: now,
+                    category: "Фарм",
+                    comment: "Разница при завершении сессии",
+                };
+                Self::post_in_transaction(&tx, &entry)?;
+                tx.execute(
+                    "INSERT INTO farm_entries(session,entry) VALUES (?1,?2)",
+                    params![session, entry.id.to_string()],
+                )?;
+            }
+        }
         tx.execute(
             "UPDATE farm_sessions SET state=?1,transition_at=?2,active_seconds=?3,ended=?4,
              final_balance=?5 WHERE id=?6",
@@ -147,9 +217,33 @@ impl Ledger {
         Ok(changed == 1)
     }
 
+    pub fn edit_farm(
+        &self,
+        server: &str,
+        session: &str,
+        title: &str,
+        comment: &str,
+        active: Option<i64>,
+    ) -> Result<()> {
+        let title = title.trim();
+        if title.is_empty() || title.chars().count() > 128 || comment.chars().count() > 2048 {
+            return Err(Error::InvalidEntry);
+        }
+        let changed = self.db.execute(
+            "UPDATE farm_sessions SET title=?1,comment=?2,active_seconds=COALESCE(?3,active_seconds)
+             WHERE server=?4 AND id=?5 AND
+               (?3 IS NULL OR (state=2 AND ?3 BETWEEN 0 AND ended-started))",
+            params![title, comment.trim(), active, server, session],
+        )?;
+        if changed != 1 {
+            return Err(Error::InvalidEntry);
+        }
+        Ok(())
+    }
+
     pub fn farm_sessions(&self, server: &str, now: i64) -> Result<Vec<FarmSession>> {
         let mut query = self.db.prepare(
-            "SELECT id,title,started,ended,initial_balance,final_balance,state,transition_at,active_seconds
+            "SELECT id,title,started,ended,initial_balance,final_balance,state,transition_at,active_seconds,account,comment
              FROM farm_sessions WHERE server=?1 ORDER BY started DESC,id",
         )?;
         let mut rows = query.query([server])?;
@@ -181,9 +275,12 @@ impl Ledger {
                 id,
                 title: row.get(1)?,
                 started: row.get(2)?,
+                transition_at: row.get(7)?,
                 ended: row.get(3)?,
                 opening_balance: row.get(4)?,
                 closing_balance: row.get(5)?,
+                account: row.get(9)?,
+                comment: row.get(10)?,
                 state,
                 active_seconds: active,
                 income,
@@ -207,6 +304,48 @@ fn active_time(active: i64, state: FarmState, then: i64, now: i64) -> Result<i64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_balance_allocates_only_the_unrecorded_difference() -> Result<()> {
+        let mut ledger = Ledger::open(":memory:")?;
+        let bank = ledger.create_account("A", "Банк", true)?;
+        let opening = Entry {
+            id: Uuid::new_v4(),
+            server: "A",
+            kind: Kind::Opening,
+            amount: 1_000_000,
+            debit: None,
+            credit: Some(&bank),
+            date: 0,
+            category: "",
+            comment: "",
+        };
+        ledger.post(&opening)?;
+        let first = ledger.start_farm("A", &bank, "Дальнобой", 0)?;
+        let second = ledger.start_farm("A", &bank, "Курьер", 10)?;
+        ledger.post(&Entry {
+            id: Uuid::new_v4(),
+            kind: Kind::Income,
+            amount: 50_000,
+            date: 100,
+            ..opening
+        })?;
+        assert!(matches!(
+            ledger.settle_farm("A", &first, 9000, 1_430_000, 1_000_000),
+            Err(Error::StaleEntry)
+        ));
+        ledger.settle_farm("A", &first, 9000, 1_430_000, 1_050_000)?;
+        ledger.settle_farm("A", &second, 9010, 1_430_000, 1_430_000)?;
+        let rows = ledger.farm_sessions("A", 12_000)?;
+        assert_eq!(rows[0].net, 0);
+        assert_eq!(rows[1].net, 380_000);
+        assert_eq!(rows[1].hourly, Some(152_000));
+        assert_eq!(ledger.balance("A", &bank)?, 1_430_000);
+        assert!(ledger
+            .settle_farm("A", &first, 12_000, 1_430_000, 1_430_000)
+            .is_err());
+        Ok(())
+    }
 
     #[test]
     fn independent_timers_and_unique_income_attribution() -> Result<()> {

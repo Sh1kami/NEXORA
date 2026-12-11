@@ -4,10 +4,11 @@ const { readFileSync } = require('node:fs');
 const test = require('node:test');
 const vm = require('node:vm');
 
-function fixture() {
+function fixture(options = {}) {
   const tabs = new Map();
   const properties = new Map();
   const files = new Map();
+  const cache = new Map();
   const folder = {
     setSharing() {}, getId: () => 'test-drive-folder',
     getFilesByName(name) {
@@ -42,7 +43,12 @@ function fixture() {
     }
   };
   const context = vm.createContext({
-    SpreadsheetApp: { getActiveSpreadsheet: () => spreadsheet, openById: () => spreadsheet, flush() {} },
+    Date: class extends Date { static now() { return options.now ?? Date.now(); } },
+    SpreadsheetApp: { getActiveSpreadsheet: () => spreadsheet, openById: () => spreadsheet,
+      flush() { if (options.failFlush) { options.failFlush = false; throw new Error('simulated interruption'); } } },
+    CacheService: { getScriptCache: () => ({
+      get: key => cache.get(key) || null, put: (key, value) => cache.set(key, value)
+    }) },
     DriveApp: { createFolder: () => folder, getFolderById: () => folder,
       getFileById: id => files.get(id), Access: { PRIVATE: 'private' }, Permission: { NONE: 'none' } },
     PropertiesService: {
@@ -51,7 +57,7 @@ function fixture() {
         setProperty: (name, value) => properties.set(name, value)
       })
     },
-    LockService: { getScriptLock: () => ({ tryLock: () => true, waitLock() {}, releaseLock() {} }) },
+    LockService: { getScriptLock: () => ({ tryLock: () => !options.locked, waitLock() {}, releaseLock() {} }) },
     Utilities: {
       getUuid: randomUUID,
       DigestAlgorithm: { SHA_256: 'sha256' },
@@ -77,6 +83,64 @@ function fixture() {
 
 const alice = { nickname: 'Alice', server: 'Alpha', secret: 'a'.repeat(64) };
 const bob = { nickname: 'Bob', server: 'Alpha', secret: 'b'.repeat(64) };
+
+test('an interrupted commit can be retried without posting twice', () => {
+  const options = {};
+  const call = fixture(options);
+  call('register', alice);
+  const batch = { ...alice, batch: randomUUID(), changes: [
+    { entity: 'transactions', id: randomUUID(), base: 0, deleted: false, data: { amount: '500' } }
+  ] };
+  options.failFlush = true;
+  assert.equal(call('push', batch).error, 'temporarily_unavailable');
+  assert.equal(call('push', batch).revision, 1);
+  assert.equal(call('pull', { ...alice, after: 0 }).batches.length, 1);
+});
+
+test('lock contention does not write, and authenticated rate limits are scoped to an owner', () => {
+  const options = { locked: true, now: 1_700_000_000_000 };
+  const call = fixture(options);
+  assert.equal(call('register', alice).error, 'busy');
+  options.locked = false;
+  assert.ok(call('register', alice).ok);
+  assert.ok(call('register', bob).ok);
+  for (let i = 0; i < 120; i++) assert.ok(call('authenticate', alice).ok);
+  assert.equal(call('authenticate', alice).error, 'quota');
+  assert.ok(call('authenticate', bob).ok);
+});
+
+test('public goals reveal only selected data and require consent for the specific photo', () => {
+  const call = fixture();
+  const owner = call('register', alice).owner;
+  call('register', bob);
+  const goal = randomUUID();
+  const media = randomUUID();
+  const replacement = randomUUID();
+  const jpeg = Buffer.from([255, 216, 255, 217]).toString('base64');
+  for (const id of [media, replacement]) assert.ok(call('image_put', { ...alice, id, data: jpeg }).ok);
+  const change = (entity, id, data, base = 0) => ({ entity, id, base, deleted: false, data: { server: 'Alpha', ...data } });
+  const privateGoal = change('goals', goal, {
+    name: 'Закрытая цель', price: '100', is_public: false,
+    public_photo: true, public_media: media, description: 'приватный комментарий'
+  });
+  const photo = change('images', goal, { entity: 'goal', media_id: media });
+  const push = changes => call('push', { ...alice, batch: randomUUID(), changes });
+  const directory = () => call('players', bob).players.find(player => player.nickname === alice.nickname);
+  const view = () => call('public_goal_image', { ...bob, player: 'Alice', goal, owner });
+  const first = push([privateGoal, photo]).revision;
+  assert.deepEqual(directory().goals, []);
+  assert.equal(view().error, 'missing_image');
+  const publicGoal = { ...privateGoal, base: first, data: { ...privateGoal.data, is_public: true } };
+  const second = push([publicGoal]).revision;
+  const summary = directory().goals[0];
+  assert.deepEqual(summary, { id: goal, title: 'Закрытая цель', main: false, photo: true });
+  assert.equal(view().data, jpeg);
+  assert.equal(call('image_get', { ...bob, id: media }).error, 'missing_image');
+  assert.ok(push([{ ...photo, base: first, data: { ...photo.data, media_id: replacement } }]).ok);
+  assert.equal(view().error, 'missing_image');
+  assert.ok(push([{ ...publicGoal, base: second, data: { ...publicGoal.data, is_public: false } }]).ok);
+  assert.deepEqual(directory().goals, []);
+});
 
 test('case-insensitive nickname and retry with the same key', () => {
   const call = fixture();

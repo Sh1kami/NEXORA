@@ -19,6 +19,10 @@ mod tray;
 mod updates;
 mod widgets;
 use widgets::WidgetWindow;
+mod analytics_panel;
+mod expense_templates;
+#[cfg(windows)]
+mod startup;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -61,7 +65,10 @@ enum TradeMode {
 enum Page {
     Home,
     Accounts,
+    Income,
+    Expense,
     History,
+    Analytics,
     Goals,
     Trades,
     Farm,
@@ -73,13 +80,16 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [(Self, &'static str); 11] = [
+    const ALL: [(Self, &'static str); 14] = [
         (Self::Home, "Главная"),
         (Self::Accounts, "Счета"),
-        (Self::History, "История"),
         (Self::Goals, "Цели"),
         (Self::Trades, "Перекуп"),
         (Self::Farm, "Фарм"),
+        (Self::Income, "Доходы"),
+        (Self::Expense, "Расходы"),
+        (Self::History, "История"),
+        (Self::Analytics, "Аналитика"),
         (Self::Achievements, "Достижения"),
         (Self::Players, "Игроки"),
         (Self::Rankings, "Рейтинги"),
@@ -95,6 +105,7 @@ struct TradeForm {
     sale: Option<String>,
     removed: bool,
     version: i64,
+    details: nexora::TradeDetails,
     preview: Option<Vec<nexora::BalanceImpact>>,
 }
 
@@ -132,6 +143,17 @@ struct RevisionForm {
     category: String,
     comment: String,
     confirmed: bool,
+    original_date: i64,
+    date: String,
+    debit: Option<String>,
+    credit: Option<String>,
+}
+
+struct FarmForm {
+    id: String,
+    title: String,
+    comment: String,
+    active: Option<String>,
 }
 
 struct App {
@@ -140,9 +162,14 @@ struct App {
     timeline: Vec<Day>,
     goal_history: Vec<Day>,
     period: i64,
+    analytics: analytics_panel::Analytics,
     achievements: Vec<nexora::Achievement>,
     revision: Option<RevisionForm>,
     history_search: String,
+    history_order: usize,
+    history_offset: u32,
+    history_request: Option<(u8, usize, u32, String)>,
+    filtered_history: Vec<HistoryRow>,
     deposit_panel: deposit_panel::DepositsPanel,
     reconcile_panel: reconcile_panel::ReconcilePanel,
     sync_panel: sync_panel::SyncPanel,
@@ -151,6 +178,7 @@ struct App {
     updates: updates::Updates,
     ui_zoom: f32,
     compact: bool,
+    reduced_motion: bool,
     server: String,
     active_server: String,
     accounts: Vec<Account>,
@@ -162,9 +190,16 @@ struct App {
     finishing_farm: Option<String>,
     actual_farm_balance: String,
     farm_sample_time: i64,
+    farm_opened_at: i64,
+    farm_last_saved: i64,
+    farm_confirmed: std::collections::HashSet<String>,
+    farm_edit: Option<FarmForm>,
     trades: Vec<Trade>,
     trade_title: String,
     trade_amount: String,
+    trade_date: String,
+    trade_details: nexora::TradeDetails,
+    trade_order: usize,
     selected_trade: String,
     trade_mode: TradeMode,
     trade_form: Option<TradeForm>,
@@ -179,15 +214,19 @@ struct App {
     selected_goal: Option<String>,
     actual_price: String,
     account_name: String,
+    account_edit: Option<(String, String, bool)>,
     available: bool,
     source: String,
     target: String,
     amount: String,
+    operation_date: String,
+    templates: expense_templates::Templates,
     category: String,
     comment: String,
     mode: Mode,
     status: String,
-    widgets: [WidgetWindow; 4],
+    widgets: [WidgetWindow; 10],
+    widget_goal: String,
     widgets_visible: bool,
     saved_widget_layout: String,
     candidate_widget_layout: String,
@@ -196,6 +235,8 @@ struct App {
     tray: Option<tray::Tray>,
     #[cfg(windows)]
     close_to_tray: bool,
+    #[cfg(windows)]
+    auto_start: bool,
     #[cfg(windows)]
     tray_hidden: bool,
     #[cfg(windows)]
@@ -207,12 +248,17 @@ impl App {
         let active_server = ledger.active_server()?.unwrap_or_default();
         let reconcile_panel = reconcile_panel::ReconcilePanel::new(&ledger)?;
         let updates = updates::Updates::new(&ledger)?;
+        let local_nickname = ledger
+            .local_setting("profile_nickname")?
+            .unwrap_or_default();
         let ui_zoom = ledger
             .local_setting("ui_zoom")?
             .and_then(|value| value.parse::<f32>().ok())
             .filter(|value| (0.75..=1.60).contains(value))
             .unwrap_or(1.0);
         let compact = ledger.local_setting("ui_compact")?.as_deref() == Some("1");
+        let reduced_motion = ledger.local_setting("ui_reduced_motion")?.as_deref() == Some("1");
+        let widget_goal = ledger.local_setting("widget_goal")?.unwrap_or_default();
         #[cfg(windows)]
         let close_to_tray = ledger.local_setting("close_to_tray")?.as_deref() == Some("1");
         let saved_widget_layout = ledger.local_setting("widgets_layout")?.unwrap_or_default();
@@ -222,17 +268,23 @@ impl App {
             timeline: Vec::new(),
             goal_history: Vec::new(),
             period: 30,
+            analytics: Default::default(),
             achievements: Vec::new(),
             revision: None,
             history_search: String::new(),
+            history_order: 0,
+            history_offset: 0,
+            history_request: None,
+            filtered_history: Vec::new(),
             deposit_panel: Default::default(),
             reconcile_panel,
-            sync_panel: Default::default(),
+            sync_panel: sync_panel::SyncPanel::with_local_nickname(local_nickname),
             players: Default::default(),
             photos: Default::default(),
             updates,
             ui_zoom,
             compact,
+            reduced_motion,
             server: active_server.clone(),
             active_server,
             accounts: Vec::new(),
@@ -244,9 +296,16 @@ impl App {
             finishing_farm: None,
             actual_farm_balance: String::new(),
             farm_sample_time: 0,
+            farm_opened_at: unix_time(),
+            farm_last_saved: 0,
+            farm_confirmed: Default::default(),
+            farm_edit: None,
             trades: Vec::new(),
             trade_title: String::new(),
             trade_amount: String::new(),
+            trade_date: String::new(),
+            trade_details: Default::default(),
+            trade_order: 0,
             selected_trade: String::new(),
             trade_mode: TradeMode::Purchase,
             trade_form: None,
@@ -261,15 +320,19 @@ impl App {
             selected_goal: None,
             actual_price: String::new(),
             account_name: String::new(),
+            account_edit: None,
             available: true,
             source: String::new(),
             target: String::new(),
             amount: String::new(),
+            operation_date: String::new(),
+            templates: Default::default(),
             category: String::new(),
             comment: String::new(),
             mode: Mode::Income,
             status: String::new(),
             widgets_visible: true,
+            widget_goal,
             candidate_widget_layout: saved_widget_layout.clone(),
             saved_widget_layout,
             widget_layout_changed: std::time::Instant::now(),
@@ -277,6 +340,8 @@ impl App {
             tray: None,
             #[cfg(windows)]
             close_to_tray,
+            #[cfg(windows)]
+            auto_start: startup::enabled().unwrap_or(false),
             #[cfg(windows)]
             tray_hidden: false,
             #[cfg(windows)]
@@ -286,6 +351,12 @@ impl App {
                 WidgetWindow::new("Цели"),
                 WidgetWindow::new("Фарм"),
                 WidgetWindow::new("Перекуп"),
+                WidgetWindow::new("Цель"),
+                WidgetWindow::new("Доходы и расходы"),
+                WidgetWindow::new("Заработок в час"),
+                WidgetWindow::new("Игроки"),
+                WidgetWindow::new("Рейтинги"),
+                WidgetWindow::new("График капитала"),
             ],
         };
         if let Ok(layouts) = serde_json::from_str::<Vec<widgets::Layout>>(&app.saved_widget_layout)
@@ -310,6 +381,8 @@ impl App {
     }
 
     fn reload(&mut self) {
+        self.analytics.invalidate();
+        self.history_request = None;
         self.sync_panel.changed();
         let today = unix_time().div_euclid(86_400);
         self.goal_history = self
@@ -382,18 +455,25 @@ impl App {
             self.status = "Введите целую сумму".into();
             return;
         };
-        let date = match SystemTime::now().duration_since(UNIX_EPOCH) {
-            Ok(time) => time.as_secs() as i64,
-            Err(error) => {
-                self.status = error.to_string();
-                return;
+        let now = unix_time();
+        let date = if self.operation_date.trim().is_empty() {
+            now
+        } else {
+            match analytics_panel::parse_date(&self.operation_date) {
+                Some(date) if date == now.div_euclid(86_400) * 86_400 => now,
+                Some(date) if (0..=now).contains(&date) => date,
+                _ => {
+                    self.status =
+                        "Введите дату операции в формате ГГГГ-ММ-ДД. Будущие даты недоступны."
+                            .into();
+                    return;
+                }
             }
         };
-        let result = if self.mode == Mode::Reconciliation {
-            self.ledger
-                .reconcile(&self.active_server, &self.source, amount, 500, date)
-                .map(|delta| format!("Корректировка: {delta:+}"))
-        } else {
+        if self.mode == Mode::Reconciliation {
+            return;
+        }
+        let result = {
             let source = Some(self.source.as_str());
             let target = Some(self.target.as_str());
             let (kind, debit, credit) = match self.mode {
@@ -443,8 +523,93 @@ impl App {
             .map(|a| i128::from(a.balance))
             .sum();
         ui.label(format!("Капитал: ${total}     Доступно: ${available}"));
+        let mut archive = None;
         for account in &self.accounts {
-            ui.label(format!("{}    ${}", account.name, account.balance));
+            ui.push_id(&account.id, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!(
+                        "{}    {}",
+                        account.name,
+                        dashboard::money(i128::from(account.balance))
+                    ));
+                    if ui.small_button("Изменить").clicked() {
+                        self.account_edit =
+                            Some((account.id.clone(), account.name.clone(), account.available));
+                    }
+                    if ui
+                        .add_enabled(
+                            account.balance == 0,
+                            egui::Button::new("Архивировать").small(),
+                        )
+                        .clicked()
+                    {
+                        archive = Some((account.id.clone(), true));
+                    }
+                });
+            });
+        }
+        ui.collapsing("Архив счетов", |ui| {
+            match self.ledger.archived_accounts(&self.active_server) {
+                Ok(accounts) => {
+                    for account in accounts {
+                        ui.push_id(&account.id, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(format!(
+                                    "{}    {}",
+                                    account.name,
+                                    dashboard::money(i128::from(account.balance))
+                                ));
+                                if ui.small_button("Восстановить").clicked() {
+                                    archive = Some((account.id.clone(), false));
+                                }
+                            });
+                        });
+                    }
+                }
+                Err(error) => {
+                    ui.label(error.to_string());
+                }
+            }
+        });
+        if let Some((id, archived)) = archive {
+            match self
+                .ledger
+                .archive_account(&self.active_server, &id, archived)
+            {
+                Ok(()) => {
+                    self.account_edit = None;
+                    self.reload();
+                }
+                Err(error) => self.status = error.to_string(),
+            }
+        }
+        if let Some((id, name, available)) = &mut self.account_edit {
+            let mut close = false;
+            let mut saved = false;
+            ui.group(|ui| {
+                ui.label("Редактирование счёта");
+                ui.text_edit_singleline(name);
+                ui.checkbox(available, "Доступен для покупок");
+                if ui.button("Сохранить счёт").clicked() {
+                    match self
+                        .ledger
+                        .update_account(&self.active_server, id, name, *available)
+                    {
+                        Ok(()) => {
+                            close = true;
+                            saved = true;
+                        }
+                        Err(error) => self.status = error.to_string(),
+                    }
+                }
+                close |= ui.button("Закрыть").clicked();
+            });
+            if close {
+                self.account_edit = None;
+            }
+            if saved {
+                self.reload();
+            }
         }
         ui.horizontal(|ui| {
             ui.text_edit_singleline(&mut self.account_name);
@@ -477,13 +642,17 @@ impl App {
         }
     }
 
-    fn show_operations(&mut self, ui: &mut egui::Ui) {
+    fn show_operations(&mut self, ui: &mut egui::Ui, fixed_mode: Option<Mode>) {
         ui.heading("Новая операция");
-        ui.horizontal_wrapped(|ui| {
-            for mode in Mode::OPTIONS {
-                ui.selectable_value(&mut self.mode, mode, mode.label());
-            }
-        });
+        if let Some(mode) = fixed_mode {
+            self.mode = mode;
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                for mode in Mode::OPTIONS {
+                    ui.selectable_value(&mut self.mode, mode, mode.label());
+                }
+            });
+        }
         if self.mode == Mode::Reconciliation {
             match self.reconcile_panel.show(
                 ui,
@@ -502,22 +671,21 @@ impl App {
         if self.mode == Mode::Transfer {
             Self::account_picker(ui, "Счёт зачисления", &mut self.target, &self.accounts);
         }
-        ui.horizontal(|ui| {
-            ui.label(if self.mode == Mode::Reconciliation {
-                "Фактический баланс"
-            } else {
-                "Сумма"
-            });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Сумма");
             ui.text_edit_singleline(&mut self.amount);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.operation_date)
+                    .hint_text("Дата UTC · ГГГГ-ММ-ДД (сегодня)")
+                    .desired_width(220.0),
+            );
         });
-        if self.mode != Mode::Reconciliation {
-            ui.horizontal(|ui| {
-                ui.label("Категория");
-                ui.text_edit_singleline(&mut self.category);
-                ui.label("Комментарий");
-                ui.text_edit_singleline(&mut self.comment);
-            });
-        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Категория");
+            ui.text_edit_singleline(&mut self.category);
+            ui.label("Комментарий");
+            ui.text_edit_singleline(&mut self.comment);
+        });
         if matches!(self.mode, Mode::Income | Mode::Expense) {
             let session_label = self
                 .farm
@@ -530,7 +698,7 @@ impl App {
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.selected_farm, String::new(), "Без сессии");
                     for session in &self.farm {
-                        if matches!(session.state, FarmState::Running | FarmState::Paused) {
+                        if session.state != FarmState::Cancelled {
                             ui.selectable_value(
                                 &mut self.selected_farm,
                                 session.id.clone(),
@@ -540,6 +708,16 @@ impl App {
                     }
                 });
         }
+        if self.mode == Mode::Expense {
+            self.templates.show(
+                ui,
+                &self.ledger,
+                &self.active_server,
+                &mut self.amount,
+                &mut self.category,
+                &mut self.comment,
+            );
+        }
         if ui.button("Сохранить").clicked() {
             self.save();
         }
@@ -548,6 +726,15 @@ impl App {
     fn show_home(&mut self, ui: &mut egui::Ui) {
         use dashboard::{chart, money, tile};
         ui.heading(RichText::new("Обзор капитала").size(29.0));
+        ui.horizontal_wrapped(|ui| {
+            if let Ok(Some(profile)) = self.ledger.cloud_profile() {
+                ui.strong(profile.nickname);
+            } else if let Ok(Some(nickname)) = self.ledger.local_setting("profile_nickname") {
+                ui.strong(nickname);
+            }
+            ui.label(&self.active_server);
+            ui.label(self.sync_panel.activity());
+        });
         if let Some(today) = self.timeline.last().copied() {
             ui.horizontal_wrapped(|ui| {
                 tile(
@@ -568,6 +755,11 @@ impl App {
                     Color32::from_rgb(52, 211, 153)
                 };
                 tile(ui, "Результат сегодня · UTC", money(today.net()), color);
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("Доходы сегодня {}", money(today.income)));
+                ui.label(format!("Расходы сегодня {}", money(today.expense)));
+                ui.label(format!("Перекуп сегодня {}", money(today.realized_trade)));
             });
         }
         ui.add_space(12.0);
@@ -601,6 +793,12 @@ impl App {
                     "Осталось {}",
                     money((i128::from(goal.price) - available).max(0))
                 ));
+                if let Some(days) = nexora::goal_forecast(goal.price, available, &self.goal_history)
+                {
+                    if days > 0 {
+                        ui.label(format!("При текущем темпе · около {days} дн."));
+                    }
+                }
                 if ui.button("Открыть цель").clicked() {
                     self.page = Page::Goals;
                 }
@@ -610,14 +808,83 @@ impl App {
                 }
             });
         }
+        ui.horizontal_wrapped(|ui| {
+            let active = self
+                .farm
+                .iter()
+                .filter(|farm| matches!(farm.state, FarmState::Running | FarmState::Paused))
+                .count();
+            if ui
+                .button(format!("Фарм · активных сессий {active}"))
+                .clicked()
+            {
+                self.page = Page::Farm;
+            }
+            if ui.button("Покупка товара").clicked() {
+                self.trade_mode = TradeMode::Purchase;
+                self.page = Page::Trades;
+            }
+            if ui.button("Новая цель").clicked() {
+                self.page = Page::Goals;
+            }
+        });
         ui.add_space(16.0);
-        self.show_operations(ui);
+        self.show_operations(ui, None);
+        ui.separator();
+        ui.strong("Последние операции");
+        for row in self.history.iter().take(5) {
+            ui.label(format!(
+                "{} · {} · {}",
+                analytics_panel::date_label(row.date),
+                money(i128::from(row.amount)),
+                row.comment
+            ));
+        }
+        let completed: Vec<_> = self
+            .achievements
+            .iter()
+            .filter(|achievement| achievement.completed())
+            .take(3)
+            .map(|achievement| achievement.name.as_str())
+            .collect();
+        if !completed.is_empty() {
+            ui.label(format!("Достижения · {}", completed.join(" · ")));
+        }
     }
 
     fn show_widget_options(&mut self, ui: &mut egui::Ui) {
         ui.heading("Закрепляемые виджеты");
         for widget in &mut self.widgets {
             widget.options(ui);
+        }
+        let selected = self
+            .goals
+            .iter()
+            .find(|goal| goal.id == self.widget_goal && !goal.archived);
+        let old = self.widget_goal.clone();
+        egui::ComboBox::from_label("Цель в виджете")
+            .selected_text(
+                selected
+                    .map(|goal| goal.name.as_str())
+                    .unwrap_or("Основная цель"),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.widget_goal, String::new(), "Основная цель");
+                for goal in self
+                    .goals
+                    .iter()
+                    .filter(|goal| !goal.archived && !goal.completed)
+                {
+                    ui.selectable_value(&mut self.widget_goal, goal.id.clone(), &goal.name);
+                }
+            });
+        if old != self.widget_goal {
+            if let Err(error) = self
+                .ledger
+                .set_local_setting("widget_goal", &self.widget_goal)
+            {
+                self.status = error.to_string();
+            }
         }
         if ui.button("Включить щелчки во всех виджетах").clicked() {
             for widget in &mut self.widgets {
@@ -626,12 +893,42 @@ impl App {
         }
     }
 
-    fn show_history(&mut self, ui: &mut egui::Ui) {
+    fn show_history(&mut self, ui: &mut egui::Ui, mode: Option<Mode>) {
         ui.heading("История операций");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.history_search)
-                .hint_text("Категория, счёт или комментарий"),
-        );
+        let kind = match mode {
+            Some(Mode::Income) => 2,
+            Some(Mode::Expense) => 3,
+            _ => 0,
+        };
+        let mut query_changed = self
+            .history_request
+            .as_ref()
+            .is_some_and(|request| request.0 != kind);
+        ui.horizontal_wrapped(|ui| {
+            query_changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.history_search)
+                        .hint_text("Категория, счёт или комментарий")
+                        .char_limit(128),
+                )
+                .changed();
+            egui::ComboBox::from_label("Порядок")
+                .selected_text(["Сначала новые", "Сначала старые", "По сумме"][self.history_order])
+                .show_ui(ui, |ui| {
+                    for (index, title) in ["Сначала новые", "Сначала старые", "По сумме"]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        query_changed |= ui
+                            .selectable_value(&mut self.history_order, index, title)
+                            .changed();
+                    }
+                });
+        });
+        if query_changed {
+            self.history_offset = 0;
+            self.revision = None;
+        }
         if let Some(form) = &mut self.revision {
             let mut save = false;
             let mut cancel = false;
@@ -642,6 +939,16 @@ impl App {
                     ui.add(egui::TextEdit::singleline(&mut form.amount).hint_text("Сумма"));
                     ui.add(egui::TextEdit::singleline(&mut form.category).hint_text("Категория"));
                     ui.add(egui::TextEdit::singleline(&mut form.comment).hint_text("Комментарий"));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Дата UTC");
+                    ui.add(egui::TextEdit::singleline(&mut form.date).hint_text("ГГГГ-ММ-ДД"));
+                    if let Some(debit) = &mut form.debit {
+                        Self::account_picker(ui, "Счёт списания", debit, &self.accounts);
+                    }
+                    if let Some(credit) = &mut form.credit {
+                        Self::account_picker(ui, "Счёт зачисления", credit, &self.accounts);
+                    }
                 });
                 ui.horizontal_wrapped(|ui| {
                     save = ui.button("Сохранить").clicked();
@@ -664,11 +971,33 @@ impl App {
                 } else {
                     None
                 };
-                match self.ledger.revise_entry(
+                let routing = if save {
+                    let date =
+                        if analytics_panel::date_label(form.original_date) == form.date.trim() {
+                            Some(form.original_date)
+                        } else {
+                            let now = unix_time();
+                            analytics_panel::parse_date(&form.date)
+                                .filter(|date| (0..=now).contains(date))
+                        };
+                    let Some(date) = date else {
+                        self.status = "Введите дату операции в формате ГГГГ-ММ-ДД".into();
+                        return;
+                    };
+                    Some(nexora::EntryRouting {
+                        debit: form.debit.as_deref(),
+                        credit: form.credit.as_deref(),
+                        date,
+                    })
+                } else {
+                    None
+                };
+                match self.ledger.revise_routed_entry(
                     &self.active_server,
                     form.id,
                     form.version,
                     replacement,
+                    routing,
                 ) {
                     Ok(()) => {
                         self.revision = None;
@@ -681,8 +1010,56 @@ impl App {
                 self.revision = None;
             }
         }
-        let search = self.history_search.trim().to_lowercase();
-        for row in &self.history {
+        const PAGE: u32 = 60;
+        let request = (
+            kind,
+            self.history_order,
+            self.history_offset,
+            self.history_search.clone(),
+        );
+        if self.history_request.as_ref() != Some(&request) {
+            let order = [
+                nexora::HistoryOrder::Newest,
+                nexora::HistoryOrder::Oldest,
+                nexora::HistoryOrder::Amount,
+            ][self.history_order];
+            match self.ledger.history_page(
+                &self.active_server,
+                kind,
+                order,
+                &self.history_search,
+                PAGE + 1,
+                self.history_offset,
+            ) {
+                Ok(rows) => self.filtered_history = rows,
+                Err(error) => {
+                    self.filtered_history.clear();
+                    self.status = error.to_string();
+                }
+            }
+            self.history_request = Some(request);
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(self.history_offset > 0, egui::Button::new("Назад"))
+                .clicked()
+            {
+                self.history_offset = self.history_offset.saturating_sub(PAGE);
+            }
+            if ui
+                .add_enabled(
+                    self.filtered_history.len() > PAGE as usize,
+                    egui::Button::new("Далее"),
+                )
+                .clicked()
+            {
+                self.history_offset = self.history_offset.saturating_add(PAGE);
+            }
+        });
+        if self.filtered_history.is_empty() {
+            ui.label("По выбранным условиям операций нет.");
+        }
+        for row in self.filtered_history.iter().take(PAGE as usize) {
             let name = match row.kind {
                 1 => "Начальный баланс",
                 2 => "Доход",
@@ -698,16 +1075,14 @@ impl App {
                 _ => "Операция",
             };
             let label = format!(
-                "{name}   {}   {} → {}   {}   {}",
+                "{}   {name}   {}   {} → {}   {}   {}",
+                analytics_panel::date_label(row.date),
                 dashboard::money(i128::from(row.amount)),
                 row.debit.as_deref().unwrap_or("—"),
                 row.credit.as_deref().unwrap_or("—"),
                 row.category,
                 row.comment
             );
-            if !search.is_empty() && !label.to_lowercase().contains(&search) {
-                continue;
-            }
             ui.horizontal_wrapped(|ui| {
                 ui.label(label);
                 if matches!(row.kind, 1 | 2 | 3 | 6 | 10) && ui.small_button("Изменить").clicked()
@@ -719,6 +1094,10 @@ impl App {
                         category: row.category.clone(),
                         comment: row.comment.clone(),
                         confirmed: false,
+                        original_date: row.date,
+                        date: analytics_panel::date_label(row.date),
+                        debit: row.debit_id.clone(),
+                        credit: row.credit_id.clone(),
                     });
                 }
             });
@@ -810,7 +1189,7 @@ impl App {
                 }
             }
             if ui.checkbox(&mut self.compact, "Компактный режим").changed() {
-                self.apply_compact(ui.ctx());
+                self.apply_interface_style(ui.ctx());
                 if let Err(error) = self
                     .ledger
                     .set_local_setting("ui_compact", if self.compact { "1" } else { "0" })
@@ -818,11 +1197,39 @@ impl App {
                     self.status = error.to_string();
                 }
             }
+            if ui
+                .checkbox(&mut self.reduced_motion, "Отключить анимации интерфейса")
+                .changed()
+            {
+                self.apply_interface_style(ui.ctx());
+                let value = if self.reduced_motion { "1" } else { "0" };
+                if let Err(error) = self.ledger.set_local_setting("ui_reduced_motion", value) {
+                    self.status = error.to_string();
+                }
+            }
+            #[cfg(windows)]
+            if ui
+                .checkbox(
+                    &mut self.auto_start,
+                    "Запускать эту копию NEXORA при входе в Windows",
+                )
+                .changed()
+            {
+                if let Err(error) = startup::set_enabled(self.auto_start) {
+                    self.auto_start = !self.auto_start;
+                    self.status = format!("Не удалось изменить автозапуск: {error}");
+                }
+            }
         });
     }
 
-    fn apply_compact(&self, context: &egui::Context) {
+    fn apply_interface_style(&self, context: &egui::Context) {
         context.style_mut(|style| {
+            style.animation_time = if self.reduced_motion {
+                0.0
+            } else {
+                egui::Style::default().animation_time
+            };
             style.spacing.item_spacing = if self.compact {
                 egui::vec2(5.0, 3.0)
             } else {
@@ -875,14 +1282,14 @@ impl App {
             .map(|a| i128::from(a.balance))
             .sum();
         let now = unix_time();
-        let data: [Vec<String>; 4] = [
+        let data: [Vec<String>; 9] = [
             self.accounts
                 .iter()
                 .map(|a| format!("{}  $ {}", a.name, a.balance))
                 .collect(),
             self.goals
                 .iter()
-                .filter(|goal| !goal.completed)
+                .filter(|goal| !goal.completed && !goal.archived)
                 .map(|goal| {
                     format!(
                         "{}  {}%",
@@ -930,10 +1337,68 @@ impl App {
                     )
                 })
                 .collect(),
+            self.goals
+                .iter()
+                .find(|goal| goal.id == self.widget_goal && !goal.completed && !goal.archived)
+                .or_else(|| {
+                    self.goals
+                        .iter()
+                        .find(|goal| goal.main && !goal.completed && !goal.archived)
+                })
+                .map(|goal| {
+                    vec![
+                        goal.name.clone(),
+                        format!(
+                            "{}% · осталось {}",
+                            available.max(0) * 100 / i128::from(goal.price),
+                            dashboard::money((i128::from(goal.price) - available).max(0))
+                        ),
+                    ]
+                })
+                .unwrap_or_else(|| vec!["Выберите основную цель в разделе «Цели».".into()]),
+            self.timeline
+                .last()
+                .map(|today| {
+                    vec![
+                        "Сегодня · UTC".into(),
+                        format!("Доходы {}", dashboard::money(today.income)),
+                        format!("Расходы {}", dashboard::money(today.expense)),
+                        format!("Результат {}", dashboard::money(today.net())),
+                    ]
+                })
+                .unwrap_or_default(),
+            self.farm
+                .iter()
+                .filter_map(|session| {
+                    if session.state == FarmState::Cancelled
+                        || self.farm_needs_confirmation(session)
+                    {
+                        return None;
+                    }
+                    let elapsed = if session.state == FarmState::Running {
+                        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                        session
+                            .active_seconds
+                            .saturating_add(now.saturating_sub(self.farm_sample_time).max(0) as u64)
+                    } else {
+                        session.active_seconds
+                    };
+                    let rate = nexora::farm_hourly(session.net, elapsed).ok()??;
+                    Some(format!(
+                        "{} · {}/ч",
+                        session.title,
+                        dashboard::money(i128::from(rate))
+                    ))
+                })
+                .take(10)
+                .collect(),
+            self.players.widget_data(false),
+            self.players.widget_data(true),
         ];
         for (widget, lines) in self.widgets.iter_mut().zip(&data) {
             widget.show(ctx, lines);
         }
+        self.widgets[9].show_content(ctx, |ui, _| dashboard::chart(ui, &self.timeline));
     }
 
     fn show_farm(&mut self, ui: &mut egui::Ui) {
@@ -972,7 +1437,36 @@ impl App {
         }
         let now = unix_time();
         let mut action = None;
+        let mut keep_running = None;
+        let mut pause_at = None;
         for session in &self.farm {
+            if session.state == FarmState::Running && self.farm_needs_confirmation(session) {
+                ui.group(|ui| {
+                    ui.label(format!(
+                        "{} · Работа продолжалась, пока NEXORA была закрыта?",
+                        session.title
+                    ));
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Да, учесть прошедшее время").clicked() {
+                            keep_running = Some(session.id.clone());
+                        }
+                        if ui.button("Нет, поставить на паузу").clicked() {
+                            let checkpoint = self
+                                .ledger
+                                .local_setting(&format!("farm_checkpoint/{}", session.id))
+                                .ok()
+                                .flatten()
+                                .and_then(|value| value.parse().ok());
+                            let cutoff = checkpoint
+                                .unwrap_or(session.transition_at)
+                                .max(session.transition_at)
+                                .min(now);
+                            pause_at = Some((session.id.clone(), cutoff));
+                        }
+                    });
+                });
+                continue;
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.strong(&session.title);
                 let active = if session.state == FarmState::Running {
@@ -1008,30 +1502,111 @@ impl App {
                             ("Продолжить", FarmState::Running)
                         };
                         if ui.button(button).clicked() {
-                            action = Some((session.id.clone(), next, None));
+                            action = Some((session.id.clone(), next, None, None));
                         }
                         if ui.button("Завершить").clicked() {
                             self.finishing_farm = Some(session.id.clone());
                             self.actual_farm_balance.clear();
                         }
                         if ui.button("Отменить сессию").clicked() {
-                            action = Some((session.id.clone(), FarmState::Cancelled, None));
+                            action = Some((session.id.clone(), FarmState::Cancelled, None, None));
                         }
                     }
                     FarmState::Finished | FarmState::Cancelled => {}
                 }
+                if ui.small_button("Изменить").clicked() {
+                    self.farm_edit = Some(FarmForm {
+                        id: session.id.clone(),
+                        title: session.title.clone(),
+                        comment: session.comment.clone(),
+                        active: (session.state == FarmState::Finished)
+                            .then(|| session.active_seconds.to_string()),
+                    });
+                }
             });
         }
+        if let Some(id) = keep_running {
+            self.farm_confirmed.insert(id);
+            self.save_farm_checkpoints(now);
+        }
+        if let Some((id, cutoff)) = pause_at {
+            match self.ledger.change_farm_state(
+                &self.active_server,
+                &id,
+                FarmState::Paused,
+                cutoff,
+                None,
+            ) {
+                Ok(()) => self.reload(),
+                Err(error) => self.status = error.to_string(),
+            }
+        }
+        if let Some(form) = &mut self.farm_edit {
+            let mut close = false;
+            let mut saved = false;
+            ui.group(|ui| {
+                ui.heading("Редактирование сессии");
+                ui.add(egui::TextEdit::singleline(&mut form.title).hint_text("Название"));
+                ui.add(egui::TextEdit::multiline(&mut form.comment).hint_text("Комментарий"));
+                if let Some(active) = &mut form.active {
+                    ui.horizontal(|ui| {
+                        ui.label("Активное время, секунд");
+                        ui.text_edit_singleline(active);
+                    });
+                }
+                if ui.button("Сохранить сессию").clicked() {
+                    let active = form
+                        .active
+                        .as_deref()
+                        .map(|value| value.trim().parse::<i64>())
+                        .transpose();
+                    match active {
+                        Ok(active) => match self.ledger.edit_farm(
+                            &self.active_server,
+                            &form.id,
+                            &form.title,
+                            &form.comment,
+                            active,
+                        ) {
+                            Ok(()) => {
+                                close = true;
+                                saved = true;
+                            }
+                            Err(error) => self.status = error.to_string(),
+                        },
+                        Err(_) => self.status = "Введите активное время в секундах".into(),
+                    }
+                }
+                close |= ui.button("Закрыть").clicked();
+            });
+            if close {
+                self.farm_edit = None;
+            }
+            if saved {
+                self.reload();
+            }
+        }
         if let Some(session) = self.finishing_farm.clone() {
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.actual_farm_balance)
-                        .hint_text("Фактический баланс счёта"),
-                );
-                if ui.button("Подтвердить").clicked() {
-                    match self.actual_farm_balance.trim().parse::<i64>() {
-                        Ok(balance) => action = Some((session, FarmState::Finished, Some(balance))),
-                        Err(_) => self.status = "Введите фактический баланс целым числом".into(),
+            let current = self
+                .farm
+                .iter()
+                .find(|row| row.id == session)
+                .and_then(|row| self.ledger.balance(&self.active_server, &row.account).ok());
+            ui.group(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.actual_farm_balance)
+                    .hint_text("Фактический баланс счёта"));
+                let actual = self.actual_farm_balance.trim().parse::<i64>();
+                if let (Ok(balance), Some(expected)) = (actual, current) {
+                    let difference = i128::from(balance) - i128::from(expected);
+                    ui.label(format!("По журналу $ {expected} · расхождение $ {difference:+}"));
+                    if difference != 0 {
+                        ui.label("Если расхождение относится к нескольким сессиям, сначала внесите доходы или расходы и укажите сессию для каждой операции.");
+                        if ui.button("Отнести расхождение на эту сессию и завершить").clicked() {
+                            action = Some((session.clone(), FarmState::Finished, Some(balance), Some(expected)));
+                        }
+                    }
+                    if ui.button("Завершить по связанным операциям").clicked() {
+                        action = Some((session, FarmState::Finished, Some(balance), None));
                     }
                 }
                 if ui.button("Назад").clicked() {
@@ -1039,11 +1614,21 @@ impl App {
                 }
             });
         }
-        if let Some((session, state, balance)) = action {
-            match self
-                .ledger
-                .change_farm_state(&self.active_server, &session, state, now, balance)
-            {
+        if let Some((session, state, balance, expected)) = action {
+            let result = match (balance, expected) {
+                (Some(actual), Some(expected)) => {
+                    self.ledger
+                        .settle_farm(&self.active_server, &session, now, actual, expected)
+                }
+                _ => self.ledger.change_farm_state(
+                    &self.active_server,
+                    &session,
+                    state,
+                    now,
+                    balance,
+                ),
+            };
+            match result {
                 Ok(()) => {
                     if matches!(state, FarmState::Finished | FarmState::Cancelled) {
                         self.finishing_farm = None;
@@ -1056,6 +1641,22 @@ impl App {
                 Err(error) => self.status = error.to_string(),
             }
         }
+    }
+
+    fn farm_needs_confirmation(&self, session: &FarmSession) -> bool {
+        session.transition_at < self.farm_opened_at && !self.farm_confirmed.contains(&session.id)
+    }
+
+    fn save_farm_checkpoints(&mut self, now: i64) {
+        for session in &self.farm {
+            if session.state == FarmState::Running && !self.farm_needs_confirmation(session) {
+                let key = format!("farm_checkpoint/{}", session.id);
+                if let Err(error) = self.ledger.set_local_setting(&key, &now.to_string()) {
+                    self.status = error.to_string();
+                }
+            }
+        }
+        self.farm_last_saved = now;
     }
 
     fn show_trades(&mut self, ui: &mut egui::Ui) {
@@ -1072,6 +1673,7 @@ impl App {
         });
         if self.trade_mode == TradeMode::Purchase {
             ui.add(egui::TextEdit::singleline(&mut self.trade_title).hint_text("Название товара"));
+            trade_details_fields(ui, &mut self.trade_details, false);
         } else {
             let selected = self
                 .trades
@@ -1119,13 +1721,21 @@ impl App {
             Self::account_picker(ui, "Счёт сделки", &mut self.source, &self.accounts);
         }
         if self.trade_mode != TradeMode::ExistingExpense {
-            ui.add(egui::TextEdit::singleline(&mut self.trade_amount).hint_text("Сумма"));
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.trade_amount).hint_text("Сумма"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.trade_date)
+                        .hint_text("Дата UTC · ГГГГ-ММ-ДД"),
+                );
+            });
         }
         if ui.button("Провести операцию по сделке").clicked() {
             match self.save_trade() {
                 Ok(()) => {
                     self.trade_amount.clear();
                     self.trade_title.clear();
+                    self.trade_details = Default::default();
+                    self.trade_date.clear();
                     self.status = "Операция по сделке сохранена".into();
                     self.reload();
                 }
@@ -1135,7 +1745,28 @@ impl App {
         let mut gross_profit = 0_i128;
         let mut losses = 0_i128;
         let mut invested = 0_i128;
+        let mut sold = 0_u64;
+        let mut profitable = 0_u64;
+        let mut held_seconds = 0_i128;
+        let mut roi_sum = 0.0;
+        let mut best = None::<(&str, i64)>;
+        let mut worst = None::<(&str, i64)>;
         for trade in self.trades.iter().filter(|trade| !trade.removed) {
+            if let (Some(profit), Some(sold_at)) = (trade.profit, trade.sold_at) {
+                sold += 1;
+                profitable += u64::from(profit > 0);
+                held_seconds += i128::from(sold_at.saturating_sub(trade.bought_at).max(0));
+                let cost = i128::from(trade.purchase) + i128::from(trade.expenses);
+                if cost > 0 {
+                    roi_sum += profit as f64 * 100.0 / cost as f64;
+                }
+                if best.is_none_or(|(_, value)| profit > value) {
+                    best = Some((&trade.title, profit));
+                }
+                if worst.is_none_or(|(_, value)| profit < value) {
+                    worst = Some((&trade.title, profit));
+                }
+            }
             match trade.profit {
                 Some(profit) if profit >= 0 => gross_profit += i128::from(profit),
                 Some(profit) => losses -= i128::from(profit),
@@ -1148,8 +1779,41 @@ impl App {
             dashboard::money(losses),
             dashboard::money(invested)
         ));
+        if sold > 0 {
+            ui.label(format!(
+                "Продано {sold} · прибыльных {:.1}% · средняя прибыль {} · средний ROI {:.1}% · владение в среднем {:.1} ч",
+                profitable as f64 * 100.0 / sold as f64,
+                dashboard::money((gross_profit - losses) / i128::from(sold)),
+                roi_sum / sold as f64,
+                held_seconds as f64 / (3600.0 * sold as f64),
+            ));
+            if let (Some((best_name, best_value)), Some((worst_name, worst_value))) = (best, worst)
+            {
+                ui.label(format!(
+                    "Лучшая · {best_name} {}   Худшая · {worst_name} {}",
+                    dashboard::money(i128::from(best_value)),
+                    dashboard::money(i128::from(worst_value))
+                ));
+            }
+        }
         ui.horizontal_wrapped(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.trade_search).hint_text("Название товара"));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.trade_search)
+                    .hint_text("Товар, категория, комментарий"),
+            );
+            egui::ComboBox::from_label("Сортировка")
+                .selected_text(
+                    ["Сначала новые", "Сначала старые", "По прибыли", "По цене"][self.trade_order],
+                )
+                .show_ui(ui, |ui| {
+                    for (index, title) in
+                        ["Сначала новые", "Сначала старые", "По прибыли", "По цене"]
+                            .into_iter()
+                            .enumerate()
+                    {
+                        ui.selectable_value(&mut self.trade_order, index, title);
+                    }
+                });
             for (index, title) in [
                 "Все",
                 "Непроданные",
@@ -1166,7 +1830,14 @@ impl App {
         });
         self.show_trade_edit(ui);
         let search = self.trade_search.trim().to_lowercase();
-        for trade in &self.trades {
+        let mut trades: Vec<_> = self.trades.iter().collect();
+        match self.trade_order {
+            1 => trades.reverse(),
+            2 => trades.sort_by_key(|trade| std::cmp::Reverse(trade.profit)),
+            3 => trades.sort_by_key(|trade| std::cmp::Reverse(trade.purchase)),
+            _ => {}
+        }
+        for trade in trades {
             let visible = match self.trade_filter {
                 1 => !trade.removed && trade.sale.is_none(),
                 2 => !trade.removed && trade.profit.is_some_and(|value| value > 0),
@@ -1175,7 +1846,11 @@ impl App {
                 5 => trade.removed,
                 _ => !trade.removed,
             };
-            if !visible || !trade.title.to_lowercase().contains(&search) {
+            if !visible
+                || ![&trade.title, &trade.details.category, &trade.details.note]
+                    .iter()
+                    .any(|value| value.to_lowercase().contains(&search))
+            {
                 continue;
             }
             let result = trade
@@ -1191,6 +1866,7 @@ impl App {
                         sale: trade.sale.map(|price| price.to_string()),
                         removed: trade.removed,
                         version: trade.version,
+                        details: trade.details.clone(),
                         preview: None,
                     });
                 }
@@ -1203,6 +1879,32 @@ impl App {
                     trade.title, trade.purchase, trade.expenses
                 ));
             });
+            if !trade.details.category.is_empty() {
+                ui.label(&trade.details.category);
+            }
+            let purchase = format!(
+                "Куплено {} · {}",
+                analytics_panel::date_label(trade.bought_at),
+                trade.purchase_account.as_deref().unwrap_or("—")
+            );
+            if let Some(date) = trade.sold_at {
+                let basis = i128::from(trade.purchase) + i128::from(trade.expenses);
+                let roi = if basis > 0 {
+                    format!(
+                        " · ROI {:.1}%",
+                        trade.profit.unwrap_or(0) as f64 * 100.0 / basis as f64
+                    )
+                } else {
+                    String::new()
+                };
+                ui.label(format!(
+                    "{purchase} → продано {} · {}{roi}",
+                    analytics_panel::date_label(date),
+                    trade.sale_account.as_deref().unwrap_or("—")
+                ));
+            } else {
+                ui.label(purchase);
+            }
         }
     }
 
@@ -1226,6 +1928,7 @@ impl App {
                     .changed();
             }
             changed |= ui.checkbox(&mut form.removed, "Удалена").changed();
+            changed |= trade_details_fields(ui, &mut form.details, form.sale.is_some());
             if changed {
                 form.preview = None;
             }
@@ -1253,7 +1956,12 @@ impl App {
                 }
                 if ui.button("Применить").clicked() {
                     if let Some(edit) = form.edit() {
-                        match self.ledger.edit_trade(&self.active_server, &form.id, &edit) {
+                        match self.ledger.edit_trade_with_details(
+                            &self.active_server,
+                            &form.id,
+                            &edit,
+                            Some(&form.details),
+                        ) {
                             Ok(()) => {
                                 close = true;
                                 reload = true;
@@ -1290,10 +1998,19 @@ impl App {
             .trim()
             .parse::<i64>()
             .map_err(|_| "Введите целую сумму сделки".to_owned())?;
-        let date = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|error| error.to_string())?
-            .as_secs() as i64;
+        let date = if self.trade_date.trim().is_empty() {
+            unix_time()
+        } else {
+            let now = unix_time();
+            let date = analytics_panel::parse_date(&self.trade_date)
+                .filter(|date| (0..=now).contains(date))
+                .ok_or_else(|| "Введите дату сделки в формате ГГГГ-ММ-ДД".to_string())?;
+            if date == now.div_euclid(86_400) * 86_400 {
+                now
+            } else {
+                date
+            }
+        };
         let account = Some(self.source.as_str());
         let (kind, debit, credit) = match self.trade_mode {
             TradeMode::Purchase => (Kind::InventoryPurchase, account, None),
@@ -1309,11 +2026,13 @@ impl App {
             debit,
             credit,
             date,
-            category: "",
+            category: &self.trade_details.category,
             comment: self.trade_title.trim(),
         };
         let result = match self.trade_mode {
-            TradeMode::Purchase => self.ledger.purchase_item(entry),
+            TradeMode::Purchase => self
+                .ledger
+                .purchase_item_with_details(entry, &self.trade_details),
             TradeMode::Sale => self.ledger.sell_item(&self.selected_trade, entry),
             TradeMode::Expense => self.ledger.add_trade_expense(&self.selected_trade, entry),
             TradeMode::ExistingExpense => unreachable!(),
@@ -1327,6 +2046,7 @@ impl App {
 
         let mut archive = None;
         let mut reload = false;
+        let mut visibility = None;
 
         ui.label("Все цели используют общий доступный баланс.");
         ui.horizontal(|ui| {
@@ -1409,6 +2129,22 @@ impl App {
             if !goal.description.is_empty() {
                 ui.label(&goal.description);
             }
+            if !goal.archived {
+                ui.push_id(&goal.id, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let mut public = goal.is_public;
+                        let mut photo = goal.public_photo;
+                        let changed = ui
+                            .checkbox(&mut public, "Показывать цель игрокам")
+                            .changed();
+                        let photo_changed =
+                            public && ui.checkbox(&mut photo, "Показывать текущее фото").changed();
+                        if changed || photo_changed {
+                            visibility = Some((goal.id.clone(), public, photo));
+                        }
+                    });
+                });
+            }
             if let Some(date) = &goal.desired_date {
                 ui.label(format!("Желаемая дата {date}"));
             }
@@ -1428,6 +2164,15 @@ impl App {
         }
         if let Some((id, archived)) = archive {
             match self.ledger.archive_goal(&self.active_server, &id, archived) {
+                Ok(()) => reload = true,
+                Err(error) => self.status = error.to_string(),
+            }
+        }
+        if let Some((id, public, photo)) = visibility {
+            match self
+                .ledger
+                .set_goal_visibility(&self.active_server, &id, public, photo)
+            {
                 Ok(()) => reload = true,
                 Err(error) => self.status = error.to_string(),
             }
@@ -1589,8 +2334,26 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+impl App {
+    fn render(&mut self, ctx: &egui::Context) {
+        let now = unix_time();
+        if self
+            .timeline
+            .last()
+            .is_some_and(|day| day.unix_day != now.div_euclid(86_400))
+        {
+            self.reload_timeline();
+        }
+        if self
+            .farm
+            .iter()
+            .any(|session| session.state == FarmState::Running)
+        {
+            if now.saturating_sub(self.farm_last_saved) >= 30 {
+                self.save_farm_checkpoints(now);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs(30));
+        }
         #[cfg(windows)]
         self.handle_tray(ctx);
         if self.sync_panel.tick(ctx, &self.ledger) {
@@ -1620,10 +2383,13 @@ impl eframe::App for App {
                             self.active_server = server.to_owned();
                             self.selected_goal = None;
                             self.goal_form = None;
+                            self.account_edit = None;
                             self.trade_form = None;
                             self.finishing_farm = None;
+                            self.farm_edit = None;
                             self.selected_farm.clear();
                             self.revision = None;
+                            self.history_offset = 0;
                             self.reconcile_panel.reset();
                             self.status.clear();
                             self.reload();
@@ -1643,10 +2409,16 @@ impl eframe::App for App {
                 .default_width(140.0)
                 .show(ctx, |ui| {
                     ui.add_space(12.0);
-                    for (page, title) in Page::ALL {
-                        ui.selectable_value(&mut self.page, page, RichText::new(title).size(17.0));
-                        ui.add_space(5.0);
-                    }
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for (page, title) in Page::ALL {
+                            ui.selectable_value(
+                                &mut self.page,
+                                page,
+                                RichText::new(title).size(17.0),
+                            );
+                            ui.add_space(5.0);
+                        }
+                    });
                 });
         }
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -1664,7 +2436,24 @@ impl eframe::App for App {
                     match self.page {
                         Page::Home => self.show_home(ui),
                         Page::Accounts => self.show_accounts(ui),
-                        Page::History => self.show_history(ui),
+                        Page::Income | Page::Expense => {
+                            let mode = if self.page == Page::Income {
+                                Mode::Income
+                            } else {
+                                Mode::Expense
+                            };
+                            self.show_operations(ui, Some(mode));
+                            ui.separator();
+                            self.show_history(ui, Some(mode));
+                        }
+                        Page::History => self.show_history(ui, None),
+                        Page::Analytics => self.analytics.show(
+                            ui,
+                            &self.ledger,
+                            &self.active_server,
+                            &self.farm,
+                            unix_time(),
+                        ),
                         Page::Goals => {
                             let available: i128 = self
                                 .accounts
@@ -1724,9 +2513,21 @@ impl eframe::App for App {
         self.show_widget_windows(ctx);
         self.persist_widget_layout(ctx);
     }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.render(ctx);
+    }
 
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 0.0]
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.save_farm_checkpoints(unix_time());
     }
 }
 
@@ -1765,6 +2566,38 @@ fn data_path() -> std::io::Result<PathBuf> {
     Ok(root.join("ledger.sqlite3"))
 }
 
+fn trade_details_fields(ui: &mut egui::Ui, details: &mut nexora::TradeDetails, sold: bool) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        changed |= ui
+            .add(egui::TextEdit::singleline(&mut details.category).hint_text("Категория"))
+            .changed();
+        changed |= ui
+            .add(egui::TextEdit::singleline(&mut details.note).hint_text("Комментарий"))
+            .changed();
+        changed |= ui
+            .add(egui::TextEdit::singleline(&mut details.seller).hint_text("Ник продавца"))
+            .changed();
+        changed |= ui
+            .add(
+                egui::TextEdit::singleline(&mut details.seller_static).hint_text("Статик продавца"),
+            )
+            .changed();
+        if sold {
+            changed |= ui
+                .add(egui::TextEdit::singleline(&mut details.buyer).hint_text("Ник покупателя"))
+                .changed();
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut details.buyer_static)
+                        .hint_text("Статик покупателя"),
+                )
+                .changed();
+        }
+    });
+    changed
+}
+
 fn main() -> eframe::Result {
     eframe::run_native(
         "NEXORA",
@@ -1787,7 +2620,7 @@ fn main() -> eframe::Result {
             let path = data_path()?;
             let mut app = App::new(Ledger::open(&path)?)?;
             context.egui_ctx.set_zoom_factor(app.ui_zoom);
-            app.apply_compact(&context.egui_ctx);
+            app.apply_interface_style(&context.egui_ctx);
             app.players.use_database(path.clone());
             app.photos.use_database(path.clone());
             app.sync_panel.use_path(path);
@@ -1823,5 +2656,38 @@ mod tests {
         });
         assert!(!frame.shapes.is_empty());
         assert_eq!(app.timeline.last().expect("today").capital, 0);
+    }
+
+    #[test]
+    fn all_routes_tessellate_at_common_window_sizes() {
+        let mut ledger = Ledger::open(":memory:").expect("in-memory database");
+        ledger.select_server("GUI QA").expect("test server");
+        let mut app = App::new(ledger).expect("app state");
+        for dimensions in [
+            [1280.0, 720.0],
+            [1920.0, 1080.0],
+            [2560.0, 1440.0],
+            [3440.0, 1440.0],
+            [3840.0, 2160.0],
+        ] {
+            let context = egui::Context::default();
+            for (page, name) in Page::ALL {
+                app.page = page;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::Vec2::from(dimensions),
+                    )),
+                    ..Default::default()
+                };
+                let frame = context.run(input, |ctx| app.render(ctx));
+                assert!(
+                    !context
+                        .tessellate(frame.shapes, frame.pixels_per_point)
+                        .is_empty(),
+                    "{name} did not produce drawing primitives at {dimensions:?}",
+                );
+            }
+        }
     }
 }

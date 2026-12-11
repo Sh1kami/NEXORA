@@ -97,6 +97,14 @@ impl WidgetWindow {
     }
 
     pub fn show(&mut self, root: &egui::Context, lines: &[String]) {
+        self.show_content(root, |ui, zoom| {
+            for line in lines {
+                ui.label(RichText::new(line).size(14.0 * zoom));
+            }
+        });
+    }
+
+    pub fn show_content(&mut self, root: &egui::Context, content: impl Fn(&mut egui::Ui, f32)) {
         if !self.enabled {
             self.hide();
             return;
@@ -154,9 +162,7 @@ impl WidgetWindow {
                         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     }
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        for line in lines {
-                            ui.label(RichText::new(line).size(14.0 * self.zoom));
-                        }
+                        content(ui, self.zoom);
                     });
                 });
         });

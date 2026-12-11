@@ -63,9 +63,15 @@ impl Ledger {
         let Some(auth) = self.cloud_credentials()? else {
             return self.sync_status();
         };
+        let api = Api::new(&auth.profile.endpoint)?;
+        let auth = if self.resume_cloud_key_change(&api, &auth)? {
+            self.cloud_credentials()?.ok_or(CloudError::Credential)?
+        } else {
+            auth
+        };
         let profile = &auth.profile;
-        let api = Api::new(&profile.endpoint)?;
         let identity = self.verify_cloud(&api, &auth)?;
+        self.synchronize_profile_server(&api, &auth, &identity)?;
         let nick = &identity.nickname;
         let mut refreshed = false;
 

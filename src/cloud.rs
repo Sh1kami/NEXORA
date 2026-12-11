@@ -23,6 +23,8 @@ pub enum CloudError {
     Unauthorized,
     #[error("Сервер занят или достигнута квота")]
     Busy,
+    #[error("Квота облака исчерпана. Локальные изменения сохранены")]
+    Quota,
     #[error("Пакет содержит конфликтующие изменения")]
     Conflict,
     #[error("API отклонил запрос")]
@@ -37,6 +39,8 @@ pub enum CloudError {
     RecoveryFile,
     #[error("Не удалось прочитать или сохранить файл восстановления")]
     RecoveryIo,
+    #[error("Смена ключа ожидает подтверждения. Подключитесь к облаку и синхронизируйте профиль")]
+    KeyChangePending,
     #[error(transparent)]
     Storage(#[from] rusqlite::Error),
     #[error(transparent)]
@@ -206,6 +210,35 @@ impl Api {
         parse_ok(self.post("authenticate", nick, secret, serde_json::json!({}))?)
     }
 
+    pub(crate) fn rotate_key(&self, nick: &str, old: &Secret, new: &Secret) -> Result<Uuid> {
+        #[derive(Deserialize)]
+        struct Receipt {
+            owner: Uuid,
+        }
+        let response = self.post(
+            "rotate_key",
+            nick,
+            old,
+            serde_json::json!({ "next_secret": new.as_str() }),
+        )?;
+        Ok(parse_ok::<Receipt>(response)?.owner)
+    }
+
+    pub(crate) fn set_profile_server(
+        &self,
+        nick: &str,
+        secret: &Secret,
+        server: &str,
+    ) -> Result<()> {
+        let response = self.post(
+            "profile_server",
+            nick,
+            secret,
+            serde_json::json!({ "server": server }),
+        )?;
+        parse_ok::<serde_json::Value>(response).map(|_| ())
+    }
+
     pub fn pull(&self, nick: &str, secret: &Secret, cursor: u64) -> Result<Pull> {
         parse_ok(self.post("pull", nick, secret, serde_json::json!({ "after": cursor }))?)
     }
@@ -322,6 +355,7 @@ fn parse_ok<T: DeserializeOwned>(value: serde_json::Value) -> Result<T> {
             Some("nickname_unavailable") => CloudError::NicknameUnavailable,
             Some("unauthorized") => CloudError::Unauthorized,
             Some("busy" | "temporarily_unavailable") => CloudError::Busy,
+            Some("quota") => CloudError::Quota,
             Some("conflict") => CloudError::Conflict,
             _ => CloudError::Rejected,
         },
@@ -375,6 +409,19 @@ pub struct PublicPlayer {
     #[serde(rename = "self")]
     pub current_user: bool,
     pub stats: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub goals: Vec<PublicGoal>,
+    pub last_work: Option<String>,
+    pub last_sync: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct PublicGoal {
+    pub id: Uuid,
+    pub title: String,
+    pub main: bool,
+    pub percent: Option<u8>,
+    pub photo: bool,
 }
 
 #[derive(Deserialize)]
@@ -386,6 +433,18 @@ pub struct Directory {
 pub type Privacy = std::collections::BTreeMap<String, bool>;
 
 impl crate::Ledger {
+    pub fn public_goal_image(&self, player: &str, goal: Uuid) -> Result<Vec<u8>> {
+        let auth = self.cloud_credentials()?.ok_or(CloudError::Unauthorized)?;
+        let api = Api::new(&auth.profile.endpoint)?;
+        let reply = api.post(
+            "public_goal_image",
+            &auth.profile.nickname,
+            &auth.secret,
+            serde_json::json!({ "player": player, "goal": goal }),
+        )?;
+        decode_image(reply)
+    }
+
     pub fn public_directory(
         &self,
         rank: Option<&str>,
@@ -448,15 +507,19 @@ impl Api {
     }
 
     pub(crate) fn get_image(&self, nick: &str, secret: &Secret, id: Uuid) -> Result<Vec<u8>> {
-        use base64::Engine;
-        #[derive(Deserialize)]
-        struct Data {
-            data: String,
-        }
         let response = self.post("image_get", nick, secret, serde_json::json!({ "id": id }))?;
-        let data: Data = parse_ok(response)?;
-        base64::engine::general_purpose::STANDARD
-            .decode(data.data)
-            .map_err(|_| CloudError::InvalidResponse)
+        decode_image(response)
     }
+}
+
+fn decode_image(response: serde_json::Value) -> Result<Vec<u8>> {
+    use base64::Engine;
+    #[derive(Deserialize)]
+    struct Data {
+        data: String,
+    }
+    let data: Data = parse_ok(response)?;
+    base64::engine::general_purpose::STANDARD
+        .decode(data.data)
+        .map_err(|_| CloudError::InvalidResponse)
 }

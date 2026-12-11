@@ -20,7 +20,7 @@ function initialize() {
   if (existing && existing !== sheet.getId()) throw new Error('Уже привязана другая таблица.');
   const schema = {
     Users: ['nickname_key', 'nickname', 'server', 'owner_id', 'secret_hash'],
-    SyncChanges: ['owner_id', 'batch_id', 'digest', 'changes_json'],
+    SyncChanges: ['owner_id', 'batch_id', 'digest', 'changes_json', 'committed_at'],
     SchemaVersions: ['version'], PublicProfiles: ['owner_id', 'options_json'],
     Images: ['owner_id', 'media_id', 'file_id', 'sha256']
   };
@@ -28,12 +28,17 @@ function initialize() {
     const tab = sheet.getSheetByName(name) || sheet.insertSheet(name);
     if (!tab.getLastRow()) tab.appendRow(header);
     const actual = tab.getRange(1, 1, 1, header.length).getValues()[0];
-    if (actual.some((value, index) => value !== header[index])) {
+    if (name === 'SyncChanges' && !actual[4] && header.slice(0, 4).every((value, i) => value === actual[i])) {
+      tab.getRange(1, 5, 1, 1).setValue(header[4]);
+      actual[4] = header[4];
+    }
+    if (!header.every((value, index) => value === actual[index])) {
       throw new Error('Несовместимая схема: ' + name);
     }
   }
   const versions = sheet.getSheetByName('SchemaVersions');
   if (versions.getLastRow() === 1) versions.appendRow([1]);
+  if (versions.getLastRow() === 2) versions.appendRow([2]);
   properties.setProperty('DATABASE_ID', sheet.getId());
 }
 
@@ -86,6 +91,7 @@ function dispatch_(db, request) {
   const person = allUsers[personOffset];
   const hash = digest_(request.secret);
   if (request.action === 'register' && !person) {
+    if (!permit_('registration', 24)) return { ok: false, error: 'quota' };
     const server = request.server;
     if (typeof server !== 'string' || !/^[\p{L}\p{N}][\p{L}\p{N}_ -]{0,63}$/u.test(server)) {
       return { ok: false, error: 'invalid_server' };
@@ -99,6 +105,7 @@ function dispatch_(db, request) {
     return { ok: false, error: request.action === 'register' ? 'nickname_unavailable' : 'unauthorized' };
   }
   const owner = person[3];
+  if (!permit_('account:' + owner, 120)) return { ok: false, error: 'quota' };
   if (request.action === 'register' || request.action === 'authenticate') {
     return { ok: true, owner, nickname: JSON.parse(person[1]), server: JSON.parse(person[2]) };
   }
@@ -123,6 +130,7 @@ function dispatch_(db, request) {
   if (request.action === 'image_put' || request.action === 'image_get') {
     return imageRequest_(db, owner, request);
   }
+  if (request.action === 'public_goal_image') return publicGoalImage_(db, allUsers, log, request);
   if (request.action === 'privacy_get') return { ok: true, options: privacy_(db, owner) };
   if (request.action === 'privacy_set') return savePrivacy_(db, owner, request.options);
   if (request.action === 'players' || request.action === 'rankings') {
@@ -131,6 +139,17 @@ function dispatch_(db, request) {
   if (request.action === 'pull') return pull_(log, owner, request.after);
   if (request.action === 'push') return push_(log, owner, request);
   return { ok: false, error: 'unknown_action' };
+}
+
+// Calls run under the script lock. Cache eviction can reset the counters.
+function permit_(scope, limit) {
+  const cache = CacheService.getScriptCache();
+  const minute = Math.floor(Date.now() / 60000);
+  const key = 'request:' + minute + ':' + scope;
+  const count = Number(cache.get(key) || 0);
+  if (count >= limit) return false;
+  cache.put(key, String(count + 1), 120);
+  return true;
 }
 
 function push_(log, owner, request) {
@@ -185,7 +204,7 @@ function push_(log, owner, request) {
   }
   if (conflicts.length) return { ok: false, error: 'conflict', conflicts };
   // The single authoritative row is the entire commit. There are no secondary writes to repair.
-  log.appendRow([owner, batch, fingerprint, payload]);
+  log.appendRow([owner, batch, fingerprint, payload, Math.floor(Date.now() / 1000)]);
   SpreadsheetApp.flush();
   return { ok: true, revision: rows.length + 1 };
 }
@@ -233,6 +252,7 @@ const PUBLIC_METRICS = [
   'capital', 'available', 'earnings', 'expense', 'farm', 'hourly',
   'trade', 'goals', 'achievements', 'farmSeconds'
 ];
+const PRIVACY_KEYS = [...PUBLIC_METRICS, 'lastWork', 'lastSync', 'goalProgress'];
 
 function privacy_(db, owner) {
   const tab = db.getSheetByName('PublicProfiles');
@@ -243,7 +263,7 @@ function privacy_(db, owner) {
 
 function savePrivacy_(db, owner, options) {
   if (!options || typeof options !== 'object' || Array.isArray(options)
-      || Object.keys(options).some(key => !PUBLIC_METRICS.includes(key) || typeof options[key] !== 'boolean')) {
+      || Object.keys(options).some(key => !PRIVACY_KEYS.includes(key) || typeof options[key] !== 'boolean')) {
     return { ok: false, error: 'invalid_options' };
   }
   const tab = db.getSheetByName('PublicProfiles');
@@ -254,6 +274,58 @@ function savePrivacy_(db, owner, options) {
   else tab.getRange(row + 2, 2, 1, 1).setValue(payload);
   SpreadsheetApp.flush();
   return { ok: true, options };
+}
+
+function collectPublicState_(log, lookup) {
+  for (const row of rows_(log, 5)) {
+    const player = lookup.get(row[0]);
+    if (!player) continue;
+    if (Number.isSafeInteger(row[4])) player.lastSync = row[4];
+    for (const item of JSON.parse(row[3])) {
+      const key = item.entity + '/' + item.id;
+      if (item.deleted) player.entities.delete(key);
+      else if (item.data && item.data.server === player.server) player.entities.set(key, item);
+    }
+  }
+}
+
+function publicGoals_(entities, progressBalance) {
+  const result = [];
+  for (const item of entities.values()) {
+    const data = item.data;
+    if (item.entity !== 'goals' || data.is_public !== true || data.archived === true
+        || typeof data.name !== 'string') continue;
+    const photo = entities.get('images/' + item.id)?.data;
+    const price = integer_(data.price);
+    let percent;
+    if (progressBalance !== null && price > 0n) {
+      const current = progressBalance > 0n ? progressBalance : 0n;
+      percent = data.purchase || current >= price ? 100 : Number(current * 100n / price);
+    }
+    result.push({
+      id: item.id, title: data.name.slice(0, 160), main: data.main === true, percent,
+      photo: data.public_photo === true && photo?.entity === 'goal'
+        && typeof photo.media_id === 'string' && data.public_media === photo.media_id,
+    });
+  }
+  return result.sort((a, b) => Number(b.main) - Number(a.main)).slice(0, 20);
+}
+
+function publicGoalImage_(db, users, log, request) {
+  const goal = typeof request.goal !== 'string' ? '' : request.goal.toLowerCase();
+  const name = typeof request.player !== 'string' ? '' : request.player.normalize('NFKC').trim().toLowerCase();
+  if (!UUID.test(goal) || !name || name.length > 64) return { ok: false, error: 'missing_image' };
+  const person = users.find(row => row[0] === 'nick:' + name);
+  if (!person) return { ok: false, error: 'missing_image' };
+  const player = { server: JSON.parse(person[2]), entities: new Map() };
+  collectPublicState_(log, new Map([[person[3], player]]));
+  const card = player.entities.get('goals/' + goal)?.data;
+  const photo = player.entities.get('images/' + goal)?.data;
+  if (!card || card.is_public !== true || card.archived === true || card.public_photo !== true
+      || photo?.entity !== 'goal' || typeof photo.media_id !== 'string' || card.public_media !== photo.media_id) {
+    return { ok: false, error: 'missing_image' };
+  }
+  return imageRequest_(db, person[3], { action: 'image_get', id: photo.media_id });
 }
 
 function publicDirectory_(db, users, log, owner, request) {
@@ -269,18 +341,12 @@ function publicDirectory_(db, users, log, owner, request) {
   const directory = rows_(users, 5).map(row => ({
     nickname: JSON.parse(row[1]), server: JSON.parse(row[2]), owner: row[3], entities: new Map(),
   })).filter(player => !serverFilter || player.server.toLowerCase() === serverFilter);
-  const lookup = new Map(directory.map(player => [player.owner, player]));
   const profileSheet = db.getSheetByName('PublicProfiles');
   const settings = new Map(profileSheet ? rows_(profileSheet, 2).map(row => [row[0], JSON.parse(row[1])]) : []);
-  for (const row of rows_(log, 4)) {
-    const player = lookup.get(row[0]);
-    if (!player || !settings.has(row[0])) continue;
-    for (const item of JSON.parse(row[3])) {
-      const key = item.entity + '/' + item.id;
-      if (item.deleted) player.entities.delete(key);
-      else if (item.data && item.data.server === player.server) player.entities.set(key, item);
-    }
-  }
+  const lookup = new Map(directory
+    .filter(player => !ranking || settings.get(player.owner)?.[metric] === true)
+    .map(player => [player.owner, player]));
+  collectPublicState_(log, lookup);
   const now = Math.floor(Date.now() / 1000);
   const since = days[period] === null ? 0 : (Math.floor(now / 86400) - days[period] + 1) * 86400;
   const players = [];
@@ -292,7 +358,21 @@ function publicDirectory_(db, users, log, owner, request) {
     for (const key of PUBLIC_METRICS) {
       if (options[key] === true) stats[key] = totals[key].toString();
     }
-    players.push({ nickname: player.nickname, server: player.server, self: owner === player.owner, stats });
+    const summary = { nickname: player.nickname, server: player.server, self: owner === player.owner, stats };
+    if (!ranking) {
+      summary.goals = publicGoals_(player.entities, options.goalProgress === true ? totals.available : null);
+      if (options.lastSync === true && player.lastSync) summary.last_sync = player.lastSync;
+      if (options.lastWork === true) {
+        let lastWork;
+        for (const item of player.entities.values()) {
+          if (item.entity === 'farmSessions' && item.data.state !== 3
+              && Number.isSafeInteger(item.data.started) && typeof item.data.title === 'string'
+              && (!lastWork || item.data.started > lastWork.started)) lastWork = item.data;
+        }
+        if (lastWork) summary.last_work = lastWork.title.slice(0, 128);
+      }
+    }
+    players.push(summary);
   }
   players.sort((a,b) => {
     if (ranking) {

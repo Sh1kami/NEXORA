@@ -53,6 +53,12 @@ impl Ledger {
             if !valid {
                 return Err(Error::InvalidEntry);
             }
+            if entity == "goal" {
+                tx.execute(
+                    "UPDATE goals SET public_photo=0 WHERE id=?1 AND public_photo=1",
+                    [card],
+                )?;
+            }
             tx.execute(
                 "INSERT INTO local_images(server,entity,card,media_id) VALUES (?1,?2,?3,?4)
                  ON CONFLICT(entity,card) DO UPDATE SET media_id=excluded.media_id

@@ -18,8 +18,47 @@ impl Day {
 }
 
 impl Ledger {
+    pub fn first_entry_day(&self, server: &str) -> Result<Option<i64>> {
+        let first: Option<i64> = self.db.query_row(
+            "SELECT MIN(date) FROM entries WHERE server=?1 AND voided=0",
+            [server],
+            |row| row.get(0),
+        )?;
+        Ok(first.map(|date| date.div_euclid(86_400)))
+    }
+
+    pub fn category_totals(
+        &self,
+        server: &str,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<(String, i128, i128)>> {
+        let mut query = self.db.prepare(
+            "SELECT category,kind,amount FROM entries e
+             WHERE server=?1 AND date>=?2 AND date<?3 AND voided=0 AND
+               (kind=2 OR (kind=3 AND NOT EXISTS (
+                 SELECT 1 FROM trade_costs c JOIN trades t ON t.id=c.trade
+                 WHERE c.entry=e.id AND t.removed=0)))",
+        )?;
+        let mut rows = query.query((server, from, to))?;
+        let mut categories = std::collections::BTreeMap::<String, (i128, i128)>::new();
+        while let Some(row) = rows.next()? {
+            let (income, expense) = categories.entry(row.get(0)?).or_default();
+            let amount = i128::from(row.get::<_, i64>(2)?);
+            if row.get::<_, i64>(1)? == 2 {
+                *income += amount;
+            } else {
+                *expense += amount;
+            }
+        }
+        Ok(categories
+            .into_iter()
+            .map(|(name, (income, expense))| (name, income, expense))
+            .collect())
+    }
+
     pub fn timeline(&self, server: &str, from: i64, to: i64) -> Result<Vec<Day>> {
-        if from > to || to.saturating_sub(from) > 3660 {
+        if from > to || to.saturating_sub(from) > 36_525 {
             return Err(Error::InvalidEntry);
         }
         let end = to
@@ -28,11 +67,9 @@ impl Ledger {
             .ok_or(Error::Overflow)?;
         let mut query = self.db.prepare(
             "SELECT e.date,e.kind,e.amount,e.debit IS NOT NULL,e.credit IS NOT NULL,
-                    COALESCE(d.available,0),COALESCE(c.available,0),
+                    COALESCE(d.available AND NOT d.archived,0),COALESCE(c.available AND NOT c.archived,0),
                     EXISTS(SELECT 1 FROM trade_costs x JOIN trades t ON t.id=x.trade WHERE x.entry=e.id AND t.removed=0),
-                    COALESCE(p.amount,0),
-                    (SELECT COALESCE(SUM(x.amount),0) FROM trade_costs tc
-                     JOIN entries x ON x.id=tc.entry WHERE tc.trade=t.id)
+                    COALESCE(p.amount,0),t.id
              FROM entries e
              LEFT JOIN accounts d ON d.id=e.debit
              LEFT JOIN accounts c ON c.id=e.credit
@@ -41,6 +78,10 @@ impl Ledger {
              WHERE e.server=?1 AND e.voided=0 AND e.date<?2 ORDER BY e.date,e.rowid",
         )?;
         let mut rows = query.query((server, end))?;
+        let mut costs = self.db.prepare(
+            "SELECT x.amount FROM trade_costs tc JOIN entries x ON x.id=tc.entry
+             WHERE tc.trade=?1 AND x.voided=0",
+        )?;
         let mut days: Vec<Day> = (from..=to)
             .map(|unix_day| Day {
                 unix_day,
@@ -70,9 +111,14 @@ impl Ledger {
                     11 => point.expense += amount,
                     9 => point.interest += amount,
                     5 => {
-                        point.realized_trade += amount
-                            - i128::from(row.get::<_, i64>(8)?)
-                            - i128::from(row.get::<_, i64>(9)?)
+                        let mut cost = i128::from(row.get::<_, i64>(8)?);
+                        if let Some(trade) = row.get::<_, Option<String>>(9)? {
+                            let mut linked = costs.query([trade])?;
+                            while let Some(entry) = linked.next()? {
+                                cost += i128::from(entry.get::<_, i64>(0)?);
+                            }
+                        }
+                        point.realized_trade += amount - cost;
                     }
                     _ => {}
                 }

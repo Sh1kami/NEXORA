@@ -12,6 +12,8 @@ try {
 
     New-Item -ItemType Directory -Force dist | Out-Null
     Copy-Item "target/$Target/release/nexora.exe" dist/Nexora.exe -Force
+    $version = (Get-Item dist/Nexora.exe).VersionInfo.ProductVersion
+    if (-not $version) { throw 'В Nexora.exe отсутствует версия продукта.' }
     if (-not $Iscc) {
         $installer = Get-Command ISCC.exe -ErrorAction SilentlyContinue
         if ($installer) {
@@ -21,7 +23,7 @@ try {
         }
     }
     if (-not (Test-Path -LiteralPath $Iscc -PathType Leaf)) { throw 'Требуется Inno Setup 6 (ISCC.exe).' }
-    & $Iscc packaging/nexora.iss
+    & $Iscc "/DAppVersion=$version" packaging/nexora.iss
     if ($LASTEXITCODE -ne 0) { throw 'Сборка установщика завершилась ошибкой.' }
 
     Get-FileHash dist/Nexora.exe,dist/Nexora-Setup.exe -Algorithm SHA256 |

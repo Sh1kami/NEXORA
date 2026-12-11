@@ -1,4 +1,5 @@
-"""Exercise a dedicated test deployment. Writes two generated profiles and one test batch."""
+"""Exercise a dedicated test deployment with generated profiles and test changes."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import secrets
 import sys
@@ -55,6 +56,14 @@ def main():
            "register two independent test users")
     duplicate = request("register", **{**b, "nickname": a["nickname"].lower()})
     expect(duplicate.get("error") == "nickname_unavailable", "case-insensitive nickname uniqueness")
+    race = {"nickname": f"QA_Race_{suffix}", "server": "QA"}
+    with ThreadPoolExecutor(max_workers=2) as clients:
+        attempts = [clients.submit(request, "register", **race, secret=secrets.token_hex(32))
+                    for _ in range(2)]
+        results = [attempt.result() for attempt in attempts]
+    expect(sum(item.get("ok") is True for item in results) == 1
+           and sum(item.get("error") in ("nickname_unavailable", "busy") for item in results) == 1,
+           "concurrent registration permits only one winner")
     for credentials, original in [(a, user_a), (b, user_b)]:
         auth = request("authenticate", **credentials)
         expect(auth.get("ok") and auth["owner"] == original["owner"], "authorize registered user")
@@ -83,6 +92,13 @@ def main():
     expect(cross_write.get("error") == "conflict", "owner spoof cannot update private transaction")
     conflict = request("push", **a, batch=str(uuid.uuid4()), changes=[change])
     expect(conflict.get("error") == "conflict", "stale financial change conflicts")
+
+    next_key = secrets.token_hex(32)
+    rotated = request("rotate_key", **a, next_secret=next_key)
+    expect(rotated.get("owner") == user_a["owner"], "rotate key without changing the owner")
+    expect(request("authenticate", **a).get("error") == "unauthorized", "reject revoked key")
+    a["secret"] = next_key
+    expect(request("authenticate", **a).get("owner") == user_a["owner"], "accept replacement key")
 
 
 if __name__ == "__main__":

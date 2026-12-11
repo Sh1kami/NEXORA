@@ -42,6 +42,17 @@ impl Ledger {
     }
 
     pub fn edit_trade(&mut self, server: &str, id: &str, edit: &TradeEdit<'_>) -> Result<()> {
+        self.edit_trade_with_details(server, id, edit, None)
+    }
+
+    pub fn edit_trade_with_details(
+        &mut self,
+        server: &str,
+        id: &str,
+        edit: &TradeEdit<'_>,
+        details: Option<&crate::TradeDetails>,
+    ) -> Result<()> {
+        let details = details.map(crate::TradeDetails::encoded).transpose()?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -71,8 +82,8 @@ impl Ledger {
             )?;
         }
         tx.execute(
-            "UPDATE trades SET title=?1,removed=?2,version=version+1 WHERE id=?3",
-            params![edit.title.trim(), edit.removed, id],
+            "UPDATE trades SET title=?1,removed=?2,version=version+1,details=COALESCE(?3,details) WHERE id=?4",
+            params![edit.title.trim(), edit.removed, details, id],
         )?;
         tx.commit()?;
         Ok(())

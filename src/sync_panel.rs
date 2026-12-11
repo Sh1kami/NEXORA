@@ -14,6 +14,7 @@ const DEBOUNCE: Duration = Duration::from_secs(2);
 
 enum Job {
     Sync,
+    RotateKey,
     Check,
     Backup(PathBuf),
     Csv(PathBuf, String),
@@ -37,6 +38,7 @@ pub struct SyncPanel {
     diagnostics_path: String,
     recovery_input: Zeroizing<String>,
     recovery_output: Option<Zeroizing<String>>,
+    confirm_key_change: bool,
     next_sync: Instant,
     local_change: Instant,
     next_status: Instant,
@@ -57,6 +59,7 @@ impl Default for SyncPanel {
             diagnostics_path: String::new(),
             recovery_input: Zeroizing::new(String::new()),
             recovery_output: None,
+            confirm_key_change: false,
             next_sync: now,
             local_change: now,
             next_status: now,
@@ -68,6 +71,17 @@ impl Default for SyncPanel {
 }
 
 impl SyncPanel {
+    pub fn with_local_nickname(nickname: String) -> Self {
+        Self {
+            nickname,
+            ..Self::default()
+        }
+    }
+
+    pub fn activity(&self) -> &str {
+        &self.activity
+    }
+
     pub fn use_path(&mut self, path: PathBuf) {
         self.path = Some(path);
     }
@@ -179,11 +193,26 @@ impl SyncPanel {
             }
         } else {
             ui.add(egui::TextEdit::singleline(&mut self.nickname).hint_text("Ник"));
+            if ui.button("Сохранить локальный ник").clicked() {
+                let nick = self.nickname.trim();
+                if !(3..=32).contains(&nick.chars().count())
+                    || !nick
+                        .chars()
+                        .all(|ch| ch.is_alphanumeric() || matches!(ch, ' ' | '_' | '-'))
+                {
+                    self.activity = "Ник должен содержать от 3 до 32 букв, цифр, пробелов, дефисов или подчёркиваний.".into();
+                } else {
+                    self.activity = match ledger.set_local_setting("profile_nickname", nick) {
+                        Ok(()) => "Локальный ник сохранён".into(),
+                        Err(error) => error.to_string(),
+                    };
+                }
+            }
             ui.add(
                 egui::TextEdit::singleline(&mut self.endpoint)
                     .hint_text("HTTPS-адрес Apps Script /exec"),
             );
-            ui.label("Регистрация связывает эту локальную базу с новым облачным профилем.");
+            ui.label("Адрес нужен для регистрации и синхронизации с облаком.");
             if ui
                 .add_enabled(
                     !server.is_empty(),
@@ -199,6 +228,7 @@ impl SyncPanel {
         }
         if registered || empty {
             ui.collapsing("Восстановление профиля", |ui| {
+                let pending = ledger.cloud_key_change_pending().unwrap_or(true);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.recovery_path)
                         .hint_text("Путь к файлу .nexora-profile"),
@@ -207,7 +237,10 @@ impl SyncPanel {
                 let ready = self.worker.is_none() && path.is_absolute();
                 if registered {
                     if ui
-                        .add_enabled(ready, egui::Button::new("Создать защищённый файл"))
+                        .add_enabled(
+                            ready && !pending,
+                            egui::Button::new("Создать защищённый файл"),
+                        )
                         .clicked()
                     {
                         self.recovery_output = None;
@@ -224,6 +257,25 @@ impl SyncPanel {
                     }
                     if conceal {
                         self.recovery_output = None;
+                    }
+                    if pending {
+                        ui.label("Смена ключа будет завершена при синхронизации.");
+                    } else {
+                        ui.checkbox(
+                            &mut self.confirm_key_change,
+                            "Сменить ключ и отозвать прежние файлы восстановления",
+                        );
+                        if ui
+                            .add_enabled(
+                                self.confirm_key_change && self.worker.is_none(),
+                                egui::Button::new("Подтвердить смену ключа"),
+                            )
+                            .clicked()
+                        {
+                            self.confirm_key_change = false;
+                            self.recovery_output = None;
+                            self.start_job(Job::RotateKey);
+                        }
                     }
                 } else {
                     ui.add(
@@ -356,6 +408,12 @@ impl SyncPanel {
                     let mut ledger = Ledger::open(path)?;
                     match job {
                         Job::Sync => ledger.sync_once().map(Reply::Sync),
+                        Job::RotateKey => {
+                            ledger.rotate_cloud_key()?;
+                            Ok(Reply::Diagnostic(
+                                "Ключ обновлён. Создайте новый файл восстановления",
+                            ))
+                        }
                         Job::Check => {
                             ledger.check_integrity()?;
                             Ok(Reply::Diagnostic("Проверка SQLite прошла"))

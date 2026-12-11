@@ -33,7 +33,7 @@ impl Updates {
         Ok(Self {
             repository: ledger
                 .local_setting("updates_repository")?
-                .unwrap_or_else(|| "Sh1kami/NEXORA".into()),
+                .unwrap_or_else(|| "Sh1kami/NEXORA_2".into()),
             receiver: None,
             latest: None,
             status: String::new(),

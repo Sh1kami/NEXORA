@@ -11,22 +11,66 @@ pub struct Trade {
     pub profit: Option<i64>,
     pub removed: bool,
     pub version: i64,
+    pub bought_at: i64,
+    pub sold_at: Option<i64>,
+    pub purchase_account: Option<String>,
+    pub sale_account: Option<String>,
+    pub details: TradeDetails,
+}
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TradeDetails {
+    pub category: String,
+    pub note: String,
+    pub seller: String,
+    pub seller_static: String,
+    pub buyer: String,
+    pub buyer_static: String,
+}
+
+impl TradeDetails {
+    pub(crate) fn encoded(&self) -> Result<String> {
+        if [
+            &self.category,
+            &self.seller,
+            &self.buyer,
+            &self.seller_static,
+            &self.buyer_static,
+        ]
+        .iter()
+        .any(|value| value.chars().count() > 128)
+            || self.note.chars().count() > 2048
+        {
+            return Err(Error::InvalidEntry);
+        }
+        serde_json::to_string(self).map_err(|_| Error::InvalidEntry)
+    }
 }
 
 impl Ledger {
-    pub fn purchase_item(&mut self, mut entry: Entry<'_>) -> Result<()> {
+    pub fn purchase_item(&mut self, entry: Entry<'_>) -> Result<()> {
+        self.purchase_item_with_details(entry, &TradeDetails::default())
+    }
+
+    pub fn purchase_item_with_details(
+        &mut self,
+        mut entry: Entry<'_>,
+        details: &TradeDetails,
+    ) -> Result<()> {
         if entry.comment.trim().is_empty() {
             return Err(Error::InvalidEntry);
         }
         entry.kind = Kind::InventoryPurchase;
+        let details = details.encoded()?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if Self::post_in_transaction(&tx, &entry)? {
             let id = entry.id.to_string();
             tx.execute(
-                "INSERT INTO trades(id,server,title,purchase) VALUES (?1,?2,?3,?1)",
-                params![id, entry.server, entry.comment],
+                "INSERT INTO trades(id,server,title,purchase,details) VALUES (?1,?2,?3,?1,?4)",
+                params![id, entry.server, entry.comment, details],
             )?;
         } else {
             let exists: bool = tx.query_row(
@@ -49,8 +93,9 @@ impl Ledger {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let sale: Option<String> = tx
             .query_row(
-                "SELECT sale FROM trades WHERE id=?1 AND server=?2 AND removed=0",
-                params![trade, entry.server],
+                "SELECT t.sale FROM trades t JOIN entries p ON p.id=t.purchase
+                 WHERE t.id=?1 AND t.server=?2 AND t.removed=0 AND p.date<=?3",
+                params![trade, entry.server, entry.date],
                 |row| row.get(0),
             )
             .optional()?
@@ -125,8 +170,11 @@ impl Ledger {
             "SELECT t.id,t.title,p.amount,s.amount,
              (SELECT COALESCE(SUM(e.amount),0) FROM trade_costs c
               JOIN entries e ON e.id=c.entry WHERE c.trade=t.id)
-               ,t.removed,t.version FROM trades t JOIN entries p ON p.id=t.purchase
+               ,t.removed,t.version,p.date,s.date,d.name,c.name,t.details
+             FROM trades t JOIN entries p ON p.id=t.purchase
              LEFT JOIN entries s ON s.id=t.sale
+             LEFT JOIN accounts d ON d.id=p.debit
+             LEFT JOIN accounts c ON c.id=s.credit
              WHERE t.server=?1 ORDER BY p.date DESC,p.rowid DESC",
         )?;
         let rows = query.query_map([server], |row| {
@@ -138,10 +186,28 @@ impl Ledger {
                 row.get::<_, i64>(4)?,
                 row.get::<_, bool>(5)?,
                 row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, Option<i64>>(8)?,
+                row.get::<_, Option<String>>(9)?,
+                row.get::<_, Option<String>>(10)?,
+                row.get::<_, String>(11)?,
             ))
         })?;
         rows.map(|row| {
-            let (id, title, purchase, sale, expenses, removed, version) = row?;
+            let (
+                id,
+                title,
+                purchase,
+                sale,
+                expenses,
+                removed,
+                version,
+                bought_at,
+                sold_at,
+                purchase_account,
+                sale_account,
+                details,
+            ) = row?;
             let profit = sale
                 .map(|price| trade_profit(purchase, price, expenses))
                 .transpose()?;
@@ -154,6 +220,11 @@ impl Ledger {
                 profit,
                 removed,
                 version,
+                bought_at,
+                sold_at,
+                purchase_account,
+                sale_account,
+                details: serde_json::from_str(&details).map_err(|_| Error::InvalidEntry)?,
             })
         })
         .collect()

@@ -33,6 +33,12 @@ struct GoalData {
     archived: bool,
     #[serde(default)]
     completed_at: Option<i64>,
+    #[serde(default)]
+    is_public: bool,
+    #[serde(default)]
+    public_photo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    public_media: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -48,6 +54,8 @@ struct TradeData {
     removed: bool,
     #[serde(default = "initial_trade_version")]
     version: i64,
+    #[serde(default)]
+    details: crate::TradeDetails,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -103,7 +111,11 @@ pub fn snapshot(db: &Connection, entity: &str, id: &str) -> Result<Value> {
     let data = match entity {
         "goals" => {
             let row = db.query_row(
-                "SELECT server,name,price,created,purchase_entry,description,category,priority,primary_goal,desired_date,archived,completed_at FROM goals WHERE id=?1",
+                "SELECT server,name,price,created,purchase_entry,description,category,priority,primary_goal,
+                 desired_date,archived,completed_at,is_public,public_photo,
+                 CASE WHEN public_photo THEN
+                    (SELECT media_id FROM sync_photo_refs WHERE card=goals.id AND entity='goal' AND server=goals.server)
+                 END FROM goals WHERE id=?1",
                 [id],
                 |row| {
                     Ok(GoalData {
@@ -119,6 +131,9 @@ pub fn snapshot(db: &Connection, entity: &str, id: &str) -> Result<Value> {
                         desired_date: row.get(9)?,
                         archived: row.get(10)?,
                         completed_at: row.get(11)?,
+                        is_public: row.get(12)?,
+                        public_photo: row.get(13)?,
+                        public_media: row.get(14)?,
                     })
                 },
             )?;
@@ -126,7 +141,7 @@ pub fn snapshot(db: &Connection, entity: &str, id: &str) -> Result<Value> {
         }
         "trades" => {
             let mut row = db.query_row(
-                "SELECT server,title,purchase,sale,removed,version FROM trades WHERE id=?1",
+                "SELECT server,title,purchase,sale,removed,version,details FROM trades WHERE id=?1",
                 [id],
                 |row| {
                     Ok(TradeData {
@@ -138,6 +153,15 @@ pub fn snapshot(db: &Connection, entity: &str, id: &str) -> Result<Value> {
                         imported_costs: Vec::new(),
                         removed: row.get(4)?,
                         version: row.get(5)?,
+                        details: serde_json::from_str(&row.get::<_, String>(6)?).map_err(
+                            |error| {
+                                rusqlite::Error::FromSqlConversionFailure(
+                                    6,
+                                    rusqlite::types::Type::Text,
+                                    Box::new(error),
+                                )
+                            },
+                        )?,
                     })
                 },
             )?;
@@ -211,13 +235,16 @@ pub fn apply(tx: &Transaction<'_>, entity: &str, id: &str, value: Value) -> Resu
             }
             tx.execute(
                 "INSERT INTO goals(id,server,name,price,created,purchase_entry,description,category,priority,
-                 primary_goal,desired_date,archived,completed_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+                 primary_goal,desired_date,archived,completed_at,is_public,public_photo)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
                  ON CONFLICT(id) DO UPDATE SET name=excluded.name,price=excluded.price,purchase_entry=excluded.purchase_entry,
                  description=excluded.description,category=excluded.category,priority=excluded.priority,
                  primary_goal=excluded.primary_goal,desired_date=excluded.desired_date,archived=excluded.archived,
-                 completed_at=excluded.completed_at WHERE goals.server=excluded.server",
+                 completed_at=excluded.completed_at,is_public=excluded.is_public,public_photo=excluded.public_photo
+                 WHERE goals.server=excluded.server",
                 params![id,goal.server,goal.name,amount(&goal.price)?,goal.created,goal.purchase,goal.description,
-                    goal.category,goal.priority,main,goal.desired_date,goal.archived,goal.completed_at],
+                    goal.category,goal.priority,main,goal.desired_date,goal.archived,goal.completed_at,
+                    goal.is_public,goal.is_public && goal.public_photo],
             )?
         }
         "trades" => {
@@ -229,11 +256,13 @@ pub fn apply(tx: &Transaction<'_>, entity: &str, id: &str, value: Value) -> Resu
                 check_entry(tx, sale, &trade.server, &[5])?;
             }
             let changed = tx.execute(
-                "INSERT INTO trades(id,server,title,purchase,sale,removed,version) VALUES (?1,?2,?3,?4,?5,?6,?7)
+                "INSERT INTO trades(id,server,title,purchase,sale,removed,version,details)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
                  ON CONFLICT(id) DO UPDATE SET title=excluded.title,purchase=excluded.purchase,sale=excluded.sale
-                 ,removed=excluded.removed,version=MAX(trades.version+1,excluded.version)
+                 ,removed=excluded.removed,version=MAX(trades.version+1,excluded.version),details=excluded.details
                  WHERE trades.server=excluded.server",
-                params![id, trade.server, trade.title, trade.purchase, trade.sale,trade.removed,trade.version],
+                params![id, trade.server, trade.title, trade.purchase, trade.sale,trade.removed,trade.version,
+                    trade.details.encoded()?],
             )?;
             if changed != 1 {
                 return Err(CloudError::InvalidResponse);

@@ -39,6 +39,9 @@ impl Drop for Data {
 
 impl Ledger {
     pub fn save_cloud_recovery(&self, path: &Path) -> Result<Zeroizing<String>> {
+        if self.cloud_key_change_pending()? {
+            return Err(CloudError::KeyChangePending);
+        }
         let auth = self.cloud_credentials()?.ok_or(CloudError::Credential)?;
         let identity = auth.profile;
         let data = Data {
@@ -93,7 +96,7 @@ impl Ledger {
             params![
                 data.endpoint,
                 remote.nickname,
-                data.server,
+                remote.server,
                 protected,
                 remote.owner.to_string()
             ],
@@ -101,7 +104,7 @@ impl Ledger {
         tx.execute(
             "INSERT INTO local_settings(key,value) VALUES ('active_server',?1)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [&data.server],
+            [&remote.server],
         )?;
         tx.commit()?;
         Ok(())

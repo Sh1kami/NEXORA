@@ -19,6 +19,33 @@ pub(crate) struct CloudCredentials {
 }
 
 impl Ledger {
+    pub(crate) fn synchronize_profile_server(
+        &mut self,
+        api: &Api,
+        auth: &CloudCredentials,
+        identity: &Identity,
+    ) -> Result<()> {
+        let pending = self.local_setting("cloud_server_pending")?;
+        if let Some(server) = pending.as_deref().filter(|value| *value != identity.server) {
+            api.set_profile_server(&identity.nickname, &auth.secret, server)?;
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE cloud_identity SET server=?1 WHERE singleton=1 AND server<>?1",
+            [pending.as_deref().unwrap_or(&identity.server)],
+        )?;
+        if let Some(server) = pending {
+            tx.execute(
+                "DELETE FROM local_settings WHERE key='cloud_server_pending' AND value=?1",
+                [server],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn cloud_profile(&self) -> Result<Option<CloudProfile>> {
         Ok(self.db.query_row(
             "SELECT endpoint,nickname,server,owner,cursor FROM cloud_identity WHERE singleton=1",
@@ -78,6 +105,66 @@ impl Ledger {
             profile,
             secret: Secret::unprotect(&protected)?,
         }))
+    }
+
+    pub fn cloud_key_change_pending(&self) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM cloud_identity WHERE pending_secret IS NOT NULL)",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn rotate_cloud_key(&self) -> Result<()> {
+        let auth = self.cloud_credentials()?.ok_or(CloudError::Credential)?;
+        let owner = auth.profile.owner.ok_or(CloudError::Credential)?;
+        if !self.cloud_key_change_pending()? {
+            let sealed = Secret::generate()?.protect()?;
+            self.db.execute(
+                "UPDATE cloud_identity SET pending_secret=?1
+                 WHERE singleton=1 AND owner=?2 AND pending_secret IS NULL",
+                params![sealed, owner.to_string()],
+            )?;
+        }
+        let api = Api::new(&auth.profile.endpoint)?;
+        self.resume_cloud_key_change(&api, &auth)?;
+        Ok(())
+    }
+
+    pub(crate) fn resume_cloud_key_change(
+        &self,
+        api: &Api,
+        auth: &CloudCredentials,
+    ) -> Result<bool> {
+        let sealed: Option<Vec<u8>> = self.db.query_row(
+            "SELECT pending_secret FROM cloud_identity WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )?;
+        let Some(sealed) = sealed else {
+            return Ok(false);
+        };
+        let owner = auth.profile.owner.ok_or(CloudError::Credential)?;
+        let next = Secret::unprotect(&sealed)?;
+        let nick = &auth.profile.nickname;
+        // Google might have already committed the change before the response was lost.
+        let confirmed = match api.authenticate(nick, &next) {
+            Ok(identity) => identity.owner,
+            Err(CloudError::Unauthorized) => api.rotate_key(nick, &auth.secret, &next)?,
+            Err(error) => return Err(error),
+        };
+        if owner != confirmed {
+            return Err(CloudError::Unauthorized);
+        }
+        let applied = self.db.execute(
+            "UPDATE cloud_identity SET secret=pending_secret,pending_secret=NULL
+             WHERE singleton=1 AND owner=?1 AND pending_secret=?2",
+            params![owner.to_string(), sealed],
+        )?;
+        if applied != 1 {
+            return Err(CloudError::ProfileAlreadyBound);
+        }
+        Ok(true)
     }
 
     pub(crate) fn verify_cloud(&self, api: &Api, settings: &CloudCredentials) -> Result<Identity> {

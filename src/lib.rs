@@ -15,6 +15,8 @@ pub enum Error {
     InvalidEntry,
     #[error("Счёт недоступен на этом сервере")]
     AccountUnavailable,
+    #[error("Перед архивированием обнулите счёт и завершите связанные активные сессии")]
+    AccountInUse,
     #[error("Идентификатор операции уже использован")]
     DuplicateId,
     #[error("Запись была изменена. Обновите историю и повторите действие")]
@@ -78,6 +80,7 @@ mod reconcile;
 mod recovery;
 pub use reconcile::{suggested_transfers, Allocation, ReportedBalance};
 mod revisions;
+pub use revisions::EntryRouting;
 pub mod vault;
 pub use farm::{FarmSession, FarmState};
 mod goals;
@@ -85,7 +88,7 @@ mod trade_edit;
 pub use trade_edit::{BalanceImpact, TradeEdit};
 mod trades;
 pub use goals::{goal_forecast, Goal, GoalDetails};
-pub use trades::Trade;
+pub use trades::{Trade, TradeDetails};
 
 pub use finance::{farm_hourly, trade_profit};
 
@@ -112,6 +115,13 @@ pub struct HistoryRow {
     pub comment: String,
 }
 
+#[derive(Clone, Copy)]
+pub enum HistoryOrder {
+    Newest,
+    Oldest,
+    Amount,
+}
+
 pub struct Ledger {
     db: Connection,
     root: Option<std::path::PathBuf>,
@@ -119,9 +129,19 @@ pub struct Ledger {
 
 impl Ledger {
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
-        const SCHEMA_VERSION: i64 = 13;
+        const SCHEMA_VERSION: i64 = 16;
         let path = path.as_ref();
         let mut db = Connection::open(path)?;
+        db.create_scalar_function(
+            "nexora_contains",
+            2,
+            rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+            |context| {
+                let text = context.get::<String>(0)?;
+                let query = context.get::<String>(1)?;
+                Ok(text.to_lowercase().contains(&query))
+            },
+        )?;
         db.pragma_update(None, "foreign_keys", true)?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         if path.is_file() {
@@ -174,6 +194,15 @@ impl Ledger {
         if version < 13 {
             tx.execute_batch(include_str!("schema_v13.sql"))?;
         }
+        if version < 14 {
+            tx.execute_batch(include_str!("schema_v14.sql"))?;
+        }
+        if version < 15 {
+            tx.execute_batch(include_str!("schema_v15.sql"))?;
+        }
+        if version < 16 {
+            tx.execute_batch(include_str!("schema_v16.sql"))?;
+        }
         tx.commit()?;
         let root = path.is_file().then(|| {
             path.parent()
@@ -215,7 +244,13 @@ impl Ledger {
     }
 
     pub fn select_server(&mut self, name: &str) -> Result<()> {
-        if name.trim().is_empty() {
+        let name = name.trim();
+        if name.chars().count() > 64
+            || !name.starts_with(char::is_alphanumeric)
+            || !name
+                .chars()
+                .all(|ch| ch.is_alphanumeric() || matches!(ch, ' ' | '_' | '-'))
+        {
             return Err(Error::InvalidEntry);
         }
         let tx = self
@@ -239,17 +274,59 @@ impl Ledger {
              ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             [name],
         )?;
+        tx.execute(
+            "INSERT INTO local_settings(key,value)
+             SELECT 'cloud_server_pending',?1 FROM cloud_identity WHERE singleton=1
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [name],
+        )?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn create_account(&self, server: &str, name: &str, available: bool) -> Result<String> {
+        let name = valid_account_name(name)?;
         let id = Uuid::new_v4().to_string();
         self.db.execute(
             "INSERT INTO accounts(id,server,name,available) VALUES (?1,?2,?3,?4)",
             params![id, server, name, available],
         )?;
         Ok(id)
+    }
+
+    pub fn update_account(
+        &self,
+        server: &str,
+        account: &str,
+        name: &str,
+        available: bool,
+    ) -> Result<()> {
+        let name = valid_account_name(name)?;
+        let changed = self.db.execute(
+            "UPDATE accounts SET name=?1,available=?2 WHERE server=?3 AND id=?4 AND archived=0",
+            params![name, available, server, account],
+        )?;
+        if changed != 1 {
+            return Err(Error::AccountUnavailable);
+        }
+        Ok(())
+    }
+
+    pub fn archive_account(&self, server: &str, account: &str, archived: bool) -> Result<()> {
+        let changed = self.db.execute(
+            "UPDATE accounts SET archived=?1 WHERE server=?2 AND id=?3
+             AND (?1=0 OR (balance=0 AND NOT EXISTS (
+                 SELECT 1 FROM farm_sessions WHERE account=?3 AND state IN (0,1))))",
+            params![archived, server, account],
+        )?;
+        if changed != 1 {
+            return Err(Error::AccountInUse);
+        }
+        Ok(())
+    }
+
+    pub fn archived_accounts(&self, server: &str) -> Result<Vec<Account>> {
+        self.accounts_by_archive(server, true)
     }
 
     pub fn balance(&self, server: &str, account: &str) -> Result<i64> {
@@ -265,11 +342,15 @@ impl Ledger {
     }
 
     pub fn accounts(&self, server: &str) -> Result<Vec<Account>> {
+        self.accounts_by_archive(server, false)
+    }
+
+    fn accounts_by_archive(&self, server: &str, archived: bool) -> Result<Vec<Account>> {
         let mut statement = self.db.prepare(
             "SELECT id,name,balance,available FROM accounts
-             WHERE server=?1 AND archived=0 ORDER BY name,id",
+             WHERE server=?1 AND archived=?2 ORDER BY name,id",
         )?;
-        let rows = statement.query_map([server], |row| {
+        let rows = statement.query_map(params![server, archived], |row| {
             Ok(Account {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -281,33 +362,57 @@ impl Ledger {
     }
 
     pub fn history(&self, server: &str, limit: u32) -> Result<Vec<HistoryRow>> {
-        let mut statement = self.db.prepare(
+        self.history_page(server, 0, HistoryOrder::Newest, "", limit, 0)
+    }
+
+    pub fn history_page(
+        &self,
+        server: &str,
+        kind: u8,
+        order: HistoryOrder,
+        search: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<HistoryRow>> {
+        let order = match order {
+            HistoryOrder::Newest => "e.date DESC,e.rowid DESC",
+            HistoryOrder::Oldest => "e.date,e.rowid",
+            HistoryOrder::Amount => "e.amount DESC,e.date DESC,e.rowid DESC",
+        };
+        let mut statement = self.db.prepare(&format!(
             "SELECT e.date,e.kind,e.amount,d.name,c.name,e.comment,e.id,e.version,e.debit,e.credit,e.category
              FROM entries e LEFT JOIN accounts d ON d.id=e.debit
              LEFT JOIN accounts c ON c.id=e.credit
-             WHERE e.server=?1 AND e.voided=0 ORDER BY e.date DESC,e.rowid DESC LIMIT ?2",
+             WHERE e.server=?1 AND e.voided=0
+               AND (?2=0 OR (?2=2 AND e.kind IN (2,9)) OR (?2=3 AND e.kind IN (3,11)))
+               AND (?3='' OR nexora_contains(e.category || ' ' || e.comment || ' ' ||
+                  COALESCE(d.name,'') || ' ' || COALESCE(c.name,''),?3))
+             ORDER BY {order} LIMIT ?4 OFFSET ?5"
+        ))?;
+        let rows = statement.query_map(
+            params![server, kind, search.trim().to_lowercase(), limit, offset],
+            |row| {
+                Ok(HistoryRow {
+                    date: row.get(0)?,
+                    kind: row.get(1)?,
+                    amount: row.get(2)?,
+                    debit: row.get(3)?,
+                    credit: row.get(4)?,
+                    comment: row.get(5)?,
+                    id: Uuid::parse_str(&row.get::<_, String>(6)?).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            6,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        )
+                    })?,
+                    version: row.get(7)?,
+                    debit_id: row.get(8)?,
+                    credit_id: row.get(9)?,
+                    category: row.get(10)?,
+                })
+            },
         )?;
-        let rows = statement.query_map(params![server, limit], |row| {
-            Ok(HistoryRow {
-                date: row.get(0)?,
-                kind: row.get(1)?,
-                amount: row.get(2)?,
-                debit: row.get(3)?,
-                credit: row.get(4)?,
-                comment: row.get(5)?,
-                id: Uuid::parse_str(&row.get::<_, String>(6)?).map_err(|error| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        6,
-                        rusqlite::types::Type::Text,
-                        Box::new(error),
-                    )
-                })?,
-                version: row.get(7)?,
-                debit_id: row.get(8)?,
-                credit_id: row.get(9)?,
-                category: row.get(10)?,
-            })
-        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -422,6 +527,14 @@ impl Ledger {
         tx.execute("INSERT INTO outbox(entry_id) VALUES (?1)", [&id])?;
         Ok(true)
     }
+}
+
+fn valid_account_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 128 || name.chars().any(char::is_control) {
+        return Err(Error::InvalidEntry);
+    }
+    Ok(name)
 }
 
 pub fn reconciliation_delta(expected: i64, actual: i64, threshold: u64) -> Result<i64> {

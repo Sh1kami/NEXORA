@@ -15,6 +15,8 @@ pub struct Goal {
     pub desired_date: Option<String>,
     pub archived: bool,
     pub completed_at: Option<i64>,
+    pub is_public: bool,
+    pub public_photo: bool,
 }
 
 impl Ledger {
@@ -33,7 +35,7 @@ impl Ledger {
     pub fn goals(&self, server: &str) -> Result<Vec<Goal>> {
         let mut query = self.db.prepare(
             "SELECT id,name,price,purchase_entry IS NOT NULL,description,category,priority,
-                primary_goal,desired_date,archived,completed_at FROM goals
+                primary_goal,desired_date,archived,completed_at,is_public,public_photo FROM goals
              WHERE server=?1 ORDER BY archived,purchase_entry IS NOT NULL,primary_goal DESC,priority DESC,created,id",
         )?;
         let rows = query.query_map([server], |row| {
@@ -49,9 +51,29 @@ impl Ledger {
                 desired_date: row.get(8)?,
                 archived: row.get(9)?,
                 completed_at: row.get(10)?,
+                is_public: row.get(11)?,
+                public_photo: row.get(12)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_goal_visibility(
+        &self,
+        server: &str,
+        id: &str,
+        public: bool,
+        photo: bool,
+    ) -> Result<()> {
+        let affected = self.db.execute(
+            "UPDATE goals SET is_public=?1,public_photo=?2 WHERE server=?3 AND id=?4 AND
+             (?2=0 OR EXISTS(SELECT 1 FROM local_images WHERE server=?3 AND card=?4 AND entity='goal'))",
+            params![public, public && photo, server, id],
+        )?;
+        if affected != 1 {
+            return Err(Error::InvalidEntry);
+        }
+        Ok(())
     }
 
     pub fn update_goal(&mut self, server: &str, id: &str, details: &GoalDetails<'_>) -> Result<()> {

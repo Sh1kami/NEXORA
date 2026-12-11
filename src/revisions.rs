@@ -11,6 +11,13 @@ struct Current {
     voided: bool,
     linked: bool,
     kind: i64,
+    date: i64,
+}
+
+pub struct EntryRouting<'a> {
+    pub debit: Option<&'a str>,
+    pub credit: Option<&'a str>,
+    pub date: i64,
 }
 
 impl Ledger {
@@ -21,6 +28,17 @@ impl Ledger {
         expected_version: i64,
         replacement: Option<(i64, &str, &str)>,
     ) -> Result<()> {
+        self.revise_routed_entry(server, id, expected_version, replacement, None)
+    }
+
+    pub fn revise_routed_entry(
+        &mut self,
+        server: &str,
+        id: Uuid,
+        expected_version: i64,
+        replacement: Option<(i64, &str, &str)>,
+        routing: Option<EntryRouting<'_>>,
+    ) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -30,7 +48,7 @@ impl Ledger {
                 "SELECT amount,debit,credit,version,voided,kind,
              EXISTS(SELECT 1 FROM goals WHERE purchase_entry=e.id) OR
              EXISTS(SELECT 1 FROM trades WHERE purchase=e.id OR sale=e.id) OR
-             EXISTS(SELECT 1 FROM trade_costs WHERE entry=e.id)
+             EXISTS(SELECT 1 FROM trade_costs WHERE entry=e.id),date
              FROM entries e WHERE server=?1 AND id=?2",
                 params![server, id],
                 |row| {
@@ -42,6 +60,7 @@ impl Ledger {
                         voided: row.get(4)?,
                         kind: row.get(5)?,
                         linked: row.get(6)?,
+                        date: row.get(7)?,
                     })
                 },
             )
@@ -57,14 +76,62 @@ impl Ledger {
         if amount <= 0 {
             return Err(Error::InvalidEntry);
         }
+        let route = routing.unwrap_or(EntryRouting {
+            debit: current.debit.as_deref(),
+            credit: current.credit.as_deref(),
+            date: current.date,
+        });
+        if replacement.is_some() {
+            if route.debit.is_some() != current.debit.is_some()
+                || route.credit.is_some() != current.credit.is_some()
+                || route.debit == route.credit
+                || route.date < 0
+            {
+                return Err(Error::InvalidEntry);
+            }
+            for (old, new) in [
+                (current.debit.as_deref(), route.debit),
+                (current.credit.as_deref(), route.credit),
+            ] {
+                if let Some(new) = new.filter(|new| Some(*new) != old) {
+                    let available: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND server=?2 AND archived=0)",
+                        params![new, server], |row| row.get(0),
+                    )?;
+                    if !available {
+                        return Err(Error::AccountUnavailable);
+                    }
+                }
+            }
+            if route.date != current.date {
+                let outside: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM farm_entries f JOIN farm_sessions s ON s.id=f.session
+                     WHERE f.entry=?1 AND (?2<s.started OR (s.ended IS NOT NULL AND ?2>s.ended)))",
+                    params![id, route.date], |row| row.get(0),
+                )?;
+                if outside {
+                    return Err(Error::LinkedEntry);
+                }
+            }
+        }
         let applied = if replacement.is_some() {
             i128::from(amount)
         } else {
             0
         };
-        let difference = applied - i128::from(current.amount);
-        for (account, delta) in [(current.debit, -difference), (current.credit, difference)] {
+        let mut adjustments = std::collections::BTreeMap::new();
+        for (account, delta) in [
+            (current.debit.as_deref(), i128::from(current.amount)),
+            (current.credit.as_deref(), -i128::from(current.amount)),
+            (route.debit, -applied),
+            (route.credit, applied),
+        ] {
             if let Some(account) = account {
+                *adjustments.entry(account).or_insert(0) += delta;
+            }
+        }
+        for (account, delta) in adjustments {
+            if delta != 0 {
                 let balance: i64 = tx
                     .query_row(
                         "SELECT balance FROM accounts WHERE id=?1 AND server=?2",
@@ -89,9 +156,18 @@ impl Ledger {
         let version = expected_version.checked_add(1).ok_or(Error::Overflow)?;
         if replacement.is_some() {
             tx.execute(
-                "UPDATE entries SET amount=?1,category=?2,comment=?3,version=?4,modified=unixepoch()
-                 WHERE id=?5",
-                params![amount, category, comment, version, id],
+                "UPDATE entries SET amount=?1,category=?2,comment=?3,version=?4,
+                 debit=?5,credit=?6,date=?7,modified=unixepoch() WHERE id=?8",
+                params![
+                    amount,
+                    category,
+                    comment,
+                    version,
+                    route.debit,
+                    route.credit,
+                    route.date,
+                    id
+                ],
             )?;
         } else {
             tx.execute(
@@ -135,8 +211,24 @@ mod tests {
             ledger.revise_entry("A", operation.id, 1, None),
             Err(Error::StaleEntry)
         ));
-        ledger.revise_entry("A", operation.id, 2, None)?;
+        let cash = ledger.create_account("A", "Наличные", true)?;
+        ledger.revise_routed_entry(
+            "A",
+            operation.id,
+            2,
+            Some((60, "Работа", "")),
+            Some(EntryRouting {
+                debit: None,
+                credit: Some(&cash),
+                date: 86_400,
+            }),
+        )?;
         assert_eq!(ledger.balance("A", &bank)?, 0);
+        assert_eq!(ledger.balance("A", &cash)?, 60);
+        assert_eq!(ledger.timeline("A", 0, 1)?[0].income, 0);
+        assert_eq!(ledger.timeline("A", 0, 1)?[1].income, 60);
+        ledger.revise_entry("A", operation.id, 3, None)?;
+        assert_eq!(ledger.balance("A", &cash)?, 0);
         assert!(ledger.history("A", 5)?.is_empty());
         assert!(matches!(ledger.post(&operation), Err(Error::DuplicateId)));
         Ok(())
