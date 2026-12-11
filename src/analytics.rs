@@ -1,0 +1,134 @@
+use crate::{Error, Ledger, Result};
+
+#[derive(Clone, Copy, Default)]
+pub struct Day {
+    pub unix_day: i64,
+    pub capital: i128,
+    pub available: i128,
+    pub income: i128,
+    pub expense: i128,
+    pub interest: i128,
+    pub realized_trade: i128,
+}
+
+impl Day {
+    pub fn net(self) -> i128 {
+        self.income - self.expense + self.interest + self.realized_trade
+    }
+}
+
+impl Ledger {
+    pub fn timeline(&self, server: &str, from: i64, to: i64) -> Result<Vec<Day>> {
+        if from > to || to.saturating_sub(from) > 3660 {
+            return Err(Error::InvalidEntry);
+        }
+        let end = to
+            .checked_add(1)
+            .and_then(|day| day.checked_mul(86_400))
+            .ok_or(Error::Overflow)?;
+        let mut query = self.db.prepare(
+            "SELECT e.date,e.kind,e.amount,e.debit IS NOT NULL,e.credit IS NOT NULL,
+                    COALESCE(d.available,0),COALESCE(c.available,0),
+                    EXISTS(SELECT 1 FROM trade_costs WHERE entry=e.id),
+                    COALESCE(p.amount,0),
+                    (SELECT COALESCE(SUM(x.amount),0) FROM trade_costs tc
+                     JOIN entries x ON x.id=tc.entry WHERE tc.trade=t.id)
+             FROM entries e
+             LEFT JOIN accounts d ON d.id=e.debit
+             LEFT JOIN accounts c ON c.id=e.credit
+             LEFT JOIN trades t ON t.sale=e.id
+             LEFT JOIN entries p ON p.id=t.purchase
+             WHERE e.server=?1 AND e.voided=0 AND e.date<?2 ORDER BY e.date,e.rowid",
+        )?;
+        let mut rows = query.query((server, end))?;
+        let mut days: Vec<Day> = (from..=to)
+            .map(|unix_day| Day {
+                unix_day,
+                ..Day::default()
+            })
+            .collect();
+        let mut opening_capital = 0_i128;
+        let mut opening_available = 0_i128;
+        while let Some(row) = rows.next()? {
+            let unix_day = row.get::<_, i64>(0)?.div_euclid(86_400);
+            let kind: i64 = row.get(1)?;
+            let amount = i128::from(row.get::<_, i64>(2)?);
+            let capital =
+                amount * (row.get::<_, bool>(4)? as i128 - row.get::<_, bool>(3)? as i128);
+            let available =
+                amount * (row.get::<_, bool>(6)? as i128 - row.get::<_, bool>(5)? as i128);
+            if let Some(point) = unix_day
+                .checked_sub(from)
+                .and_then(|offset| usize::try_from(offset).ok())
+                .and_then(|index| days.get_mut(index))
+            {
+                point.capital += capital;
+                point.available += available;
+                match kind {
+                    2 => point.income += amount,
+                    3 if !row.get::<_, bool>(7)? => point.expense += amount,
+                    11 => point.expense += amount,
+                    9 => point.interest += amount,
+                    5 => {
+                        point.realized_trade += amount
+                            - i128::from(row.get::<_, i64>(8)?)
+                            - i128::from(row.get::<_, i64>(9)?)
+                    }
+                    _ => {}
+                }
+            } else {
+                opening_capital += capital;
+                opening_available += available;
+            }
+        }
+        for day in &mut days {
+            opening_capital += day.capital;
+            opening_available += day.available;
+            day.capital = opening_capital;
+            day.available = opening_available;
+        }
+        Ok(days)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Entry, Kind};
+    use uuid::Uuid;
+
+    #[test]
+    fn opening_transfer_and_adjustment_are_not_income() -> Result<()> {
+        let mut ledger = Ledger::open(":memory:")?;
+        let cash = ledger.create_account("A", "Наличные", true)?;
+        let deposit = ledger.create_account("A", "Вклад", false)?;
+        let opening = Entry {
+            id: Uuid::new_v4(),
+            server: "A",
+            kind: Kind::Opening,
+            amount: 1000,
+            debit: None,
+            credit: Some(&cash),
+            date: 0,
+            category: "",
+            comment: "",
+        };
+        ledger.post(&opening)?;
+        ledger.post(&Entry {
+            id: Uuid::new_v4(),
+            kind: Kind::Transfer,
+            amount: 200,
+            debit: Some(&cash),
+            credit: Some(&deposit),
+            date: 86_400,
+            ..opening
+        })?;
+        ledger.reconcile("A", &cash, 795, 500, 86_400)?;
+        let days = ledger.timeline("A", 1, 2)?;
+        assert_eq!(days[0].capital, 995);
+        assert_eq!(days[0].available, 795);
+        assert_eq!(days[0].net(), 0);
+        assert_eq!(days[1].capital, 995);
+        Ok(())
+    }
+}

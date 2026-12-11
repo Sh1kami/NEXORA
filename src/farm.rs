@@ -41,7 +41,13 @@ pub struct FarmSession {
 }
 
 impl Ledger {
-    pub fn start_farm(&mut self, server: &str, account: &str, title: &str, now: i64) -> Result<String> {
+    pub fn start_farm(
+        &mut self,
+        server: &str,
+        account: &str,
+        title: &str,
+        now: i64,
+    ) -> Result<String> {
         let title = title.trim();
         if title.is_empty() || now < 0 {
             return Err(Error::InvalidEntry);
@@ -67,7 +73,9 @@ impl Ledger {
         now: i64,
         actual_balance: Option<i64>,
     ) -> Result<()> {
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (state, then, active): (i64, i64, i64) = tx.query_row(
             "SELECT state,transition_at,active_seconds FROM farm_sessions WHERE id=?1 AND server=?2",
             params![session, server], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -75,10 +83,18 @@ impl Ledger {
         let state = FarmState::try_from(state)?;
         let valid_transition = matches!(
             (state, next),
-            (FarmState::Running, FarmState::Paused | FarmState::Finished | FarmState::Cancelled)
-            | (FarmState::Paused, FarmState::Running | FarmState::Finished | FarmState::Cancelled)
+            (
+                FarmState::Running,
+                FarmState::Paused | FarmState::Finished | FarmState::Cancelled
+            ) | (
+                FarmState::Paused,
+                FarmState::Running | FarmState::Finished | FarmState::Cancelled
+            )
         );
-        if !valid_transition || now < then || (next == FarmState::Finished) != actual_balance.is_some() {
+        if !valid_transition
+            || now < then
+            || (next == FarmState::Finished) != actual_balance.is_some()
+        {
             return Err(Error::InvalidEntry);
         }
         let active = active_time(active, state, then, now)?;
@@ -96,7 +112,9 @@ impl Ledger {
         if !matches!(entry.kind, Kind::Income | Kind::Expense) {
             return Err(Error::InvalidEntry);
         }
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let valid: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM farm_sessions WHERE server=?1 AND id=?2
              AND state<>3 AND ?3>=started AND (ended IS NULL OR ?3<=ended))",
@@ -138,7 +156,7 @@ impl Ledger {
         let mut result = Vec::new();
         let mut financial = self.db.prepare(
             "SELECT e.kind,e.amount FROM farm_entries f JOIN entries e ON e.id=f.entry
-             WHERE f.session=?1",
+             WHERE f.session=?1 AND e.voided=0",
         )?;
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
@@ -150,15 +168,28 @@ impl Ledger {
             if state != FarmState::Cancelled {
                 let mut entries = financial.query([&id])?;
                 while let Some(entry) = entries.next()? {
-                    let total = if entry.get::<_, i64>(0)? == 2 { &mut income } else { &mut expense };
+                    let total = if entry.get::<_, i64>(0)? == 2 {
+                        &mut income
+                    } else {
+                        &mut expense
+                    };
                     *total = total.checked_add(entry.get(1)?).ok_or(Error::Overflow)?;
                 }
             }
             let net = income.checked_sub(expense).ok_or(Error::Overflow)?;
             result.push(FarmSession {
-                id, title: row.get(1)?, started: row.get(2)?, ended: row.get(3)?,
-                opening_balance: row.get(4)?, closing_balance: row.get(5)?, state, active_seconds: active,
-                income, expense, net, hourly: farm_hourly(net, active)?,
+                id,
+                title: row.get(1)?,
+                started: row.get(2)?,
+                ended: row.get(3)?,
+                opening_balance: row.get(4)?,
+                closing_balance: row.get(5)?,
+                state,
+                active_seconds: active,
+                income,
+                expense,
+                net,
+                hourly: farm_hourly(net, active)?,
             });
         }
         Ok(result)
@@ -177,7 +208,6 @@ fn active_time(active: i64, state: FarmState, then: i64, now: i64) -> Result<i64
 mod tests {
     use super::*;
 
-
     #[test]
     fn independent_timers_and_unique_income_attribution() -> Result<()> {
         let mut ledger = Ledger::open(":memory:")?;
@@ -187,14 +217,25 @@ mod tests {
         ledger.change_farm_state("A", &first, FarmState::Paused, 2500, None)?;
         ledger.change_farm_state("A", &first, FarmState::Running, 2600, None)?;
         let entry = Entry {
-            id: Uuid::new_v4(), server: "A", kind: Kind::Income, amount: 380_000,
-            debit: None, credit: Some(&bank), date: 4000, category: "", comment: "",
+            id: Uuid::new_v4(),
+            server: "A",
+            kind: Kind::Income,
+            amount: 380_000,
+            debit: None,
+            credit: Some(&bank),
+            date: 4000,
+            category: "",
+            comment: "",
         };
         ledger.post(&entry)?;
         assert!(ledger.link_farm_entry("A", &first, entry.id)?);
         assert!(!ledger.link_farm_entry("A", &first, entry.id)?);
         assert!(ledger.link_farm_entry("A", &second, entry.id).is_err());
-        ledger.post(&Entry { id: Uuid::new_v4(), amount: 50_000, ..entry })?;
+        ledger.post(&Entry {
+            id: Uuid::new_v4(),
+            amount: 50_000,
+            ..entry
+        })?;
         ledger.change_farm_state("A", &first, FarmState::Finished, 9100, Some(430_000))?;
         let rows = ledger.farm_sessions("A", 12_000)?;
         assert_eq!(rows[0].net, 0);

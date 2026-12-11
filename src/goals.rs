@@ -47,24 +47,32 @@ impl Ledger {
         actual_price: i64,
         date: i64,
     ) -> Result<()> {
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let name: String = tx.query_row(
-            "SELECT name FROM goals WHERE id=?1 AND server=?2 AND purchase_entry IS NULL",
-            params![goal, server],
-            |row| row.get(0),
-        ).optional()?.ok_or(Error::InvalidEntry)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let name: String = tx
+            .query_row(
+                "SELECT name FROM goals WHERE id=?1 AND server=?2 AND purchase_entry IS NULL",
+                params![goal, server],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(Error::InvalidEntry)?;
         let id = Uuid::new_v4();
-        Self::post_in_transaction(&tx, &Entry {
-            id,
-            server,
-            kind: Kind::GoalPurchase,
-            amount: actual_price,
-            debit: Some(account),
-            credit: None,
-            date,
-            category: "",
-            comment: &name,
-        })?;
+        Self::post_in_transaction(
+            &tx,
+            &Entry {
+                id,
+                server,
+                kind: Kind::GoalPurchase,
+                amount: actual_price,
+                debit: Some(account),
+                credit: None,
+                date,
+                category: "",
+                comment: &name,
+            },
+        )?;
         tx.execute(
             "UPDATE goals SET purchase_entry=?1 WHERE id=?2",
             params![id.to_string(), goal],
@@ -95,7 +103,9 @@ mod tests {
         })?;
         let goal = ledger.create_goal("A", "Автомобиль", 6_000_000)?;
         ledger.purchase_goal("A", &goal, &cash, 6_000_000, 1)?;
-        assert!(ledger.purchase_goal("A", &goal, &cash, 6_000_000, 1).is_err());
+        assert!(ledger
+            .purchase_goal("A", &goal, &cash, 6_000_000, 1)
+            .is_err());
         assert_eq!(ledger.balance("A", &cash)?, 4_000_000);
         assert!(ledger.goals("A")?[0].completed);
         Ok(())

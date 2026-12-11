@@ -1,14 +1,17 @@
-param([string]$Iscc)
+param(
+    [string]$Iscc,
+    [ValidateSet('x86_64-pc-windows-msvc', 'x86_64-pc-windows-gnu')]
+    [string]$Target = 'x86_64-pc-windows-msvc'
+)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 Push-Location $project
 try {
-    cargo build --release --target x86_64-pc-windows-msvc
+    cargo build --release --target $Target
     if ($LASTEXITCODE -ne 0) { throw 'Сборка Rust завершилась ошибкой.' }
 
     New-Item -ItemType Directory -Force dist | Out-Null
-    Copy-Item target/x86_64-pc-windows-msvc/release/nexora.exe dist/Nexora.exe -Force
-    New-Item -ItemType File -Force dist/nexora-portable | Out-Null
+    Copy-Item "target/$Target/release/nexora.exe" dist/Nexora.exe -Force
     if (-not $Iscc) {
         $installer = Get-Command ISCC.exe -ErrorAction SilentlyContinue
         if ($installer) {

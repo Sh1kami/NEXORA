@@ -22,6 +22,12 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 [Files]
 Source: "..\dist\Nexora.exe"; DestDir: "{app}"; Flags: ignoreversion
 
+[INI]
+Filename: "{app}\nexora-installed"; Section: "NEXORA"; Key: "Installed"; String: "1"; Flags: uninsdeletesection
+
+[UninstallDelete]
+Type: files; Name: "{app}\nexora-installed"
+
 [Icons]
 Name: "{group}\NEXORA"; Filename: "{app}\Nexora.exe"
 Name: "{autodesktop}\NEXORA"; Filename: "{app}\Nexora.exe"; Tasks: desktopicon

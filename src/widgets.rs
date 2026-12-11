@@ -1,4 +1,6 @@
-use eframe::egui::{self, Color32, RichText, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel};
+use eframe::egui::{
+    self, Color32, RichText, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel,
+};
 
 pub struct WidgetWindow {
     pub name: &'static str,
@@ -49,19 +51,30 @@ impl WidgetWindow {
             .with_decorations(self.framed)
             .with_mouse_passthrough(self.passthrough)
             .with_transparent(true)
-            .with_window_level(if self.pinned { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal });
+            .with_window_level(if self.pinned {
+                WindowLevel::AlwaysOnTop
+            } else {
+                WindowLevel::Normal
+            });
         let id = ViewportId::from_hash_of(("nexora_widget", self.name));
         let mut close = false;
         root.show_viewport_immediate(id, builder, |ctx, _class| {
             close = ctx.input(|input| input.viewport().close_requested());
             egui::CentralPanel::default()
-                .frame(egui::Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(27, 27, 38, self.opacity))
-                    .inner_margin(14))
+                .frame(
+                    egui::Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(27, 27, 38, self.opacity))
+                        .inner_margin(14),
+                )
                 .show(ctx, |ui| {
-                    let title = ui.add(egui::Label::new(
-                        RichText::new(self.name).size(19.0 * self.zoom).color(Color32::from_rgb(212, 196, 255))
-                    ).sense(egui::Sense::click_and_drag()));
+                    let title = ui.add(
+                        egui::Label::new(
+                            RichText::new(self.name)
+                                .size(19.0 * self.zoom)
+                                .color(Color32::from_rgb(212, 196, 255)),
+                        )
+                        .sense(egui::Sense::click_and_drag()),
+                    );
                     if !self.framed && title.drag_started() {
                         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     }

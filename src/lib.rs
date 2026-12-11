@@ -11,6 +11,10 @@ pub enum Error {
     AccountUnavailable,
     #[error("Идентификатор операции уже использован")]
     DuplicateId,
+    #[error("Запись была изменена. Обновите историю и повторите действие")]
+    StaleEntry,
+    #[error("Эта операция связана со сделкой или целью")]
+    LinkedEntry,
     #[error("Переполнение денежной суммы")]
     Overflow,
     #[error("Сверка требует подтверждения причины")]
@@ -47,13 +51,19 @@ pub struct Entry<'a> {
     pub comment: &'a str,
 }
 
-mod finance;
+mod analytics;
+mod deposits;
+pub use analytics::Day;
+pub use deposits::{Deposit, DepositTerms};
 mod farm;
+mod finance;
+mod revisions;
+pub mod vault;
 pub use farm::{FarmSession, FarmState};
 mod goals;
 mod trades;
-pub use trades::Trade;
 pub use goals::Goal;
+pub use trades::Trade;
 
 pub use finance::{farm_hourly, trade_profit};
 
@@ -67,9 +77,14 @@ pub struct Account {
 
 #[derive(Debug)]
 pub struct HistoryRow {
+    pub id: Uuid,
+    pub version: i64,
     pub date: i64,
     pub kind: i64,
     pub amount: i64,
+    pub debit_id: Option<String>,
+    pub credit_id: Option<String>,
+    pub category: String,
     pub debit: Option<String>,
     pub credit: Option<String>,
     pub comment: String,
@@ -86,7 +101,7 @@ impl Ledger {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=5).contains(&version) {
+        if !(0..=7).contains(&version) {
             return Err(rusqlite::Error::InvalidQuery.into());
         }
         if version == 0 {
@@ -104,23 +119,38 @@ impl Ledger {
         if version < 5 {
             tx.execute_batch(include_str!("schema_v5.sql"))?;
         }
+        if version < 6 {
+            tx.execute_batch(include_str!("schema_v6.sql"))?;
+        }
+        if version < 7 {
+            tx.execute_batch(include_str!("schema_v7.sql"))?;
+        }
         tx.commit()?;
         Ok(Self { db })
     }
 
     pub fn active_server(&self) -> Result<Option<String>> {
-        Ok(self.db.query_row(
-            "SELECT value FROM local_settings WHERE key='active_server'", [], |row| row.get(0),
-        ).optional()?)
+        Ok(self
+            .db
+            .query_row(
+                "SELECT value FROM local_settings WHERE key='active_server'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     pub fn select_server(&mut self, name: &str) -> Result<()> {
         if name.trim().is_empty() {
             return Err(Error::InvalidEntry);
         }
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let has_accounts: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM accounts WHERE server=?1)", [name], |row| row.get(0),
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE server=?1)",
+            [name],
+            |row| row.get(0),
         )?;
         if !has_accounts {
             for account in ["Наличные", "Банк"] {
@@ -149,11 +179,15 @@ impl Ledger {
     }
 
     pub fn balance(&self, server: &str, account: &str) -> Result<i64> {
-        Ok(self.db.query_row(
-            "SELECT balance FROM accounts WHERE id=?1 AND server=?2",
-            params![account, server],
-            |row| row.get(0),
-        ).optional()?.ok_or(Error::AccountUnavailable)?)
+        Ok(self
+            .db
+            .query_row(
+                "SELECT balance FROM accounts WHERE id=?1 AND server=?2",
+                params![account, server],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(Error::AccountUnavailable)?)
     }
 
     pub fn accounts(&self, server: &str) -> Result<Vec<Account>> {
@@ -174,10 +208,10 @@ impl Ledger {
 
     pub fn history(&self, server: &str, limit: u32) -> Result<Vec<HistoryRow>> {
         let mut statement = self.db.prepare(
-            "SELECT e.date,e.kind,e.amount,d.name,c.name,e.comment
+            "SELECT e.date,e.kind,e.amount,d.name,c.name,e.comment,e.id,e.version,e.debit,e.credit,e.category
              FROM entries e LEFT JOIN accounts d ON d.id=e.debit
              LEFT JOIN accounts c ON c.id=e.credit
-             WHERE e.server=?1 ORDER BY e.date DESC,e.rowid DESC LIMIT ?2",
+             WHERE e.server=?1 AND e.voided=0 ORDER BY e.date DESC,e.rowid DESC LIMIT ?2",
         )?;
         let rows = statement.query_map(params![server, limit], |row| {
             Ok(HistoryRow {
@@ -187,13 +221,26 @@ impl Ledger {
                 debit: row.get(3)?,
                 credit: row.get(4)?,
                 comment: row.get(5)?,
+                id: Uuid::parse_str(&row.get::<_, String>(6)?).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        6,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })?,
+                version: row.get(7)?,
+                debit_id: row.get(8)?,
+                credit_id: row.get(9)?,
+                category: row.get(10)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn post(&mut self, entry: &Entry<'_>) -> Result<bool> {
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let posted = Self::post_in_transaction(&tx, entry)?;
         tx.commit()?;
         Ok(posted)
@@ -207,24 +254,33 @@ impl Ledger {
         threshold: u64,
         date: i64,
     ) -> Result<i64> {
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let expected = tx.query_row(
-            "SELECT balance FROM accounts WHERE id=?1 AND server=?2 AND archived=0",
-            params![account, server], |row| row.get(0),
-        ).optional()?.ok_or(Error::AccountUnavailable)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let expected = tx
+            .query_row(
+                "SELECT balance FROM accounts WHERE id=?1 AND server=?2 AND archived=0",
+                params![account, server],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(Error::AccountUnavailable)?;
         let delta = reconciliation_delta(expected, actual, threshold)?;
         if delta != 0 {
-            Self::post_in_transaction(&tx, &Entry {
-                id: Uuid::new_v4(),
-                server,
-                kind: Kind::Adjustment,
-                amount: delta.checked_abs().ok_or(Error::Overflow)?,
-                debit: (delta < 0).then_some(account),
-                credit: (delta > 0).then_some(account),
-                date,
-                category: "",
-                comment: "Сверка баланса",
-            })?;
+            Self::post_in_transaction(
+                &tx,
+                &Entry {
+                    id: Uuid::new_v4(),
+                    server,
+                    kind: Kind::Adjustment,
+                    amount: delta.checked_abs().ok_or(Error::Overflow)?,
+                    debit: (delta < 0).then_some(account),
+                    credit: (delta > 0).then_some(account),
+                    date,
+                    category: "",
+                    comment: "Сверка баланса",
+                },
+            )?;
         }
         tx.commit()?;
         Ok(delta)
@@ -233,7 +289,9 @@ impl Ledger {
     fn post_in_transaction(tx: &Transaction<'_>, entry: &Entry<'_>) -> Result<bool> {
         let shape = (entry.debit.is_some(), entry.credit.is_some());
         let allowed = match entry.kind {
-            Kind::Opening | Kind::Income | Kind::InventorySale | Kind::Interest => shape == (false, true),
+            Kind::Opening | Kind::Income | Kind::InventorySale | Kind::Interest => {
+                shape == (false, true)
+            }
             Kind::Expense | Kind::InventoryPurchase | Kind::GoalPurchase => shape == (true, false),
             Kind::Transfer | Kind::DepositIn | Kind::DepositOut => shape == (true, true),
             Kind::Adjustment => shape.0 ^ shape.1,
@@ -242,29 +300,50 @@ impl Ledger {
             return Err(Error::InvalidEntry);
         }
         let id = entry.id.to_string();
-        let arguments = params![id, entry.server, entry.kind as i64, entry.amount,
-            entry.debit, entry.credit, entry.date, entry.category, entry.comment];
+        let arguments = params![
+            id,
+            entry.server,
+            entry.kind as i64,
+            entry.amount,
+            entry.debit,
+            entry.credit,
+            entry.date,
+            entry.category,
+            entry.comment
+        ];
         let same: Option<bool> = tx.query_row(
-            "SELECT server=?2 AND kind=?3 AND amount=?4 AND debit IS ?5 AND credit IS ?6
+            "SELECT voided=0 AND server=?2 AND kind=?3 AND amount=?4 AND debit IS ?5 AND credit IS ?6
              AND date=?7 AND category=?8 AND comment=?9 FROM entries WHERE id=?1",
             arguments, |row| row.get(0),
         ).optional()?;
         if let Some(same) = same {
-            return if same { Ok(false) } else { Err(Error::DuplicateId) };
+            return if same {
+                Ok(false)
+            } else {
+                Err(Error::DuplicateId)
+            };
         }
         for (account, delta) in [(entry.debit, -entry.amount), (entry.credit, entry.amount)] {
             if let Some(account) = account {
-                let balance: i64 = tx.query_row(
-                    "SELECT balance FROM accounts WHERE id=?1 AND server=?2 AND archived=0",
-                    params![account, entry.server], |row| row.get(0),
-                ).optional()?.ok_or(Error::AccountUnavailable)?;
+                let balance: i64 = tx
+                    .query_row(
+                        "SELECT balance FROM accounts WHERE id=?1 AND server=?2 AND archived=0",
+                        params![account, entry.server],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .ok_or(Error::AccountUnavailable)?;
                 let next = balance.checked_add(delta).ok_or(Error::Overflow)?;
-                tx.execute("UPDATE accounts SET balance=?1 WHERE id=?2", params![next, account])?;
+                tx.execute(
+                    "UPDATE accounts SET balance=?1 WHERE id=?2",
+                    params![next, account],
+                )?;
             }
         }
         tx.execute(
             "INSERT INTO entries(id,server,kind,amount,debit,credit,date,category,comment)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)", arguments,
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            arguments,
         )?;
         tx.execute("INSERT INTO outbox(entry_id) VALUES (?1)", [&id])?;
         Ok(true)
@@ -288,12 +367,27 @@ mod tests {
         let mut ledger = Ledger::open(":memory:")?;
         let cash = ledger.create_account("A", "Наличные", true)?;
         let bank = ledger.create_account("A", "Банк", true)?;
-        let opening = Entry { id: Uuid::new_v4(), server: "A", kind: Kind::Opening, amount: 1_000_000,
-            debit: None, credit: Some(&cash), date: 0, category: "", comment: "" };
+        let opening = Entry {
+            id: Uuid::new_v4(),
+            server: "A",
+            kind: Kind::Opening,
+            amount: 1_000_000,
+            debit: None,
+            credit: Some(&cash),
+            date: 0,
+            category: "",
+            comment: "",
+        };
         assert!(ledger.post(&opening)?);
         assert!(!ledger.post(&opening)?);
-        let transfer = Entry { id: Uuid::new_v4(), kind: Kind::Transfer, amount: 500_000,
-            debit: Some(&cash), credit: Some(&bank), ..opening };
+        let transfer = Entry {
+            id: Uuid::new_v4(),
+            kind: Kind::Transfer,
+            amount: 500_000,
+            debit: Some(&cash),
+            credit: Some(&bank),
+            ..opening
+        };
         assert!(ledger.post(&transfer)?);
         assert_eq!(ledger.balance("A", &cash)?, 500_000);
         assert_eq!(ledger.balance("A", &bank)?, 500_000);
@@ -305,11 +399,26 @@ mod tests {
         let mut ledger = Ledger::open(":memory:")?;
         let cash = ledger.create_account("A", "Наличные", true)?;
         let bank = ledger.create_account("A", "Банк", true)?;
-        let opening = Entry { id: Uuid::new_v4(), server: "A", kind: Kind::Opening, amount: i64::MAX,
-            debit: None, credit: Some(&bank), date: 0, category: "", comment: "" };
+        let opening = Entry {
+            id: Uuid::new_v4(),
+            server: "A",
+            kind: Kind::Opening,
+            amount: i64::MAX,
+            debit: None,
+            credit: Some(&bank),
+            date: 0,
+            category: "",
+            comment: "",
+        };
         ledger.post(&opening)?;
-        let transfer = Entry { id: Uuid::new_v4(), kind: Kind::Transfer, amount: 1,
-            debit: Some(&cash), credit: Some(&bank), ..opening };
+        let transfer = Entry {
+            id: Uuid::new_v4(),
+            kind: Kind::Transfer,
+            amount: 1,
+            debit: Some(&cash),
+            credit: Some(&bank),
+            ..opening
+        };
         assert!(matches!(ledger.post(&transfer), Err(Error::Overflow)));
         assert_eq!(ledger.balance("A", &cash)?, 0);
         assert_eq!(ledger.balance("A", &bank)?, i64::MAX);
@@ -319,7 +428,10 @@ mod tests {
     #[test]
     fn reconciliation_preserves_exact_difference() -> Result<()> {
         assert_eq!(reconciliation_delta(1_000_000, 999_800, 500)?, -200);
-        assert!(matches!(reconciliation_delta(1_000_000, 999_499, 500), Err(Error::ReconciliationRequired)));
+        assert!(matches!(
+            reconciliation_delta(1_000_000, 999_499, 500),
+            Err(Error::ReconciliationRequired)
+        ));
         Ok(())
     }
 }

@@ -1,7 +1,10 @@
 use crate::{Error, Result};
 
 pub fn trade_profit(purchase: i64, sale: i64, expenses: i64) -> Result<i64> {
-    if [purchase, sale, expenses].into_iter().any(|amount| amount < 0) {
+    if [purchase, sale, expenses]
+        .into_iter()
+        .any(|amount| amount < 0)
+    {
         return Err(Error::InvalidEntry);
     }
     let cost = purchase.checked_add(expenses).ok_or(Error::Overflow)?;
