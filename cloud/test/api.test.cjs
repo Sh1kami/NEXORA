@@ -7,6 +7,20 @@ const vm = require('node:vm');
 function fixture() {
   const tabs = new Map();
   const properties = new Map();
+  const files = new Map();
+  const folder = {
+    setSharing() {}, getId: () => 'test-drive-folder',
+    getFilesByName(name) {
+      const file = [...files.values()].find(value => value.name === name);
+      return { hasNext: () => Boolean(file), next: () => file };
+    },
+    createFile(blob) {
+      const id = randomUUID();
+      const file = { name: blob.name, getId: () => id, getBlob: () => blob };
+      files.set(id, file);
+      return file;
+    }
+  };
   const spreadsheet = {
     getId: () => 'private-test-id',
     getSheetByName: name => tabs.get(name),
@@ -29,18 +43,24 @@ function fixture() {
   };
   const context = vm.createContext({
     SpreadsheetApp: { getActiveSpreadsheet: () => spreadsheet, openById: () => spreadsheet, flush() {} },
+    DriveApp: { createFolder: () => folder, getFolderById: () => folder,
+      getFileById: id => files.get(id), Access: { PRIVATE: 'private' }, Permission: { NONE: 'none' } },
     PropertiesService: {
       getScriptProperties: () => ({
         getProperty: name => properties.get(name),
         setProperty: (name, value) => properties.set(name, value)
       })
     },
-    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, waitLock() {}, releaseLock() {} }) },
     Utilities: {
       getUuid: randomUUID,
       DigestAlgorithm: { SHA_256: 'sha256' },
       Charset: { UTF_8: 'utf8' },
-      computeDigest: (algorithm, input, encoding) => Array.from(createHash(algorithm).update(input, encoding).digest())
+      computeDigest: (algorithm, input, encoding) => Array.from(createHash(algorithm)
+        .update(typeof input === 'string' ? input : Buffer.from(input), encoding).digest()),
+      base64Decode: input => Array.from(Buffer.from(input, 'base64')),
+      base64Encode: bytes => Buffer.from(bytes).toString('base64'),
+      newBlob: (bytes, type, name) => ({ name, type, getBytes: () => bytes })
     },
     ContentService: {
       MimeType: { JSON: 'application/json' },
@@ -49,6 +69,7 @@ function fixture() {
   });
   vm.runInContext(readFileSync(require('node:path').join(__dirname, '../Code.gs'), 'utf8'), context);
   context.initialize();
+  context.initializeImageStorage();
   return function call(action, fields) {
     return JSON.parse(context.doPost({ postData: { contents: JSON.stringify({ action, version: 1, ...fields }) } }));
   };
@@ -109,4 +130,34 @@ test('directory and rankings apply opt-in privacy and exclude opening balances f
   assert.doesNotMatch(JSON.stringify(ranked), /private-account|private-detail/);
   assert.equal(call('privacy_set', { ...alice, options: { capital: false } }).ok, true);
   assert.deepEqual(call('rankings', { ...bob, metric: 'capital' }).players, []);
+});
+
+test('private image upload is idempotent and cannot be read by another account', () => {
+  const call = fixture();
+  call('register', alice);
+  call('register', bob);
+  const id = randomUUID();
+  const data = Buffer.from([255,216,1,255,217]).toString('base64');
+  assert.equal(call('image_put', { ...alice, id, data }).ok, true);
+  assert.equal(call('image_put', { ...alice, id, data }).ok, true);
+  const different = Buffer.from([255,216,2,255,217]).toString('base64');
+  assert.equal(call('image_put', { ...alice, id, data: different }).error, 'image_id_reused');
+  assert.deepEqual(call('image_get', { ...alice, id }), { ok: true, data });
+  assert.equal(call('image_get', { ...bob, id }).error, 'missing_image');
+  assert.equal(call('image_put', { ...bob, id, data: 'dGVzdA==' }).error, 'invalid_image');
+});
+
+test('changing the key revokes the old credential and preserves ownership', () => {
+  const call = fixture();
+  const registration = call('register', alice);
+  call('register', bob);
+  const next = 'c'.repeat(64);
+  assert.equal(call('rotate_key', { ...alice, secret: bob.secret, next_secret: next }).error, 'unauthorized');
+  assert.equal(call('rotate_key', { ...alice, next_secret: next }).owner, registration.owner);
+  assert.equal(call('authenticate', alice).error, 'unauthorized');
+  const auth = call('authenticate', { ...alice, secret: next });
+  assert.equal(auth.owner, registration.owner);
+  const moved = call('profile_server', { ...alice, secret: next, server: 'Beta' });
+  assert.equal(moved.server, 'Beta');
+  assert.equal(call('authenticate', { ...alice, secret: next }).server, 'Beta');
 });

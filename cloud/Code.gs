@@ -1,12 +1,14 @@
 const API_VERSION = 1;
 const MAX_BODY = 160000;
+const MAX_IMAGE_BODY = 1500000;
+const MAX_IMAGE_BYTES = 1048576;
 const MAX_BATCH = 100;
 const PAGE_SIZE = 30;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SECRET = /^[a-f0-9]{64}$/;
 const PRIVATE_ENTITIES = new Set([
   'accounts', 'transactions', 'goals', 'trades', 'farmSessions',
-  'categories', 'achievements', 'settings'
+  'categories', 'achievements', 'settings', 'images'
 ]);
 
 // Run interactively from the Apps Script project bound to the private spreadsheet.
@@ -19,7 +21,8 @@ function initialize() {
   const schema = {
     Users: ['nickname_key', 'nickname', 'server', 'owner_id', 'secret_hash'],
     SyncChanges: ['owner_id', 'batch_id', 'digest', 'changes_json'],
-    SchemaVersions: ['version'], PublicProfiles: ['owner_id', 'options_json']
+    SchemaVersions: ['version'], PublicProfiles: ['owner_id', 'options_json'],
+    Images: ['owner_id', 'media_id', 'file_id', 'sha256']
   };
   for (const [name, header] of Object.entries(schema)) {
     const tab = sheet.getSheetByName(name) || sheet.insertSheet(name);
@@ -41,7 +44,7 @@ function doGet() {
 function doPost(event) {
   try {
     const raw = event && event.postData && event.postData.contents;
-    if (!raw || raw.length > MAX_BODY) return response_({ ok: false, error: 'invalid_request' });
+    if (!raw || raw.length > MAX_IMAGE_BODY) return response_({ ok: false, error: 'invalid_request' });
     let request;
     try {
       request = JSON.parse(raw);
@@ -50,6 +53,9 @@ function doPost(event) {
     }
     if (!request || request.version !== API_VERSION) {
       return response_({ ok: false, error: 'api_version' });
+    }
+    if (raw.length > MAX_BODY && request.action !== 'image_put') {
+      return response_({ ok: false, error: 'invalid_request' });
     }
     const lock = LockService.getScriptLock();
     if (!lock.tryLock(5000)) return response_({ ok: false, error: 'busy' });
@@ -75,7 +81,9 @@ function dispatch_(db, request) {
   }
   const nicknameKey = "nick:" + nickname.toLowerCase();
   const users = db.getSheetByName('Users');
-  const person = rows_(users, 5).find(row => row[0] === nicknameKey);
+  const allUsers = rows_(users, 5);
+  const personOffset = allUsers.findIndex(row => row[0] === nicknameKey);
+  const person = allUsers[personOffset];
   const hash = digest_(request.secret);
   if (request.action === 'register' && !person) {
     const server = request.server;
@@ -94,7 +102,27 @@ function dispatch_(db, request) {
   if (request.action === 'register' || request.action === 'authenticate') {
     return { ok: true, owner, nickname: JSON.parse(person[1]), server: JSON.parse(person[2]) };
   }
+  if (request.action === 'rotate_key') {
+    if (typeof request.next_secret !== 'string' || !SECRET.test(request.next_secret)
+        || equalDigest_('sha256:' + digest_(request.next_secret), person[4])) {
+      return { ok: false, error: 'invalid_credentials' };
+    }
+    users.getRange(personOffset + 2, 5, 1, 1).setValue('sha256:' + digest_(request.next_secret));
+    SpreadsheetApp.flush();
+    return { ok: true, owner };
+  }
+  if (request.action === 'profile_server') {
+    if (typeof request.server !== 'string' || !/^[\p{L}\p{N}][\p{L}\p{N}_ -]{0,63}$/u.test(request.server)) {
+      return { ok: false, error: 'invalid_server' };
+    }
+    users.getRange(personOffset + 2, 3, 1, 1).setValue(JSON.stringify(request.server));
+    SpreadsheetApp.flush();
+    return { ok: true, owner, server: request.server };
+  }
   const log = db.getSheetByName('SyncChanges');
+  if (request.action === 'image_put' || request.action === 'image_get') {
+    return imageRequest_(db, owner, request);
+  }
   if (request.action === 'privacy_get') return { ok: true, options: privacy_(db, owner) };
   if (request.action === 'privacy_set') return savePrivacy_(db, owner, request.options);
   if (request.action === 'players' || request.action === 'rankings') {
@@ -287,8 +315,8 @@ function publicTotals_(changes, since) {
   const accounts = new Map(), transactions = new Map(), costs = new Set(), farmCosts = new Set();
   for (const item of changes.values()) {
     if (item.entity === 'accounts') accounts.set(item.id, item.data);
-    if (item.entity === 'transactions') transactions.set(item.id, item.data);
-    if (item.entity === 'trades' && Array.isArray(item.data.costs)) {
+    if (item.entity === 'transactions' && item.data.voided !== true) transactions.set(item.id, item.data);
+    if (item.entity === 'trades' && item.data.removed !== true && Array.isArray(item.data.costs)) {
       for (const id of item.data.costs) costs.add(id);
     }
   }
@@ -298,7 +326,7 @@ function publicTotals_(changes, since) {
   let deals = 0n, positiveDeals = 0n, expensiveGoals = 0n, sessions = 0n;
   for (const item of changes.values()) {
     const data = item.data;
-    if (item.entity === 'trades' && transactions.has(data.purchase) && transactions.has(data.sale)) {
+    if (item.entity === 'trades' && data.removed !== true && transactions.has(data.purchase) && transactions.has(data.sale)) {
       const sale = transactions.get(data.sale);
       if (!date(sale)) continue;
       let profit = integer_(sale.amount) - integer_(transactions.get(data.purchase).amount);
@@ -346,4 +374,71 @@ function publicTotals_(changes, since) {
     reached(result.farm, [1000000n]) + reached(positiveDeals, [1n]) + reached(deals, [10n,50n,100n]) +
     reached(result.trade, [1000000n,10000000n]) + reached(result.goals, [1n,5n,10n]) + reached(expensiveGoals, [1n]);
   return result;
+}
+
+// Run separately when configuring private image storage for this deployment.
+function initializeImageStorage() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const properties = PropertiesService.getScriptProperties();
+    if (!properties.getProperty('DATABASE_ID')) throw new Error('Сначала запустите initialize.');
+    if (properties.getProperty('IMAGE_FOLDER_ID')) return;
+    const folder = DriveApp.createFolder('NEXORA private images');
+    folder.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+    properties.setProperty('IMAGE_FOLDER_ID', folder.getId());
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function imageRequest_(db, owner, request) {
+  if (typeof request.id !== 'string' || !UUID.test(request.id)) {
+    return { ok: false, error: 'invalid_image' };
+  }
+  const id = request.id.toLowerCase();
+  const folderId = PropertiesService.getScriptProperties().getProperty('IMAGE_FOLDER_ID');
+  const images = db.getSheetByName('Images');
+  if (!folderId || !images) return { ok: false, error: 'not_initialized' };
+  const record = rows_(images, 4).find(row => row[0] === owner && row[1] === id);
+  if (request.action === 'image_get') {
+    if (!record) return { ok: false, error: 'missing_image' };
+    const bytes = DriveApp.getFileById(record[2]).getBlob().getBytes();
+    if (bytes.length > MAX_IMAGE_BYTES || binaryHash_(bytes) !== record[3]) {
+      return { ok: false, error: 'invalid_image' };
+    }
+    return { ok: true, data: Utilities.base64Encode(bytes) };
+  }
+  if (typeof request.data !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(request.data)) {
+    return { ok: false, error: 'invalid_image' };
+  }
+  const bytes = Utilities.base64Decode(request.data);
+  if (bytes.length < 4 || bytes.length > MAX_IMAGE_BYTES
+      || (bytes[0] & 255) !== 255 || (bytes[1] & 255) !== 216
+      || (bytes[bytes.length - 2] & 255) !== 255 || (bytes[bytes.length - 1] & 255) !== 217) {
+    return { ok: false, error: 'invalid_image' };
+  }
+  const hash = binaryHash_(bytes);
+  if (record) return hash === record[3] ? { ok: true } : { ok: false, error: 'image_id_reused' };
+  const folder = DriveApp.getFolderById(folderId);
+  const name = owner + '-' + id + '.jpg';
+  const existing = folder.getFilesByName(name);
+  let file;
+  if (existing.hasNext()) {
+    file = existing.next();
+    const existingBytes = file.getBlob().getBytes();
+    if (existingBytes.length > MAX_IMAGE_BYTES || binaryHash_(existingBytes) !== hash) {
+      return { ok: false, error: 'image_id_reused' };
+    }
+  } else {
+    file = folder.createFile(Utilities.newBlob(bytes, 'image/jpeg', name));
+  }
+  images.appendRow([owner, id, file.getId(), hash]);
+  SpreadsheetApp.flush();
+  return { ok: true };
+}
+
+function binaryHash_(bytes) {
+  return 'sha256:' + Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes)
+    .map(byte => (byte & 255).toString(16).padStart(2, '0')).join('');
 }

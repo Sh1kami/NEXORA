@@ -426,3 +426,37 @@ impl crate::Ledger {
         parse_ok::<Reply>(response).map(|reply| reply.options)
     }
 }
+
+impl Api {
+    pub(crate) fn put_image(
+        &self,
+        nick: &str,
+        secret: &Secret,
+        id: Uuid,
+        data: &[u8],
+    ) -> Result<()> {
+        use base64::Engine;
+        let response = self.post(
+            "image_put",
+            nick,
+            secret,
+            serde_json::json!({
+                "id": id, "data": base64::engine::general_purpose::STANDARD.encode(data)
+            }),
+        )?;
+        parse_ok::<serde_json::Value>(response).map(|_| ())
+    }
+
+    pub(crate) fn get_image(&self, nick: &str, secret: &Secret, id: Uuid) -> Result<Vec<u8>> {
+        use base64::Engine;
+        #[derive(Deserialize)]
+        struct Data {
+            data: String,
+        }
+        let response = self.post("image_get", nick, secret, serde_json::json!({ "id": id }))?;
+        let data: Data = parse_ok(response)?;
+        base64::engine::general_purpose::STANDARD
+            .decode(data.data)
+            .map_err(|_| CloudError::InvalidResponse)
+    }
+}

@@ -29,7 +29,7 @@ impl Ledger {
         let mut query = self.db.prepare(
             "SELECT e.date,e.kind,e.amount,e.debit IS NOT NULL,e.credit IS NOT NULL,
                     COALESCE(d.available,0),COALESCE(c.available,0),
-                    EXISTS(SELECT 1 FROM trade_costs WHERE entry=e.id),
+                    EXISTS(SELECT 1 FROM trade_costs x JOIN trades t ON t.id=x.trade WHERE x.entry=e.id AND t.removed=0),
                     COALESCE(p.amount,0),
                     (SELECT COALESCE(SUM(x.amount),0) FROM trade_costs tc
                      JOIN entries x ON x.id=tc.entry WHERE tc.trade=t.id)

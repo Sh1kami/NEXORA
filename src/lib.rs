@@ -9,6 +9,8 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("База не прошла проверку целостности SQLite")]
     Integrity,
+    #[error("Файл изображения повреждён, слишком велик или имеет неподдерживаемый формат")]
+    InvalidImage,
     #[error("Недопустимая запись журнала")]
     InvalidEntry,
     #[error("Счёт недоступен на этом сервере")]
@@ -71,6 +73,7 @@ pub use analytics::Day;
 pub use deposits::{Deposit, DepositTerms};
 mod farm;
 mod finance;
+pub mod photos;
 mod reconcile;
 mod recovery;
 pub use reconcile::{suggested_transfers, Allocation, ReportedBalance};
@@ -78,8 +81,10 @@ mod revisions;
 pub mod vault;
 pub use farm::{FarmSession, FarmState};
 mod goals;
+mod trade_edit;
+pub use trade_edit::{BalanceImpact, TradeEdit};
 mod trades;
-pub use goals::Goal;
+pub use goals::{goal_forecast, Goal, GoalDetails};
 pub use trades::Trade;
 
 pub use finance::{farm_hourly, trade_profit};
@@ -109,11 +114,12 @@ pub struct HistoryRow {
 
 pub struct Ledger {
     db: Connection,
+    root: Option<std::path::PathBuf>,
 }
 
 impl Ledger {
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
-        const SCHEMA_VERSION: i64 = 9;
+        const SCHEMA_VERSION: i64 = 13;
         let path = path.as_ref();
         let mut db = Connection::open(path)?;
         db.pragma_update(None, "foreign_keys", true)?;
@@ -156,8 +162,25 @@ impl Ledger {
         if version < 9 {
             tx.execute_batch(include_str!("schema_v9.sql"))?;
         }
+        if version < 10 {
+            tx.execute_batch(include_str!("schema_v10.sql"))?;
+        }
+        if version < 11 {
+            tx.execute_batch(include_str!("schema_v11.sql"))?;
+        }
+        if version < 12 {
+            tx.execute_batch(include_str!("schema_v12.sql"))?;
+        }
+        if version < 13 {
+            tx.execute_batch(include_str!("schema_v13.sql"))?;
+        }
         tx.commit()?;
-        Ok(Self { db })
+        let root = path.is_file().then(|| {
+            path.parent()
+                .unwrap_or(std::path::Path::new("."))
+                .to_path_buf()
+        });
+        Ok(Self { db, root })
     }
 
     pub fn local_setting(&self, key: &str) -> Result<Option<String>> {

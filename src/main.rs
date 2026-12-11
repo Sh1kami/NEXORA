@@ -10,11 +10,13 @@ use uuid::Uuid;
 
 mod dashboard;
 mod deposit_panel;
+mod photo_panel;
 mod players;
 mod reconcile_panel;
 mod sync_panel;
 #[cfg(windows)]
 mod tray;
+mod updates;
 mod widgets;
 use widgets::WidgetWindow;
 
@@ -52,6 +54,7 @@ enum TradeMode {
     Purchase,
     Sale,
     Expense,
+    ExistingExpense,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -85,6 +88,43 @@ impl Page {
     ];
 }
 
+struct TradeForm {
+    id: String,
+    title: String,
+    purchase: String,
+    sale: Option<String>,
+    removed: bool,
+    version: i64,
+    preview: Option<Vec<nexora::BalanceImpact>>,
+}
+
+impl TradeForm {
+    fn edit(&self) -> Option<nexora::TradeEdit<'_>> {
+        let sale = match &self.sale {
+            Some(value) => Some(value.trim().parse().ok()?),
+            None => None,
+        };
+        Some(nexora::TradeEdit {
+            title: &self.title,
+            purchase: self.purchase.trim().parse().ok()?,
+            sale,
+            removed: self.removed,
+            version: self.version,
+        })
+    }
+}
+
+struct GoalForm {
+    id: String,
+    name: String,
+    price: String,
+    description: String,
+    category: String,
+    priority: u8,
+    desired: String,
+    main: bool,
+}
+
 struct RevisionForm {
     id: Uuid,
     version: i64,
@@ -98,6 +138,7 @@ struct App {
     ledger: Ledger,
     page: Page,
     timeline: Vec<Day>,
+    goal_history: Vec<Day>,
     period: i64,
     achievements: Vec<nexora::Achievement>,
     revision: Option<RevisionForm>,
@@ -106,6 +147,10 @@ struct App {
     reconcile_panel: reconcile_panel::ReconcilePanel,
     sync_panel: sync_panel::SyncPanel,
     players: players::Players,
+    photos: photo_panel::PhotoPanel,
+    updates: updates::Updates,
+    ui_zoom: f32,
+    compact: bool,
     server: String,
     active_server: String,
     accounts: Vec<Account>,
@@ -122,8 +167,15 @@ struct App {
     trade_amount: String,
     selected_trade: String,
     trade_mode: TradeMode,
+    trade_form: Option<TradeForm>,
+    trade_filter: usize,
+    trade_search: String,
+    trade_existing: Option<Uuid>,
     goal_name: String,
     goal_price: String,
+    goal_form: Option<GoalForm>,
+    goal_archive: bool,
+    linked_expense: Option<Uuid>,
     selected_goal: Option<String>,
     actual_price: String,
     account_name: String,
@@ -137,6 +189,9 @@ struct App {
     status: String,
     widgets: [WidgetWindow; 4],
     widgets_visible: bool,
+    saved_widget_layout: String,
+    candidate_widget_layout: String,
+    widget_layout_changed: std::time::Instant,
     #[cfg(windows)]
     tray: Option<tray::Tray>,
     #[cfg(windows)]
@@ -151,12 +206,21 @@ impl App {
     fn new(ledger: Ledger) -> nexora::Result<Self> {
         let active_server = ledger.active_server()?.unwrap_or_default();
         let reconcile_panel = reconcile_panel::ReconcilePanel::new(&ledger)?;
+        let updates = updates::Updates::new(&ledger)?;
+        let ui_zoom = ledger
+            .local_setting("ui_zoom")?
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|value| (0.75..=1.60).contains(value))
+            .unwrap_or(1.0);
+        let compact = ledger.local_setting("ui_compact")?.as_deref() == Some("1");
         #[cfg(windows)]
         let close_to_tray = ledger.local_setting("close_to_tray")?.as_deref() == Some("1");
+        let saved_widget_layout = ledger.local_setting("widgets_layout")?.unwrap_or_default();
         let mut app = Self {
             ledger,
             page: Page::Home,
             timeline: Vec::new(),
+            goal_history: Vec::new(),
             period: 30,
             achievements: Vec::new(),
             revision: None,
@@ -165,6 +229,10 @@ impl App {
             reconcile_panel,
             sync_panel: Default::default(),
             players: Default::default(),
+            photos: Default::default(),
+            updates,
+            ui_zoom,
+            compact,
             server: active_server.clone(),
             active_server,
             accounts: Vec::new(),
@@ -181,8 +249,15 @@ impl App {
             trade_amount: String::new(),
             selected_trade: String::new(),
             trade_mode: TradeMode::Purchase,
+            trade_form: None,
+            trade_filter: 0,
+            trade_search: String::new(),
+            trade_existing: None,
             goal_name: String::new(),
             goal_price: String::new(),
+            goal_form: None,
+            goal_archive: false,
+            linked_expense: None,
             selected_goal: None,
             actual_price: String::new(),
             account_name: String::new(),
@@ -195,6 +270,9 @@ impl App {
             mode: Mode::Income,
             status: String::new(),
             widgets_visible: true,
+            candidate_widget_layout: saved_widget_layout.clone(),
+            saved_widget_layout,
+            widget_layout_changed: std::time::Instant::now(),
             #[cfg(windows)]
             tray: None,
             #[cfg(windows)]
@@ -210,6 +288,12 @@ impl App {
                 WidgetWindow::new("Перекуп"),
             ],
         };
+        if let Ok(layouts) = serde_json::from_str::<Vec<widgets::Layout>>(&app.saved_widget_layout)
+        {
+            for (widget, layout) in app.widgets.iter_mut().zip(layouts) {
+                widget.restore(layout);
+            }
+        }
         app.reload();
         Ok(app)
     }
@@ -227,6 +311,11 @@ impl App {
 
     fn reload(&mut self) {
         self.sync_panel.changed();
+        let today = unix_time().div_euclid(86_400);
+        self.goal_history = self
+            .ledger
+            .timeline(&self.active_server, today - 29, today)
+            .unwrap_or_default();
         match self.ledger.achievements(&self.active_server, unix_time()) {
             Ok(achievements) => self.achievements = achievements,
             Err(error) => self.status = error.to_string(),
@@ -495,6 +584,32 @@ impl App {
             ui.label(RichText::new("Доступный баланс").color(Color32::from_rgb(52, 211, 153)));
         });
         chart(ui, &self.timeline);
+        if let Some(goal) = self
+            .goals
+            .iter()
+            .find(|goal| goal.main && !goal.archived && !goal.completed)
+        {
+            let available: i128 = self
+                .accounts
+                .iter()
+                .filter(|account| account.available)
+                .map(|account| i128::from(account.balance))
+                .sum();
+            ui.group(|ui| {
+                ui.strong(format!("Основная цель · {}", goal.name));
+                ui.label(format!(
+                    "Осталось {}",
+                    money((i128::from(goal.price) - available).max(0))
+                ));
+                if ui.button("Открыть цель").clicked() {
+                    self.page = Page::Goals;
+                }
+                if ui.small_button("Фото").clicked() {
+                    self.photos
+                        .open(&self.active_server, "goal", &goal.id, &goal.name);
+                }
+            });
+        }
         ui.add_space(16.0);
         self.show_operations(ui);
     }
@@ -676,8 +791,81 @@ impl App {
         }
     }
 
+    fn interface_options(&mut self, ui: &mut egui::Ui) {
+        ui.collapsing("Интерфейс", |ui| {
+            if ui
+                .add(
+                    egui::Slider::new(&mut self.ui_zoom, 0.75..=1.60)
+                        .step_by(0.05)
+                        .text("Масштаб"),
+                )
+                .changed()
+            {
+                ui.ctx().set_zoom_factor(self.ui_zoom);
+                if let Err(error) = self
+                    .ledger
+                    .set_local_setting("ui_zoom", &self.ui_zoom.to_string())
+                {
+                    self.status = error.to_string();
+                }
+            }
+            if ui.checkbox(&mut self.compact, "Компактный режим").changed() {
+                self.apply_compact(ui.ctx());
+                if let Err(error) = self
+                    .ledger
+                    .set_local_setting("ui_compact", if self.compact { "1" } else { "0" })
+                {
+                    self.status = error.to_string();
+                }
+            }
+        });
+    }
+
+    fn apply_compact(&self, context: &egui::Context) {
+        context.style_mut(|style| {
+            style.spacing.item_spacing = if self.compact {
+                egui::vec2(5.0, 3.0)
+            } else {
+                egui::Spacing::default().item_spacing
+            };
+        });
+    }
+
+    fn persist_widget_layout(&mut self, ctx: &egui::Context) {
+        let layouts: Vec<_> = self.widgets.iter().map(WidgetWindow::layout).collect();
+        let Ok(current) = serde_json::to_string(&layouts) else {
+            return;
+        };
+        if current != self.candidate_widget_layout {
+            self.candidate_widget_layout = current;
+            self.widget_layout_changed = std::time::Instant::now();
+        }
+        if self.candidate_widget_layout == self.saved_widget_layout {
+            return;
+        }
+        let delay = std::time::Duration::from_millis(450);
+        if self.widget_layout_changed.elapsed() < delay
+            && !ctx.input(|input| input.viewport().close_requested())
+        {
+            ctx.request_repaint_after(delay);
+            return;
+        }
+        match self
+            .ledger
+            .set_local_setting("widgets_layout", &self.candidate_widget_layout)
+        {
+            Ok(()) => self
+                .saved_widget_layout
+                .clone_from(&self.candidate_widget_layout),
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
     fn show_widget_windows(&mut self, ctx: &egui::Context) {
         if !self.widgets_visible || !self.widgets.iter().any(|widget| widget.enabled) {
+            for widget in &mut self.widgets {
+                widget.hide();
+            }
             return;
         }
         let available: i128 = self
@@ -875,7 +1063,12 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.trade_mode, TradeMode::Purchase, "Купить товар");
             ui.selectable_value(&mut self.trade_mode, TradeMode::Sale, "Продать товар");
-            ui.selectable_value(&mut self.trade_mode, TradeMode::Expense, "Учесть расход");
+            ui.selectable_value(&mut self.trade_mode, TradeMode::Expense, "Новый расход");
+            ui.selectable_value(
+                &mut self.trade_mode,
+                TradeMode::ExistingExpense,
+                "Связать расход",
+            );
         });
         if self.trade_mode == TradeMode::Purchase {
             ui.add(egui::TextEdit::singleline(&mut self.trade_title).hint_text("Название товара"));
@@ -890,7 +1083,9 @@ impl App {
                 .selected_text(selected)
                 .show_ui(ui, |ui| {
                     for trade in &self.trades {
-                        if self.trade_mode != TradeMode::Sale || trade.sale.is_none() {
+                        if !trade.removed
+                            && (self.trade_mode != TradeMode::Sale || trade.sale.is_none())
+                        {
                             ui.selectable_value(
                                 &mut self.selected_trade,
                                 trade.id.clone(),
@@ -900,8 +1095,32 @@ impl App {
                     }
                 });
         }
-        Self::account_picker(ui, "Счёт сделки", &mut self.source, &self.accounts);
-        ui.add(egui::TextEdit::singleline(&mut self.trade_amount).hint_text("Сумма"));
+        if self.trade_mode == TradeMode::ExistingExpense {
+            egui::ComboBox::from_label("Найти расход")
+                .selected_text(
+                    self.trade_existing
+                        .map(|entry| entry.to_string())
+                        .unwrap_or("Выбрать".into()),
+                )
+                .show_ui(ui, |ui| {
+                    for row in self.history.iter().filter(|row| row.kind == 3) {
+                        ui.selectable_value(
+                            &mut self.trade_existing,
+                            Some(row.id),
+                            format!(
+                                "{} · {}",
+                                dashboard::money(i128::from(row.amount)),
+                                row.comment
+                            ),
+                        );
+                    }
+                });
+        } else {
+            Self::account_picker(ui, "Счёт сделки", &mut self.source, &self.accounts);
+        }
+        if self.trade_mode != TradeMode::ExistingExpense {
+            ui.add(egui::TextEdit::singleline(&mut self.trade_amount).hint_text("Сумма"));
+        }
         if ui.button("Провести операцию по сделке").clicked() {
             match self.save_trade() {
                 Ok(()) => {
@@ -913,19 +1132,159 @@ impl App {
                 Err(error) => self.status = error,
             }
         }
+        let mut gross_profit = 0_i128;
+        let mut losses = 0_i128;
+        let mut invested = 0_i128;
+        for trade in self.trades.iter().filter(|trade| !trade.removed) {
+            match trade.profit {
+                Some(profit) if profit >= 0 => gross_profit += i128::from(profit),
+                Some(profit) => losses -= i128::from(profit),
+                None => invested += i128::from(trade.purchase) + i128::from(trade.expenses),
+            }
+        }
+        ui.label(format!(
+            "Чистая прибыль {} · Убытки {} · В непроданных товарах {}",
+            dashboard::money(gross_profit - losses),
+            dashboard::money(losses),
+            dashboard::money(invested)
+        ));
+        ui.horizontal_wrapped(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.trade_search).hint_text("Название товара"));
+            for (index, title) in [
+                "Все",
+                "Непроданные",
+                "Прибыль",
+                "Убыток",
+                "Безубыточные",
+                "Удалённые",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                ui.selectable_value(&mut self.trade_filter, index, title);
+            }
+        });
+        self.show_trade_edit(ui);
+        let search = self.trade_search.trim().to_lowercase();
         for trade in &self.trades {
+            let visible = match self.trade_filter {
+                1 => !trade.removed && trade.sale.is_none(),
+                2 => !trade.removed && trade.profit.is_some_and(|value| value > 0),
+                3 => !trade.removed && trade.profit.is_some_and(|value| value < 0),
+                4 => !trade.removed && trade.profit == Some(0),
+                5 => trade.removed,
+                _ => !trade.removed,
+            };
+            if !visible || !trade.title.to_lowercase().contains(&search) {
+                continue;
+            }
             let result = trade
                 .profit
                 .map(|profit| format!("Прибыль: $ {profit:+}"))
                 .unwrap_or("В продаже".into());
-            ui.label(format!(
-                "{}   •   Куплено за $ {}   •   Расходы $ {}   •   {result}",
-                trade.title, trade.purchase, trade.expenses
-            ));
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("Изменить").clicked() {
+                    self.trade_form = Some(TradeForm {
+                        id: trade.id.clone(),
+                        title: trade.title.clone(),
+                        purchase: trade.purchase.to_string(),
+                        sale: trade.sale.map(|price| price.to_string()),
+                        removed: trade.removed,
+                        version: trade.version,
+                        preview: None,
+                    });
+                }
+                if ui.button("Фото").clicked() {
+                    self.photos
+                        .open(&self.active_server, "trade", &trade.id, &trade.title);
+                }
+                ui.label(format!(
+                    "{}   •   Куплено за $ {}   •   Расходы $ {}   •   {result}",
+                    trade.title, trade.purchase, trade.expenses
+                ));
+            });
+        }
+    }
+
+    fn show_trade_edit(&mut self, ui: &mut egui::Ui) {
+        let Some(form) = &mut self.trade_form else {
+            return;
+        };
+        let mut close = false;
+        let mut reload = false;
+        ui.group(|ui| {
+            ui.strong("Редактирование сделки");
+            let mut changed = ui
+                .add(egui::TextEdit::singleline(&mut form.title).hint_text("Товар"))
+                .changed();
+            changed |= ui
+                .add(egui::TextEdit::singleline(&mut form.purchase).hint_text("Цена покупки"))
+                .changed();
+            if let Some(sale) = &mut form.sale {
+                changed |= ui
+                    .add(egui::TextEdit::singleline(sale).hint_text("Цена продажи"))
+                    .changed();
+            }
+            changed |= ui.checkbox(&mut form.removed, "Удалена").changed();
+            if changed {
+                form.preview = None;
+            }
+            if ui.button("Предпросмотр балансов").clicked() {
+                if let Some(edit) = form.edit() {
+                    match self
+                        .ledger
+                        .trade_impact(&self.active_server, &form.id, &edit)
+                    {
+                        Ok(preview) => form.preview = Some(preview),
+                        Err(error) => self.status = error.to_string(),
+                    }
+                } else {
+                    self.status = "Укажите цены целыми числами".into();
+                }
+            }
+            if let Some(preview) = &form.preview {
+                for impact in preview {
+                    ui.label(format!(
+                        "{} · {} → {}",
+                        impact.name,
+                        dashboard::money(i128::from(impact.before)),
+                        dashboard::money(i128::from(impact.after))
+                    ));
+                }
+                if ui.button("Применить").clicked() {
+                    if let Some(edit) = form.edit() {
+                        match self.ledger.edit_trade(&self.active_server, &form.id, &edit) {
+                            Ok(()) => {
+                                close = true;
+                                reload = true;
+                            }
+                            Err(error) => self.status = error.to_string(),
+                        }
+                    }
+                }
+            }
+            if ui.button("Закрыть").clicked() {
+                close = true;
+            }
+        });
+        if close {
+            self.trade_form = None;
+        }
+        if reload {
+            self.reload();
         }
     }
 
     fn save_trade(&mut self) -> std::result::Result<(), String> {
+        if self.trade_mode == TradeMode::ExistingExpense {
+            let id = self
+                .trade_existing
+                .ok_or_else(|| "Выберите существующий расход".to_owned())?;
+            return self
+                .ledger
+                .link_trade_expense(&self.active_server, &self.selected_trade, id)
+                .map_err(|error| error.to_string());
+        }
         let amount = self
             .trade_amount
             .trim()
@@ -940,6 +1299,7 @@ impl App {
             TradeMode::Purchase => (Kind::InventoryPurchase, account, None),
             TradeMode::Sale => (Kind::InventorySale, None, account),
             TradeMode::Expense => (Kind::Expense, account, None),
+            TradeMode::ExistingExpense => unreachable!(),
         };
         let entry = Entry {
             id: Uuid::new_v4(),
@@ -956,12 +1316,18 @@ impl App {
             TradeMode::Purchase => self.ledger.purchase_item(entry),
             TradeMode::Sale => self.ledger.sell_item(&self.selected_trade, entry),
             TradeMode::Expense => self.ledger.add_trade_expense(&self.selected_trade, entry),
+            TradeMode::ExistingExpense => unreachable!(),
         };
         result.map_err(|error| error.to_string())
     }
 
     fn show_goals(&mut self, ui: &mut egui::Ui, available: i128) {
         ui.heading("Цели");
+        ui.checkbox(&mut self.goal_archive, "Архив");
+
+        let mut archive = None;
+        let mut reload = false;
+
         ui.label("Все цели используют общий доступный баланс.");
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.goal_name).hint_text("Название"));
@@ -984,9 +1350,45 @@ impl App {
                 }
             }
         });
-        for goal in &self.goals {
+        for goal in self
+            .goals
+            .iter()
+            .filter(|goal| goal.archived == self.goal_archive)
+        {
             ui.horizontal(|ui| {
                 ui.strong(&goal.name);
+                if goal.main {
+                    ui.label("Основная");
+                }
+                if !goal.category.is_empty() {
+                    ui.label(&goal.category);
+                }
+                if ui.small_button("Изменить").clicked() {
+                    self.goal_form = Some(GoalForm {
+                        id: goal.id.clone(),
+                        name: goal.name.clone(),
+                        price: goal.price.to_string(),
+                        description: goal.description.clone(),
+                        category: goal.category.clone(),
+                        priority: goal.priority,
+                        main: goal.main,
+                        desired: goal.desired_date.clone().unwrap_or_default(),
+                    });
+                }
+                if ui
+                    .small_button(if goal.archived {
+                        "Восстановить"
+                    } else {
+                        "В архив"
+                    })
+                    .clicked()
+                {
+                    archive = Some((goal.id.clone(), !goal.archived));
+                }
+                if ui.button("Фото").clicked() {
+                    self.photos
+                        .open(&self.active_server, "goal", &goal.id, &goal.name);
+                }
                 let status = if goal.completed {
                     "Куплено".into()
                 } else {
@@ -998,13 +1400,136 @@ impl App {
                     )
                 };
                 ui.label(status);
-                if !goal.completed && ui.button("Покупка").clicked() {
+                if !goal.completed && !goal.archived && ui.button("Покупка").clicked() {
                     self.actual_price = goal.price.to_string();
+                    self.linked_expense = None;
                     self.selected_goal = Some(goal.id.clone());
                 }
             });
+            if !goal.description.is_empty() {
+                ui.label(&goal.description);
+            }
+            if let Some(date) = &goal.desired_date {
+                ui.label(format!("Желаемая дата {date}"));
+            }
+            if !goal.completed && !goal.archived {
+                match nexora::goal_forecast(goal.price, available, &self.goal_history) {
+                    Some(0) => {
+                        ui.label("Достаточно средств");
+                    }
+                    Some(days) => {
+                        ui.label(format!("Прогноз {days} дн."));
+                    }
+                    None => {
+                        ui.label("Нет достаточной истории накопления");
+                    }
+                }
+            }
+        }
+        if let Some((id, archived)) = archive {
+            match self.ledger.archive_goal(&self.active_server, &id, archived) {
+                Ok(()) => reload = true,
+                Err(error) => self.status = error.to_string(),
+            }
+        }
+        if let Some(form) = &mut self.goal_form {
+            let mut close = false;
+            ui.group(|ui| {
+                ui.strong("Свойства цели");
+                ui.add(egui::TextEdit::singleline(&mut form.name).hint_text("Название"));
+                ui.add(egui::TextEdit::singleline(&mut form.price).hint_text("Цена"));
+                ui.add(egui::TextEdit::multiline(&mut form.description).hint_text("Описание"));
+                ui.add(egui::TextEdit::singleline(&mut form.category).hint_text("Категория"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.desired)
+                        .hint_text("Желаемая дата ГГГГ-ММ-ДД"),
+                );
+                ui.horizontal(|ui| {
+                    for (priority, title) in [(0, "Низкий"), (1, "Обычный"), (2, "Высокий")]
+                    {
+                        ui.selectable_value(&mut form.priority, priority, title);
+                    }
+                });
+                ui.checkbox(&mut form.main, "Основная цель");
+                if ui.button("Сохранить свойства").clicked() {
+                    match form.price.trim().parse::<i64>() {
+                        Ok(price) => match self.ledger.update_goal(
+                            &self.active_server,
+                            &form.id,
+                            &nexora::GoalDetails {
+                                name: &form.name,
+                                price,
+                                description: &form.description,
+                                category: &form.category,
+                                priority: form.priority,
+                                main: form.main,
+                                desired_date: (!form.desired.trim().is_empty())
+                                    .then(|| form.desired.trim()),
+                            },
+                        ) {
+                            Ok(()) => {
+                                close = true;
+                                reload = true;
+                            }
+                            Err(error) => self.status = error.to_string(),
+                        },
+                        Err(_) => self.status = "Введите цену целым числом".into(),
+                    }
+                }
+                if ui.button("Закрыть свойства").clicked() {
+                    close = true;
+                }
+            });
+            if close {
+                self.goal_form = None;
+            }
+        }
+        if reload {
+            self.reload();
         }
         if let Some(goal) = self.selected_goal.clone() {
+            egui::ComboBox::from_label("Существующий расход")
+                .selected_text(
+                    self.linked_expense
+                        .map(|id| id.to_string())
+                        .unwrap_or("Выбрать операцию".into()),
+                )
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.linked_expense, None, "Новое списание");
+                    for row in self.history.iter().filter(|row| row.kind == 3) {
+                        ui.selectable_value(
+                            &mut self.linked_expense,
+                            Some(row.id),
+                            format!(
+                                "{} · {}",
+                                dashboard::money(i128::from(row.amount)),
+                                row.comment
+                            ),
+                        );
+                    }
+                });
+            if let Some(expense) = self.linked_expense {
+                if ui
+                    .button("Связать расход без повторного списания")
+                    .clicked()
+                {
+                    match self
+                        .ledger
+                        .link_goal_expense(&self.active_server, &goal, expense)
+                    {
+                        Ok(()) => {
+                            self.selected_goal = None;
+                            self.reload();
+                        }
+                        Err(error) => self.status = error.to_string(),
+                    }
+                }
+                if ui.button("Отмена").clicked() {
+                    self.selected_goal = None;
+                }
+                return;
+            }
+
             ui.horizontal(|ui| {
                 ui.label("Фактическая цена");
                 ui.text_edit_singleline(&mut self.actual_price);
@@ -1094,6 +1619,8 @@ impl eframe::App for App {
                         Ok(()) => {
                             self.active_server = server.to_owned();
                             self.selected_goal = None;
+                            self.goal_form = None;
+                            self.trade_form = None;
                             self.finishing_farm = None;
                             self.selected_farm.clear();
                             self.revision = None;
@@ -1139,7 +1666,7 @@ impl eframe::App for App {
                         Page::Accounts => self.show_accounts(ui),
                         Page::History => self.show_history(ui),
                         Page::Goals => {
-                            let available = self
+                            let available: i128 = self
                                 .accounts
                                 .iter()
                                 .filter(|a| a.available)
@@ -1175,6 +1702,8 @@ impl eframe::App for App {
                         Page::Rankings => self.players.show(ui, true),
                         Page::Settings => {
                             self.players.privacy(ui);
+                            self.interface_options(ui);
+                            self.updates.show(ui, &self.ledger);
                             #[cfg(windows)]
                             self.tray_option(ui);
                             if self
@@ -1191,7 +1720,9 @@ impl eframe::App for App {
                     }
                 });
         });
+        self.photos.show(ctx);
         self.show_widget_windows(ctx);
+        self.persist_widget_layout(ctx);
     }
 
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
@@ -1255,7 +1786,10 @@ fn main() -> eframe::Result {
             context.egui_ctx.set_visuals(visuals);
             let path = data_path()?;
             let mut app = App::new(Ledger::open(&path)?)?;
+            context.egui_ctx.set_zoom_factor(app.ui_zoom);
+            app.apply_compact(&context.egui_ctx);
             app.players.use_database(path.clone());
+            app.photos.use_database(path.clone());
             app.sync_panel.use_path(path);
             #[cfg(windows)]
             match tray::Tray::new(&context.egui_ctx) {

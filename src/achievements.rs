@@ -30,7 +30,11 @@ impl Ledger {
             .map(|row| i128::from(row.active_seconds))
             .sum();
         let farm_profit = finished.map(|row| i128::from(row.net)).sum();
-        let trades = self.trades(server)?;
+        let trades: Vec<_> = self
+            .trades(server)?
+            .into_iter()
+            .filter(|trade| !trade.removed)
+            .collect();
         let sold = trades.iter().filter(|row| row.sale.is_some()).count() as i128;
         let trade_profit = trades
             .iter()

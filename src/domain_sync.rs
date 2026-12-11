@@ -19,6 +19,20 @@ struct GoalData {
     price: String,
     created: i64,
     purchase: Option<String>,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    category: String,
+    #[serde(default = "default_priority")]
+    priority: u8,
+    #[serde(default)]
+    main: bool,
+    #[serde(default)]
+    desired_date: Option<String>,
+    #[serde(default)]
+    archived: bool,
+    #[serde(default)]
+    completed_at: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -28,6 +42,12 @@ struct TradeData {
     purchase: String,
     sale: Option<String>,
     costs: Vec<String>,
+    #[serde(default)]
+    imported_costs: Vec<String>,
+    #[serde(default)]
+    removed: bool,
+    #[serde(default = "initial_trade_version")]
+    version: i64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -83,7 +103,7 @@ pub fn snapshot(db: &Connection, entity: &str, id: &str) -> Result<Value> {
     let data = match entity {
         "goals" => {
             let row = db.query_row(
-                "SELECT server,name,price,created,purchase_entry FROM goals WHERE id=?1",
+                "SELECT server,name,price,created,purchase_entry,description,category,priority,primary_goal,desired_date,archived,completed_at FROM goals WHERE id=?1",
                 [id],
                 |row| {
                     Ok(GoalData {
@@ -92,6 +112,13 @@ pub fn snapshot(db: &Connection, entity: &str, id: &str) -> Result<Value> {
                         price: row.get::<_, i64>(2)?.to_string(),
                         created: row.get(3)?,
                         purchase: row.get(4)?,
+                        description: row.get(5)?,
+                        category: row.get(6)?,
+                        priority: row.get(7)?,
+                        main: row.get(8)?,
+                        desired_date: row.get(9)?,
+                        archived: row.get(10)?,
+                        completed_at: row.get(11)?,
                     })
                 },
             )?;
@@ -99,7 +126,7 @@ pub fn snapshot(db: &Connection, entity: &str, id: &str) -> Result<Value> {
         }
         "trades" => {
             let mut row = db.query_row(
-                "SELECT server,title,purchase,sale FROM trades WHERE id=?1",
+                "SELECT server,title,purchase,sale,removed,version FROM trades WHERE id=?1",
                 [id],
                 |row| {
                     Ok(TradeData {
@@ -108,12 +135,20 @@ pub fn snapshot(db: &Connection, entity: &str, id: &str) -> Result<Value> {
                         purchase: row.get(2)?,
                         sale: row.get(3)?,
                         costs: Vec::new(),
+                        imported_costs: Vec::new(),
+                        removed: row.get(4)?,
+                        version: row.get(5)?,
                     })
                 },
             )?;
             row.costs = links(
                 db,
                 "SELECT entry FROM trade_costs WHERE trade=?1 ORDER BY entry",
+                id,
+            )?;
+            row.imported_costs = links(
+                db,
+                "SELECT entry FROM trade_costs WHERE trade=?1 AND imported=1 ORDER BY entry",
                 id,
             )?;
             serde_json::to_value(row)
@@ -167,11 +202,22 @@ pub fn apply(tx: &Transaction<'_>, entity: &str, id: &str, value: Value) -> Resu
             if let Some(purchase) = &goal.purchase {
                 check_entry(tx, purchase, &goal.server, &[3, 11])?;
             }
+            let main = goal.main && !goal.archived && goal.purchase.is_none();
+            if main {
+                tx.execute(
+                    "UPDATE goals SET primary_goal=0 WHERE server=?1 AND id<>?2 AND primary_goal=1",
+                    params![goal.server, id],
+                )?;
+            }
             tx.execute(
-                "INSERT INTO goals(id,server,name,price,created,purchase_entry) VALUES (?1,?2,?3,?4,?5,?6)
-                 ON CONFLICT(id) DO UPDATE SET name=excluded.name,price=excluded.price,
-                 purchase_entry=excluded.purchase_entry WHERE goals.server=excluded.server",
-                params![id, goal.server, goal.name, amount(&goal.price)?, goal.created, goal.purchase],
+                "INSERT INTO goals(id,server,name,price,created,purchase_entry,description,category,priority,
+                 primary_goal,desired_date,archived,completed_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+                 ON CONFLICT(id) DO UPDATE SET name=excluded.name,price=excluded.price,purchase_entry=excluded.purchase_entry,
+                 description=excluded.description,category=excluded.category,priority=excluded.priority,
+                 primary_goal=excluded.primary_goal,desired_date=excluded.desired_date,archived=excluded.archived,
+                 completed_at=excluded.completed_at WHERE goals.server=excluded.server",
+                params![id,goal.server,goal.name,amount(&goal.price)?,goal.created,goal.purchase,goal.description,
+                    goal.category,goal.priority,main,goal.desired_date,goal.archived,goal.completed_at],
             )?
         }
         "trades" => {
@@ -183,10 +229,11 @@ pub fn apply(tx: &Transaction<'_>, entity: &str, id: &str, value: Value) -> Resu
                 check_entry(tx, sale, &trade.server, &[5])?;
             }
             let changed = tx.execute(
-                "INSERT INTO trades(id,server,title,purchase,sale) VALUES (?1,?2,?3,?4,?5)
+                "INSERT INTO trades(id,server,title,purchase,sale,removed,version) VALUES (?1,?2,?3,?4,?5,?6,?7)
                  ON CONFLICT(id) DO UPDATE SET title=excluded.title,purchase=excluded.purchase,sale=excluded.sale
+                 ,removed=excluded.removed,version=MAX(trades.version+1,excluded.version)
                  WHERE trades.server=excluded.server",
-                params![id, trade.server, trade.title, trade.purchase, trade.sale],
+                params![id, trade.server, trade.title, trade.purchase, trade.sale,trade.removed,trade.version],
             )?;
             if changed != 1 {
                 return Err(CloudError::InvalidResponse);
@@ -197,8 +244,8 @@ pub fn apply(tx: &Transaction<'_>, entity: &str, id: &str, value: Value) -> Resu
                 let expense = check_entry(tx, entry, &trade.server, &[3])?;
                 total = total.checked_add(expense).ok_or(crate::Error::Overflow)?;
                 tx.execute(
-                    "INSERT INTO trade_costs(trade,entry) VALUES (?1,?2)",
-                    params![id, entry],
+                    "INSERT INTO trade_costs(trade,entry,imported) VALUES (?1,?2,?3)",
+                    params![id, entry, trade.imported_costs.contains(entry)],
                 )?;
             }
             changed
@@ -283,4 +330,12 @@ fn check_entry(tx: &Transaction<'_>, id: &str, server: &str, kinds: &[i64]) -> R
         return Err(CloudError::InvalidResponse);
     }
     Ok(amount)
+}
+
+fn default_priority() -> u8 {
+    1
+}
+
+fn initial_trade_version() -> i64 {
+    1
 }

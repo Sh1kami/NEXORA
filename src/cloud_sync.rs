@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::cloud::{Api, Change, CloudError, Push, Result};
-use crate::{domain_sync, Error, Ledger};
+use crate::{domain_sync, photos, Error, Ledger};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Queued {
@@ -34,6 +34,8 @@ struct EntryData {
     category: String,
     comment: String,
     version: i64,
+    #[serde(default)]
+    voided: bool,
 }
 
 #[derive(Debug, Default)]
@@ -72,6 +74,28 @@ impl Ledger {
                 break;
             };
             let changes: Vec<_> = pending.iter().map(|queued| queued.change.clone()).collect();
+            if changes.first().is_some_and(|row| row.entity == "images") {
+                let upload = (|| -> Result<()> {
+                    let root = self.root.as_ref().ok_or(CloudError::InvalidResponse)?;
+                    for change in &changes {
+                        if let Some(photo) = photo_ref(change)? {
+                            let id = photo.media_id.ok_or(CloudError::InvalidResponse)?;
+                            api.put_image(
+                                nick,
+                                &auth.secret,
+                                id,
+                                &photos::jpeg_for_cloud(root, id)?,
+                            )?;
+                        }
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = upload {
+                    self.db
+                        .execute("DELETE FROM sync_pending WHERE id=?1", [id.to_string()])?;
+                    return Err(error);
+                }
+            }
             match api.push(nick, &auth.secret, id, &changes)? {
                 Push::Applied(revision) => self.ack_cloud_batch(id, &pending, revision)?,
                 Push::Conflicts(conflicts) => {
@@ -117,6 +141,18 @@ impl Ledger {
             let page = api.pull(nick, &auth.secret, cursor)?;
             if page.cursor < cursor || (page.more && page.cursor == cursor) {
                 return Err(CloudError::InvalidResponse);
+            }
+            for batch in &page.batches {
+                for change in &batch.changes {
+                    if let Some(photo) = photo_ref(change)? {
+                        let root = self.root.as_ref().ok_or(CloudError::InvalidResponse)?;
+                        let id = photo.media_id.ok_or(CloudError::InvalidResponse)?;
+                        if !photos::downloaded(root, id) {
+                            let bytes = api.get_image(nick, &auth.secret, id)?;
+                            photos::save_download(root, id, &bytes)?;
+                        }
+                    }
+                }
             }
             let tx = self
                 .db
@@ -188,13 +224,18 @@ impl Ledger {
                  FROM sync_queue q LEFT JOIN sync_heads h ON h.entity=q.entity AND h.id=q.id
                  LEFT JOIN sync_conflicts c ON c.entity=q.entity AND c.id=q.id
                  WHERE c.id IS NULL
-                 ORDER BY CASE q.entity WHEN 'accounts' THEN 1 WHEN 'transactions' THEN 2 ELSE 3 END,
+                 ORDER BY CASE q.entity WHEN 'accounts' THEN 1 WHEN 'transactions' THEN 2 WHEN 'images' THEN 4 ELSE 3 END,
                     q.entity,q.id LIMIT 50",
             )?;
             let mut rows = statement.query([])?;
             while let Some(row) = rows.next()? {
                 let entity: String = row.get(0)?;
                 let id: String = row.get(1)?;
+                if queued.first().is_some_and(|first: &Queued| {
+                    (first.change.entity == "images") != (entity == "images")
+                }) {
+                    break;
+                }
                 let (deleted, data) = snapshot(&tx, &entity, &id)?;
                 let change = Change {
                     id: Uuid::parse_str(&id).map_err(|_| CloudError::InvalidResponse)?,
@@ -341,15 +382,19 @@ fn snapshot(tx: &Connection, entity: &str, id: &str) -> Result<(bool, serde_json
             (false, serde_json::to_value(data))
         }
         "transactions" => {
-            let (deleted, data) = tx.query_row(
+            let data = tx.query_row(
                 "SELECT server,kind,amount,debit,credit,date,category,comment,version,voided FROM entries WHERE id=?1",
-                [id], |row| Ok((row.get(9)?, EntryData {
+                [id], |row| Ok(EntryData {
                     server: row.get(0)?, kind: row.get(1)?, amount: row.get::<_, i64>(2)?.to_string(),
                     debit: row.get(3)?, credit: row.get(4)?, date: row.get(5)?,
-                    category: row.get(6)?, comment: row.get(7)?, version: row.get(8)?,
-                })),
+                    category: row.get(6)?, comment: row.get(7)?, version: row.get(8)?, voided: row.get(9)?,
+                }),
             )?;
-            (deleted, serde_json::to_value(data))
+            (false, serde_json::to_value(data))
+        }
+        "images" => {
+            let photo = photos::ref_snapshot(tx, id)?;
+            (photo.media_id.is_none(), serde_json::to_value(photo))
         }
         _ => return domain_sync::snapshot(tx, entity, id).map(|value| (false, value)),
     };
@@ -422,6 +467,7 @@ fn apply(tx: &Transaction<'_>, change: &Change, revision: u64) -> Result<()> {
             }
         }
         "transactions" => apply_entry(tx, change, &id)?,
+        "images" => photos::apply_ref(tx, &id, photo_ref(change)?)?,
         _ if !change.deleted => domain_sync::apply(
             tx,
             &change.entity,
@@ -439,6 +485,15 @@ fn apply(tx: &Transaction<'_>, change: &Change, revision: u64) -> Result<()> {
         tx.execute("DELETE FROM outbox WHERE entry_id=?1", [&id])?;
     }
     Ok(())
+}
+
+fn photo_ref(change: &Change) -> Result<Option<photos::PhotoRef>> {
+    if change.entity != "images" || change.deleted {
+        return Ok(None);
+    }
+    serde_json::from_value(change.data.clone().ok_or(CloudError::InvalidResponse)?)
+        .map(Some)
+        .map_err(|_| CloudError::InvalidResponse)
 }
 
 fn apply_entry(tx: &Transaction<'_>, change: &Change, id: &str) -> Result<()> {
@@ -497,12 +552,14 @@ fn apply_entry(tx: &Transaction<'_>, change: &Change, id: &str) -> Result<()> {
         if amount <= 0 || data.version <= 0 || data.debit == data.credit || !valid {
             return Err(CloudError::InvalidResponse);
         }
-        track(
-            &mut moves,
-            data.debit.as_deref(),
-            data.credit.as_deref(),
-            i128::from(amount),
-        );
+        if !data.voided {
+            track(
+                &mut moves,
+                data.debit.as_deref(),
+                data.credit.as_deref(),
+                i128::from(amount),
+            );
+        }
     }
     for (account, delta) in moves {
         let balance: i64 = tx
@@ -529,13 +586,13 @@ fn apply_entry(tx: &Transaction<'_>, change: &Change, id: &str) -> Result<()> {
     }
     if let Some(data) = new {
         tx.execute(
-            "INSERT INTO entries(id,server,kind,amount,debit,credit,date,category,comment,version)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+            "INSERT INTO entries(id,server,kind,amount,debit,credit,date,category,comment,version,voided)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
              ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,amount=excluded.amount,
              debit=excluded.debit,credit=excluded.credit,date=excluded.date,category=excluded.category,
              comment=excluded.comment,version=MAX(entries.version+1,excluded.version),
-             modified=unixepoch(),voided=0",
-            params![id,data.server,data.kind,amount,data.debit,data.credit,data.date,data.category,data.comment,data.version],
+             modified=unixepoch(),voided=excluded.voided",
+            params![id,data.server,data.kind,amount,data.debit,data.credit,data.date,data.category,data.comment,data.version,data.voided],
         )?;
     } else {
         tx.execute(

@@ -2,6 +2,18 @@ use eframe::egui::{
     self, Color32, RichText, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel,
 };
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct Layout {
+    enabled: bool,
+    pinned: bool,
+    passthrough: bool,
+    framed: bool,
+    opacity: u8,
+    zoom: f32,
+    size: [f32; 2],
+    position: Option<[f32; 2]>,
+}
+
 pub struct WidgetWindow {
     pub name: &'static str,
     pub enabled: bool,
@@ -11,6 +23,8 @@ pub struct WidgetWindow {
     pub opacity: u8,
     pub zoom: f32,
     size: egui::Vec2,
+    position: Option<egui::Pos2>,
+    shown: bool,
 }
 
 impl WidgetWindow {
@@ -24,7 +38,49 @@ impl WidgetWindow {
             opacity: 245,
             zoom: 1.0,
             size: egui::vec2(310.0, 170.0),
+            position: None,
+            shown: false,
         }
+    }
+
+    pub fn layout(&self) -> Layout {
+        Layout {
+            enabled: self.enabled,
+            pinned: self.pinned,
+            passthrough: self.passthrough,
+            framed: self.framed,
+            opacity: self.opacity,
+            zoom: self.zoom,
+            size: [self.size.x, self.size.y],
+            position: self.position.map(|position| [position.x, position.y]),
+        }
+    }
+
+    pub fn restore(&mut self, value: Layout) {
+        self.enabled = value.enabled;
+        self.pinned = value.pinned;
+        self.passthrough = value.passthrough;
+        self.framed = value.framed;
+        self.opacity = value.opacity.clamp(64, 255);
+        self.zoom = if value.zoom.is_finite() {
+            value.zoom.clamp(0.8, 1.6)
+        } else {
+            1.0
+        };
+        if value.size.into_iter().all(f32::is_finite) {
+            self.size = egui::vec2(
+                value.size[0].clamp(190.0, 1600.0),
+                value.size[1].clamp(90.0, 1200.0),
+            );
+        }
+        self.position = value
+            .position
+            .filter(|xy| xy.iter().all(|n| n.is_finite()))
+            .map(|xy| egui::pos2(xy[0], xy[1]));
+    }
+
+    pub fn hide(&mut self) {
+        self.shown = false;
     }
 
     pub fn options(&mut self, ui: &mut egui::Ui) {
@@ -42,11 +98,11 @@ impl WidgetWindow {
 
     pub fn show(&mut self, root: &egui::Context, lines: &[String]) {
         if !self.enabled {
+            self.hide();
             return;
         }
-        let builder = ViewportBuilder::default()
+        let mut builder = ViewportBuilder::default()
             .with_title(format!("NEXORA · {}", self.name))
-            .with_inner_size(self.size)
             .with_min_inner_size([190.0, 90.0])
             .with_decorations(self.framed)
             .with_mouse_passthrough(self.passthrough)
@@ -56,10 +112,29 @@ impl WidgetWindow {
             } else {
                 WindowLevel::Normal
             });
+        if !self.shown {
+            builder = builder.with_inner_size(self.size);
+            if let Some(position) = self
+                .position
+                .filter(|position| on_monitor(*position, self.size, root))
+            {
+                builder = builder.with_position(position);
+            }
+        }
+        self.shown = true;
         let id = ViewportId::from_hash_of(("nexora_widget", self.name));
         let mut close = false;
         root.show_viewport_immediate(id, builder, |ctx, _class| {
-            close = ctx.input(|input| input.viewport().close_requested());
+            ctx.input(|input| {
+                let viewport = input.viewport();
+                close = viewport.close_requested();
+                if let Some(rect) = viewport.outer_rect {
+                    self.position = Some(rect.min);
+                }
+                if let Some(rect) = viewport.inner_rect {
+                    self.size = rect.size();
+                }
+            });
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()
@@ -87,6 +162,36 @@ impl WidgetWindow {
         });
         if close {
             self.enabled = false;
+            self.hide();
         }
     }
+}
+
+#[cfg(windows)]
+fn on_monitor(position: egui::Pos2, size: egui::Vec2, root: &egui::Context) -> bool {
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn MonitorFromRect(rect: *const Rect, flags: u32) -> *mut core::ffi::c_void;
+    }
+    let scale = root.input(|input| input.viewport().native_pixels_per_point.unwrap_or(1.0));
+    let rect = Rect {
+        left: (position.x * scale) as i32,
+        top: (position.y * scale) as i32,
+        right: ((position.x + size.x.min(50.0)) * scale) as i32,
+        bottom: ((position.y + size.y.min(24.0)) * scale) as i32,
+    };
+    // Windows reads the initialized RECT and returns null if no monitor intersects it.
+    !unsafe { MonitorFromRect(&rect, 0) }.is_null()
+}
+
+#[cfg(not(windows))]
+fn on_monitor(_: egui::Pos2, _: egui::Vec2, _: &egui::Context) -> bool {
+    true
 }

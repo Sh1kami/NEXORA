@@ -9,6 +9,8 @@ pub struct Trade {
     pub expenses: i64,
     pub sale: Option<i64>,
     pub profit: Option<i64>,
+    pub removed: bool,
+    pub version: i64,
 }
 
 impl Ledger {
@@ -47,7 +49,7 @@ impl Ledger {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let sale: Option<String> = tx
             .query_row(
-                "SELECT sale FROM trades WHERE id=?1 AND server=?2",
+                "SELECT sale FROM trades WHERE id=?1 AND server=?2 AND removed=0",
                 params![trade, entry.server],
                 |row| row.get(0),
             )
@@ -58,7 +60,10 @@ impl Ledger {
             return Err(Error::InvalidEntry);
         }
         if Self::post_in_transaction(&tx, &entry)? {
-            tx.execute("UPDATE trades SET sale=?1 WHERE id=?2", params![id, trade])?;
+            tx.execute(
+                "UPDATE trades SET sale=?1,version=version+1 WHERE id=?2",
+                params![id, trade],
+            )?;
         } else if sale.as_ref() != Some(&id) {
             return Err(Error::DuplicateId);
         }
@@ -74,7 +79,7 @@ impl Ledger {
         let purchase: i64 = tx
             .query_row(
                 "SELECT e.amount FROM trades t JOIN entries e ON e.id=t.purchase
-             WHERE t.id=?1 AND t.server=?2",
+             WHERE t.id=?1 AND t.server=?2 AND t.removed=0",
                 params![trade, entry.server],
                 |row| row.get(0),
             )
@@ -108,6 +113,9 @@ impl Ledger {
                 params![trade, id],
             )?;
         }
+        if linked.is_none() {
+            tx.execute("UPDATE trades SET version=version+1 WHERE id=?1", [trade])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -117,7 +125,7 @@ impl Ledger {
             "SELECT t.id,t.title,p.amount,s.amount,
              (SELECT COALESCE(SUM(e.amount),0) FROM trade_costs c
               JOIN entries e ON e.id=c.entry WHERE c.trade=t.id)
-             FROM trades t JOIN entries p ON p.id=t.purchase
+               ,t.removed,t.version FROM trades t JOIN entries p ON p.id=t.purchase
              LEFT JOIN entries s ON s.id=t.sale
              WHERE t.server=?1 ORDER BY p.date DESC,p.rowid DESC",
         )?;
@@ -128,10 +136,12 @@ impl Ledger {
                 row.get::<_, i64>(2)?,
                 row.get::<_, Option<i64>>(3)?,
                 row.get::<_, i64>(4)?,
+                row.get::<_, bool>(5)?,
+                row.get::<_, i64>(6)?,
             ))
         })?;
         rows.map(|row| {
-            let (id, title, purchase, sale, expenses) = row?;
+            let (id, title, purchase, sale, expenses, removed, version) = row?;
             let profit = sale
                 .map(|price| trade_profit(purchase, price, expenses))
                 .transpose()?;
@@ -142,6 +152,8 @@ impl Ledger {
                 expenses,
                 sale,
                 profit,
+                removed,
+                version,
             })
         })
         .collect()
