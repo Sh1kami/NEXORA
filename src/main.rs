@@ -10,7 +10,10 @@ use uuid::Uuid;
 
 mod dashboard;
 mod deposit_panel;
+mod reconcile_panel;
 mod sync_panel;
+#[cfg(windows)]
+mod tray;
 mod widgets;
 use widgets::WidgetWindow;
 
@@ -92,6 +95,7 @@ struct App {
     revision: Option<RevisionForm>,
     history_search: String,
     deposit_panel: deposit_panel::DepositsPanel,
+    reconcile_panel: reconcile_panel::ReconcilePanel,
     sync_panel: sync_panel::SyncPanel,
     server: String,
     active_server: String,
@@ -123,11 +127,23 @@ struct App {
     mode: Mode,
     status: String,
     widgets: [WidgetWindow; 4],
+    widgets_visible: bool,
+    #[cfg(windows)]
+    tray: Option<tray::Tray>,
+    #[cfg(windows)]
+    close_to_tray: bool,
+    #[cfg(windows)]
+    tray_hidden: bool,
+    #[cfg(windows)]
+    quit_requested: bool,
 }
 
 impl App {
     fn new(ledger: Ledger) -> nexora::Result<Self> {
         let active_server = ledger.active_server()?.unwrap_or_default();
+        let reconcile_panel = reconcile_panel::ReconcilePanel::new(&ledger)?;
+        #[cfg(windows)]
+        let close_to_tray = ledger.local_setting("close_to_tray")?.as_deref() == Some("1");
         let mut app = Self {
             ledger,
             page: Page::Home,
@@ -136,6 +152,7 @@ impl App {
             revision: None,
             history_search: String::new(),
             deposit_panel: Default::default(),
+            reconcile_panel,
             sync_panel: Default::default(),
             server: active_server.clone(),
             active_server,
@@ -166,6 +183,15 @@ impl App {
             comment: String::new(),
             mode: Mode::Income,
             status: String::new(),
+            widgets_visible: true,
+            #[cfg(windows)]
+            tray: None,
+            #[cfg(windows)]
+            close_to_tray,
+            #[cfg(windows)]
+            tray_hidden: false,
+            #[cfg(windows)]
+            quit_requested: false,
             widgets: [
                 WidgetWindow::new("Баланс"),
                 WidgetWindow::new("Цели"),
@@ -354,6 +380,20 @@ impl App {
                 ui.selectable_value(&mut self.mode, mode, mode.label());
             }
         });
+        if self.mode == Mode::Reconciliation {
+            match self.reconcile_panel.show(
+                ui,
+                &mut self.ledger,
+                &self.active_server,
+                &self.accounts,
+                &mut self.status,
+            ) {
+                reconcile_panel::Outcome::Complete => self.reload(),
+                reconcile_panel::Outcome::EditHistory => self.page = Page::History,
+                reconcile_panel::Outcome::Idle => {}
+            }
+            return;
+        }
         Self::account_picker(ui, "Счёт", &mut self.source, &self.accounts);
         if self.mode == Mode::Transfer {
             Self::account_picker(ui, "Счёт зачисления", &mut self.target, &self.accounts);
@@ -555,8 +595,74 @@ impl App {
         }
     }
 
+    #[cfg(windows)]
+    fn handle_tray(&mut self, ctx: &egui::Context) {
+        if self.tray.is_none() {
+            return;
+        }
+        for command in self
+            .tray
+            .as_ref()
+            .map(tray::Tray::drain)
+            .unwrap_or_default()
+        {
+            match command {
+                tray::Command::Show => self.show_root(ctx, true),
+                tray::Command::Toggle => self.show_root(ctx, self.tray_hidden),
+                tray::Command::Widgets => self.widgets_visible = !self.widgets_visible,
+                tray::Command::Clicks => {
+                    for widget in &mut self.widgets {
+                        widget.passthrough = false;
+                    }
+                }
+                tray::Command::Farm => {
+                    self.page = Page::Farm;
+                    self.show_root(ctx, true);
+                }
+                tray::Command::Sync => self.sync_panel.start(),
+                tray::Command::Quit => {
+                    self.quit_requested = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        if self.close_to_tray
+            && !self.quit_requested
+            && ctx.input(|input| input.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.show_root(ctx, false);
+        }
+    }
+
+    #[cfg(windows)]
+    fn show_root(&mut self, ctx: &egui::Context, visible: bool) {
+        self.tray_hidden = !visible;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
+        if visible {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
+    #[cfg(windows)]
+    fn tray_option(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .add_enabled(
+                self.tray.is_some(),
+                egui::Checkbox::new(&mut self.close_to_tray, "Сворачивать в трей при закрытии"),
+            )
+            .changed()
+        {
+            let value = if self.close_to_tray { "1" } else { "0" };
+            if let Err(error) = self.ledger.set_local_setting("close_to_tray", value) {
+                self.status = error.to_string();
+            }
+        }
+    }
+
     fn show_widget_windows(&mut self, ctx: &egui::Context) {
-        if !self.widgets.iter().any(|widget| widget.enabled) {
+        if !self.widgets_visible || !self.widgets.iter().any(|widget| widget.enabled) {
             return;
         }
         let available: i128 = self
@@ -945,6 +1051,8 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        #[cfg(windows)]
+        self.handle_tray(ctx);
         if self.sync_panel.tick(ctx, &self.ledger) {
             if let Ok(Some(server)) = self.ledger.active_server() {
                 self.active_server = server.clone();
@@ -974,6 +1082,7 @@ impl eframe::App for App {
                             self.finishing_farm = None;
                             self.selected_farm.clear();
                             self.revision = None;
+                            self.reconcile_panel.reset();
                             self.status.clear();
                             self.reload();
                         }
@@ -1027,6 +1136,8 @@ impl eframe::App for App {
                         Page::Farm => self.show_farm(ui),
                         Page::Widgets => self.show_widget_options(ui),
                         Page::Settings => {
+                            #[cfg(windows)]
+                            self.tray_option(ui);
                             if self
                                 .sync_panel
                                 .show(ui, &mut self.ledger, &self.active_server)
@@ -1106,6 +1217,11 @@ fn main() -> eframe::Result {
             let path = data_path()?;
             let mut app = App::new(Ledger::open(&path)?)?;
             app.sync_panel.use_path(path);
+            #[cfg(windows)]
+            match tray::Tray::new(&context.egui_ctx) {
+                Ok(tray) => app.tray = Some(tray),
+                Err(error) => app.status = format!("Не удалось запустить трей: {error}"),
+            }
             Ok(Box::new(app))
         }),
     )

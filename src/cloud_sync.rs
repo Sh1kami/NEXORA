@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::cloud::{Api, Change, CloudError, Push, Result};
-use crate::{Error, Ledger};
+use crate::{domain_sync, Error, Ledger};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Queued {
@@ -19,6 +19,8 @@ struct AccountData {
     name: String,
     available: bool,
     archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deposit: Option<domain_sync::DepositData>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -186,7 +188,8 @@ impl Ledger {
                  FROM sync_queue q LEFT JOIN sync_heads h ON h.entity=q.entity AND h.id=q.id
                  LEFT JOIN sync_conflicts c ON c.entity=q.entity AND c.id=q.id
                  WHERE c.id IS NULL
-                 ORDER BY q.entity,q.id LIMIT 50",
+                 ORDER BY CASE q.entity WHEN 'accounts' THEN 1 WHEN 'transactions' THEN 2 ELSE 3 END,
+                    q.entity,q.id LIMIT 50",
             )?;
             let mut rows = statement.query([])?;
             while let Some(row) = rows.next()? {
@@ -321,7 +324,7 @@ pub struct CloudConflict {
 fn snapshot(tx: &Connection, entity: &str, id: &str) -> Result<(bool, serde_json::Value)> {
     let (deleted, data) = match entity {
         "accounts" => {
-            let data = tx.query_row(
+            let mut data = tx.query_row(
                 "SELECT server,name,available,archived FROM accounts WHERE id=?1",
                 [id],
                 |row| {
@@ -330,9 +333,11 @@ fn snapshot(tx: &Connection, entity: &str, id: &str) -> Result<(bool, serde_json
                         name: row.get(1)?,
                         available: row.get(2)?,
                         archived: row.get(3)?,
+                        deposit: None,
                     })
                 },
             )?;
+            data.deposit = domain_sync::deposit_snapshot(tx, id)?;
             (false, serde_json::to_value(data))
         }
         "transactions" => {
@@ -346,7 +351,7 @@ fn snapshot(tx: &Connection, entity: &str, id: &str) -> Result<(bool, serde_json
             )?;
             (deleted, serde_json::to_value(data))
         }
-        _ => return Err(CloudError::InvalidResponse),
+        _ => return domain_sync::snapshot(tx, entity, id).map(|value| (false, value)),
     };
     Ok((deleted, data.map_err(|_| CloudError::InvalidResponse)?))
 }
@@ -412,8 +417,17 @@ fn apply(tx: &Transaction<'_>, change: &Change, revision: u64) -> Result<()> {
             if changed != 1 {
                 return Err(CloudError::InvalidResponse);
             }
+            if let Some(deposit) = account.deposit {
+                domain_sync::apply_deposit(tx, &id, deposit)?;
+            }
         }
         "transactions" => apply_entry(tx, change, &id)?,
+        _ if !change.deleted => domain_sync::apply(
+            tx,
+            &change.entity,
+            &id,
+            change.data.clone().ok_or(CloudError::InvalidResponse)?,
+        )?,
         _ => return Err(CloudError::InvalidResponse),
     }
     record_head(tx, &change.entity, &id, revision)?;
@@ -615,6 +629,74 @@ mod tests {
         tx.commit()?;
         assert_eq!(ledger.balance("QA", &account.to_string())?, 0);
         assert_eq!(ledger.sync_status()?.pending, 0);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod restoration_tests {
+    use super::*;
+    use crate::{DepositTerms, Entry, FarmState, Kind};
+    use uuid::Uuid;
+
+    #[test]
+    fn restore_financial_relations_in_one_batch() -> Result<()> {
+        let mut first = Ledger::open(":memory:")?;
+        let bank = first.create_account("QA", "Банк", true)?;
+        let deposit = first.open_deposit(
+            "QA",
+            "Вклад",
+            false,
+            DepositTerms {
+                rate_bps: 100,
+                period_days: 30,
+                compound: true,
+            },
+            1,
+        )?;
+        let goal = first.create_goal("QA", "Цель", 900)?;
+        let trade = Uuid::new_v4();
+        first.purchase_item(Entry {
+            id: trade,
+            server: "QA",
+            kind: Kind::InventoryPurchase,
+            amount: 200,
+            debit: Some(&bank),
+            credit: None,
+            date: 1,
+            category: "",
+            comment: "Товар",
+        })?;
+        let farm = first.start_farm("QA", &bank, "Работа", 1)?;
+        first.post_farm_entry(
+            &farm,
+            &Entry {
+                id: Uuid::new_v4(),
+                server: "QA",
+                kind: Kind::Income,
+                amount: 500,
+                debit: None,
+                credit: Some(&bank),
+                date: 2,
+                category: "",
+                comment: "",
+            },
+        )?;
+        first.change_farm_state("QA", &farm, FarmState::Finished, 3601, Some(300))?;
+        let (_, queued) = first.pending_batch()?.unwrap();
+
+        let mut restored = Ledger::open(":memory:")?;
+        let tx = restored.db.transaction()?;
+        for row in queued {
+            apply(&tx, &row.change, 1)?;
+        }
+        tx.commit()?;
+        assert_eq!(restored.sync_status()?.pending, 0);
+        assert_eq!(restored.balance("QA", &bank)?, 300);
+        assert_eq!(restored.deposits("QA")?[0].account, deposit);
+        assert_eq!(restored.goals("QA")?[0].id, goal);
+        assert_eq!(restored.trades("QA")?[0].id, trade.to_string());
+        assert_eq!(restored.farm_sessions("QA", 4000)?[0].hourly, Some(500));
         Ok(())
     }
 }

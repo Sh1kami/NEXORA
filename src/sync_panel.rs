@@ -14,12 +14,16 @@ const DEBOUNCE: Duration = Duration::from_secs(2);
 
 enum Job {
     Sync,
+    Check,
+    Backup(PathBuf),
+    Csv(PathBuf, String),
     Export(PathBuf),
     Restore(PathBuf, Zeroizing<String>),
 }
 
 enum Reply {
     Sync(SyncStatus),
+    Diagnostic(&'static str),
     Exported(Zeroizing<String>),
     Restored(SyncStatus),
 }
@@ -30,6 +34,7 @@ pub struct SyncPanel {
     nickname: String,
     worker: Option<Receiver<Result<Reply, CloudError>>>,
     recovery_path: String,
+    diagnostics_path: String,
     recovery_input: Zeroizing<String>,
     recovery_output: Option<Zeroizing<String>>,
     next_sync: Instant,
@@ -49,6 +54,7 @@ impl Default for SyncPanel {
             nickname: String::new(),
             worker: None,
             recovery_path: String::new(),
+            diagnostics_path: String::new(),
             recovery_input: Zeroizing::new(String::new()),
             recovery_output: None,
             next_sync: now,
@@ -101,6 +107,10 @@ impl SyncPanel {
                     self.failures = 0;
                     self.worker = None;
                     changed = true;
+                }
+                Ok(Ok(Reply::Diagnostic(message))) => {
+                    self.activity = message.into();
+                    self.worker = None;
                 }
                 Ok(Ok(Reply::Exported(code))) => {
                     self.recovery_output = Some(code);
@@ -236,6 +246,43 @@ impl SyncPanel {
                 }
             });
         }
+        ui.collapsing(
+            "Резервные копии и диагностика",
+            |ui| {
+                if ui
+                    .add_enabled(
+                        self.worker.is_none(),
+                        egui::Button::new("Проверить целостность SQLite"),
+                    )
+                    .clicked()
+                {
+                    self.start_job(Job::Check);
+                }
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.diagnostics_path)
+                        .hint_text("Полный путь нового файла"),
+                );
+                let path = PathBuf::from(self.diagnostics_path.trim());
+                let ready = self.worker.is_none() && path.is_absolute();
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(ready, egui::Button::new("Создать копию базы"))
+                        .clicked()
+                    {
+                        self.start_job(Job::Backup(path.clone()));
+                    }
+                    if ui
+                        .add_enabled(
+                            ready && !server.is_empty(),
+                            egui::Button::new("Экспортировать CSV"),
+                        )
+                        .clicked()
+                    {
+                        self.start_job(Job::Csv(path, server.to_owned()));
+                    }
+                });
+            },
+        );
         ui.label(&self.activity);
         ui.label(format!(
             "Очередь · {}     Конфликты · {}",
@@ -289,7 +336,7 @@ impl SyncPanel {
         changed
     }
 
-    fn start(&mut self) {
+    pub fn start(&mut self) {
         self.start_job(Job::Sync);
     }
 
@@ -309,6 +356,18 @@ impl SyncPanel {
                     let mut ledger = Ledger::open(path)?;
                     match job {
                         Job::Sync => ledger.sync_once().map(Reply::Sync),
+                        Job::Check => {
+                            ledger.check_integrity()?;
+                            Ok(Reply::Diagnostic("Проверка SQLite прошла"))
+                        }
+                        Job::Backup(path) => {
+                            ledger.backup_to(&path)?;
+                            Ok(Reply::Diagnostic("Копия базы сохранена"))
+                        }
+                        Job::Csv(path, server) => {
+                            ledger.export_history(&server, &path)?;
+                            Ok(Reply::Diagnostic("История экспортирована"))
+                        }
                         Job::Export(path) => ledger.save_cloud_recovery(&path).map(Reply::Exported),
                         Job::Restore(path, code) => {
                             ledger.restore_cloud_profile(&path, &code)?;

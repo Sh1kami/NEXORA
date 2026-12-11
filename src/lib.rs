@@ -5,6 +5,10 @@ use uuid::Uuid;
 pub enum Error {
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("База не прошла проверку целостности SQLite")]
+    Integrity,
     #[error("Недопустимая запись журнала")]
     InvalidEntry,
     #[error("Счёт недоступен на этом сервере")]
@@ -52,17 +56,22 @@ pub struct Entry<'a> {
 }
 
 mod analytics;
+mod backups;
 pub mod cloud;
 mod cloud_profile;
 mod cloud_sync;
 pub use cloud_profile::CloudProfile;
 pub use cloud_sync::{CloudConflict, SyncStatus};
 mod deposits;
+mod domain_sync;
+mod export;
 pub use analytics::Day;
 pub use deposits::{Deposit, DepositTerms};
 mod farm;
 mod finance;
+mod reconcile;
 mod recovery;
+pub use reconcile::{suggested_transfers, Allocation, ReportedBalance};
 mod revisions;
 pub mod vault;
 pub use farm::{FarmSession, FarmState};
@@ -102,12 +111,20 @@ pub struct Ledger {
 
 impl Ledger {
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
+        const SCHEMA_VERSION: i64 = 9;
+        let path = path.as_ref();
         let mut db = Connection::open(path)?;
         db.pragma_update(None, "foreign_keys", true)?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
+        if path.is_file() {
+            let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            if (1..SCHEMA_VERSION).contains(&version) {
+                backups::before_migration(&db, path, version)?;
+            }
+        }
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=8).contains(&version) {
+        if !(0..=SCHEMA_VERSION).contains(&version) {
             return Err(rusqlite::Error::InvalidQuery.into());
         }
         if version == 0 {
@@ -134,8 +151,31 @@ impl Ledger {
         if version < 8 {
             tx.execute_batch(include_str!("schema_v8.sql"))?;
         }
+        if version < 9 {
+            tx.execute_batch(include_str!("schema_v9.sql"))?;
+        }
         tx.commit()?;
         Ok(Self { db })
+    }
+
+    pub fn local_setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT value FROM local_settings WHERE key=?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_local_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO local_settings(key,value) VALUES (?1,?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
     }
 
     pub fn active_server(&self) -> Result<Option<String>> {
