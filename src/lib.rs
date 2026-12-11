@@ -48,6 +48,8 @@ pub struct Entry<'a> {
 }
 
 mod finance;
+mod farm;
+pub use farm::{FarmSession, FarmState};
 mod goals;
 mod trades;
 pub use trades::Trade;
@@ -84,7 +86,7 @@ impl Ledger {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=4).contains(&version) {
+        if !(0..=5).contains(&version) {
             return Err(rusqlite::Error::InvalidQuery.into());
         }
         if version == 0 {
@@ -98,6 +100,9 @@ impl Ledger {
         }
         if version < 4 {
             tx.execute_batch(include_str!("schema_v4.sql"))?;
+        }
+        if version < 5 {
+            tx.execute_batch(include_str!("schema_v5.sql"))?;
         }
         tx.commit()?;
         Ok(Self { db })

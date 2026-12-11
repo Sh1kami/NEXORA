@@ -1,3 +1,4 @@
 /target/
 /dist/
 /nexora-data/
+__pycache__/

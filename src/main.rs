@@ -1,9 +1,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use eframe::egui::{self, Color32, RichText};
-use nexora::{Account, Entry, Goal, HistoryRow, Kind, Ledger, Trade};
+use nexora::{Account, Entry, FarmSession, FarmState, Goal, HistoryRow, Kind, Ledger, Trade};
 use std::{path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
 use uuid::Uuid;
+
+mod widgets;
+use widgets::WidgetWindow;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -44,6 +47,12 @@ struct App {
     accounts: Vec<Account>,
     history: Vec<HistoryRow>,
     goals: Vec<Goal>,
+    farm: Vec<FarmSession>,
+    farm_title: String,
+    selected_farm: String,
+    finishing_farm: Option<String>,
+    actual_farm_balance: String,
+    farm_sample_time: i64,
     trades: Vec<Trade>,
     trade_title: String,
     trade_amount: String,
@@ -62,6 +71,7 @@ struct App {
     comment: String,
     mode: Mode,
     status: String,
+    widgets: [WidgetWindow; 4],
 }
 
 impl App {
@@ -74,6 +84,12 @@ impl App {
             accounts: Vec::new(),
             history: Vec::new(),
             goals: Vec::new(),
+            farm: Vec::new(),
+            farm_title: String::new(),
+            selected_farm: String::new(),
+            finishing_farm: None,
+            actual_farm_balance: String::new(),
+            farm_sample_time: 0,
             trades: Vec::new(),
             trade_title: String::new(),
             trade_amount: String::new(),
@@ -92,12 +108,28 @@ impl App {
             comment: String::new(),
             mode: Mode::Income,
             status: String::new(),
+            widgets: [
+                WidgetWindow::new("Баланс"),
+                WidgetWindow::new("Цели"),
+                WidgetWindow::new("Фарм"),
+                WidgetWindow::new("Перекуп"),
+            ],
         };
         app.reload();
         Ok(app)
     }
 
     fn reload(&mut self) {
+        self.farm_sample_time = unix_time();
+        match self.ledger.farm_sessions(&self.active_server, self.farm_sample_time) {
+            Ok(farm) => {
+                if !farm.iter().any(|session| session.id == self.selected_farm) {
+                    self.selected_farm.clear();
+                }
+                self.farm = farm;
+            }
+            Err(error) => self.status = error.to_string(),
+        }
         match self.ledger.trades(&self.active_server) {
             Ok(trades) => {
                 if !trades.iter().any(|trade| trade.id == self.selected_trade) {
@@ -151,10 +183,16 @@ impl App {
                 Mode::Opening => (Kind::Opening, None, source),
                 Mode::Reconciliation => unreachable!(),
             };
-            self.ledger.post(&Entry {
+            let entry = Entry {
                 id: Uuid::new_v4(), server: &self.active_server, kind, amount, debit, credit, date,
                 category: self.category.trim(), comment: self.comment.trim(),
-            }).map(|_| "Операция сохранена".into())
+            };
+            let result = if self.selected_farm.is_empty() || !matches!(kind, Kind::Income | Kind::Expense) {
+                self.ledger.post(&entry)
+            } else {
+                self.ledger.post_farm_entry(&self.selected_farm, &entry)
+            };
+            result.map(|_| "Операция сохранена".into())
         };
         match result {
             Ok(status) => {
@@ -164,6 +202,134 @@ impl App {
                 self.reload();
             }
             Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    fn show_widget_windows(&mut self, ctx: &egui::Context) {
+        let available: i128 = self.accounts.iter().filter(|a| a.available)
+            .map(|a| i128::from(a.balance)).sum();
+        let now = unix_time();
+        let data: [Vec<String>; 4] = [
+            self.accounts.iter().map(|a| format!("{}  $ {}", a.name, a.balance)).collect(),
+            self.goals.iter().filter(|goal| !goal.completed)
+                .map(|goal| format!("{}  {}%", goal.name, available.max(0) * 100 / i128::from(goal.price)))
+                .collect(),
+            self.farm.iter().filter(|s| matches!(s.state, FarmState::Running | FarmState::Paused))
+                .map(|session| {
+                    let active = if session.state == FarmState::Running {
+                        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                        session.active_seconds.saturating_add(now.saturating_sub(self.farm_sample_time).max(0) as u64)
+                    } else {
+                        session.active_seconds
+                    };
+                    format!("{}  {}:{:02}:{:02}  $ {}", session.title, active / 3600,
+                        active / 60 % 60, active % 60, session.net)
+                }).collect(),
+            self.trades.iter().take(10).map(|trade| {
+                let amount = trade.profit.unwrap_or(trade.purchase);
+                format!("{}  $ {}  {}", trade.title, amount, if trade.profit.is_some() { "прибыль" } else { "в продаже" })
+            }).collect(),
+        ];
+        for (widget, lines) in self.widgets.iter_mut().zip(&data) {
+            widget.show(ctx, lines);
+        }
+    }
+
+    fn show_farm(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Фарм");
+        ui.add(egui::TextEdit::singleline(&mut self.farm_title).hint_text("Название работы"));
+        let mut titles: Vec<&str> = self.farm.iter().map(|session| session.title.as_str()).collect();
+        titles.sort_unstable();
+        titles.dedup();
+        egui::ComboBox::from_label("Ранее введённые работы").selected_text("Выбрать").show_ui(ui, |ui| {
+            for title in titles {
+                if ui.button(title).clicked() {
+                    self.farm_title = title.to_owned();
+                }
+            }
+        });
+        Self::account_picker(ui, "Счёт фарма", &mut self.source, &self.accounts);
+        if ui.button("Начать сессию").clicked() {
+            match self.ledger.start_farm(&self.active_server, &self.source, &self.farm_title, unix_time()) {
+                Ok(_) => {
+                    self.farm_title.clear();
+                    self.reload();
+                }
+                Err(error) => self.status = error.to_string(),
+            }
+        }
+        let now = unix_time();
+        let mut action = None;
+        for session in &self.farm {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(&session.title);
+                let active = if session.state == FarmState::Running {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                    session.active_seconds.saturating_add(now.saturating_sub(self.farm_sample_time).max(0) as u64)
+                } else {
+                    session.active_seconds
+                };
+                let state = match session.state {
+                    FarmState::Running => "Идёт",
+                    FarmState::Paused => "Пауза",
+                    FarmState::Finished => "Завершена",
+                    FarmState::Cancelled => "Отменена",
+                };
+                ui.label(format!("{state} • {}:{:02}:{:02} • $ {}", active / 3600,
+                    active / 60 % 60, active % 60, session.net));
+                if let Ok(Some(hourly)) = nexora::farm_hourly(session.net, active) {
+                    ui.label(format!("$ {hourly}/ч"));
+                }
+                match session.state {
+                    FarmState::Running | FarmState::Paused => {
+                        let (button, next) = if session.state == FarmState::Running {
+                            ("Пауза", FarmState::Paused)
+                        } else {
+                            ("Продолжить", FarmState::Running)
+                        };
+                        if ui.button(button).clicked() {
+                            action = Some((session.id.clone(), next, None));
+                        }
+                        if ui.button("Завершить").clicked() {
+                            self.finishing_farm = Some(session.id.clone());
+                            self.actual_farm_balance.clear();
+                        }
+                        if ui.button("Отменить сессию").clicked() {
+                            action = Some((session.id.clone(), FarmState::Cancelled, None));
+                        }
+                    }
+                    FarmState::Finished | FarmState::Cancelled => {}
+                }
+            });
+        }
+        if let Some(session) = self.finishing_farm.clone() {
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.actual_farm_balance)
+                    .hint_text("Фактический баланс счёта"));
+                if ui.button("Подтвердить").clicked() {
+                    match self.actual_farm_balance.trim().parse::<i64>() {
+                        Ok(balance) => action = Some((session, FarmState::Finished, Some(balance))),
+                        Err(_) => self.status = "Введите фактический баланс целым числом".into(),
+                    }
+                }
+                if ui.button("Назад").clicked() {
+                    self.finishing_farm = None;
+                }
+            });
+        }
+        if let Some((session, state, balance)) = action {
+            match self.ledger.change_farm_state(&self.active_server, &session, state, now, balance) {
+                Ok(()) => {
+                    if matches!(state, FarmState::Finished | FarmState::Cancelled) {
+                        self.finishing_farm = None;
+                        if self.selected_farm == session {
+                            self.selected_farm.clear();
+                        }
+                    }
+                    self.reload();
+                }
+                Err(error) => self.status = error.to_string(),
+            }
         }
     }
 
@@ -334,6 +500,8 @@ impl eframe::App for App {
                         Ok(()) => {
                             self.active_server = server.to_owned();
                             self.selected_goal = None;
+                            self.finishing_farm = None;
+                            self.selected_farm.clear();
                             self.status.clear();
                             self.reload();
                         }
@@ -397,6 +565,18 @@ impl eframe::App for App {
                         ui.text_edit_singleline(&mut self.comment);
                     });
                 }
+                if matches!(self.mode, Mode::Income | Mode::Expense) {
+                    let session_label = self.farm.iter().find(|session| session.id == self.selected_farm)
+                        .map(|session| session.title.as_str()).unwrap_or("Без сессии");
+                    egui::ComboBox::from_label("Сессия фарма").selected_text(session_label).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.selected_farm, String::new(), "Без сессии");
+                        for session in &self.farm {
+                            if matches!(session.state, FarmState::Running | FarmState::Paused) {
+                                ui.selectable_value(&mut self.selected_farm, session.id.clone(), &session.title);
+                            }
+                        }
+                    });
+                }
                 if ui.button("Сохранить").clicked() {
                     self.save();
                 }
@@ -405,6 +585,19 @@ impl eframe::App for App {
                 self.show_goals(ui, available);
                 ui.separator();
                 self.show_trades(ui);
+                ui.separator();
+                self.show_farm(ui);
+                ui.separator();
+                ui.collapsing("Закрепляемые виджеты", |ui| {
+                    for widget in &mut self.widgets {
+                        widget.options(ui);
+                    }
+                    if ui.button("Включить щелчки во всех виджетах").clicked() {
+                        for widget in &mut self.widgets {
+                            widget.passthrough = false;
+                        }
+                    }
+                });
                 ui.label(&self.status);
                 ui.separator();
                 ui.heading("История операций");
@@ -421,7 +614,16 @@ impl eframe::App for App {
                 }
             });
         });
+        self.show_widget_windows(ctx);
     }
+
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+}
+
+fn unix_time() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|time| time.as_secs() as i64).unwrap_or(0)
 }
 
 fn data_path() -> std::io::Result<PathBuf> {
