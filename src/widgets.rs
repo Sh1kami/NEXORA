@@ -113,6 +113,7 @@ impl WidgetWindow {
             .with_title(format!("NEXORA · {}", self.name))
             .with_min_inner_size([190.0, 90.0])
             .with_decorations(self.framed)
+            .with_active(false)
             .with_mouse_passthrough(self.passthrough)
             .with_transparent(true)
             .with_window_level(if self.pinned {

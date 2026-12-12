@@ -10,10 +10,15 @@ use uuid::Uuid;
 
 mod dashboard;
 mod deposit_panel;
+#[cfg(windows)]
+mod game_helper;
+#[cfg(windows)]
+mod game_monitor;
 mod listing;
 mod photo_panel;
 mod players;
 mod reconcile_panel;
+mod rental_panel;
 mod stock_panel;
 mod sync_panel;
 mod theme;
@@ -74,6 +79,7 @@ enum Page {
     Analytics,
     Goals,
     Trades,
+    Rentals,
     Farm,
     Widgets,
     Achievements,
@@ -83,11 +89,12 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [(Self, &'static str); 14] = [
+    const ALL: [(Self, &'static str); 15] = [
         (Self::Home, "Главная"),
         (Self::Accounts, "Счета"),
         (Self::Goals, "Цели"),
         (Self::Trades, "Перекуп"),
+        (Self::Rentals, "Аренда"),
         (Self::Farm, "Фарм"),
         (Self::Income, "Доходы"),
         (Self::Expense, "Расходы"),
@@ -175,6 +182,7 @@ struct App {
     filtered_history: Vec<HistoryRow>,
     deposit_panel: deposit_panel::DepositsPanel,
     reconcile_panel: reconcile_panel::ReconcilePanel,
+    rental_panel: rental_panel::RentalPanel,
     sync_panel: sync_panel::SyncPanel,
     players: players::Players,
     photos: photo_panel::PhotoPanel,
@@ -241,11 +249,15 @@ struct App {
     #[cfg(windows)]
     tray: Option<tray::Tray>,
     #[cfg(windows)]
+    game: game_helper::Helper,
+    #[cfg(windows)]
     close_to_tray: bool,
     #[cfg(windows)]
     auto_start: bool,
     #[cfg(windows)]
     tray_hidden: bool,
+    #[cfg(windows)]
+    hide_on_first_frame: bool,
     #[cfg(windows)]
     quit_requested: bool,
 }
@@ -268,6 +280,8 @@ impl App {
         let reduced_motion = ledger.local_setting("ui_reduced_motion")?.as_deref() == Some("1");
         let widget_goal = ledger.local_setting("widget_goal")?.unwrap_or_default();
         #[cfg(windows)]
+        let game = game_helper::Helper::load(&ledger)?;
+        #[cfg(windows)]
         let close_to_tray = ledger.local_setting("close_to_tray")?.as_deref() == Some("1");
         let saved_widget_layout = ledger.local_setting("widgets_layout")?.unwrap_or_default();
         let mut app = Self {
@@ -286,6 +300,7 @@ impl App {
             filtered_history: Vec::new(),
             deposit_panel: Default::default(),
             reconcile_panel,
+            rental_panel: rental_panel::RentalPanel::default(),
             sync_panel: sync_panel::SyncPanel::with_local_nickname(local_nickname),
             players: Default::default(),
             photos: Default::default(),
@@ -351,11 +366,15 @@ impl App {
             #[cfg(windows)]
             tray: None,
             #[cfg(windows)]
+            game,
+            #[cfg(windows)]
             close_to_tray,
             #[cfg(windows)]
             auto_start: startup::enabled().unwrap_or(false),
             #[cfg(windows)]
             tray_hidden: false,
+            #[cfg(windows)]
+            hide_on_first_frame: false,
             #[cfg(windows)]
             quit_requested: false,
             widgets: [
@@ -394,6 +413,7 @@ impl App {
 
     fn reload(&mut self) {
         self.stock_panel.load(&self.ledger, &self.active_server);
+        self.rental_panel.load(&self.ledger, &self.active_server);
         self.analytics.invalidate();
         self.history_request = None;
         self.sync_panel.changed();
@@ -1173,6 +1193,7 @@ impl App {
                     self.show_root(ctx, true);
                 }
                 tray::Command::Sync => self.sync_panel.start(),
+                tray::Command::Quick => self.game.toggle_quick(),
                 tray::Command::Quit => {
                     self.quit_requested = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2431,13 +2452,27 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_secs(30));
         }
         #[cfg(windows)]
-        self.handle_tray(ctx);
+        {
+            self.handle_tray(ctx);
+            self.handle_game_events();
+        }
         if self.sync_panel.tick(ctx, &self.ledger) {
             if let Ok(Some(server)) = self.ledger.active_server() {
                 self.active_server = server.clone();
                 self.server = server;
             }
             self.reload();
+        }
+        #[cfg(windows)]
+        if self.tray_hidden {
+            if std::mem::take(&mut self.hide_on_first_frame) {
+                // eframe shows the root after its first paint before applying viewport commands.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+            self.show_widget_windows(ctx);
+            self.persist_widget_layout(ctx);
+            self.show_game_windows(ctx);
+            return;
         }
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(12.0);
@@ -2471,6 +2506,7 @@ impl App {
                             self.revision = None;
                             self.history_offset = 0;
                             self.reconcile_panel.reset();
+                            self.rental_panel = rental_panel::RentalPanel::default();
                             self.status.clear();
                             self.reload();
                         }
@@ -2545,6 +2581,17 @@ impl App {
                             self.show_goals(ui, available);
                         }
                         Page::Trades => self.show_trades(ui),
+                        Page::Rentals => {
+                            if self.rental_panel.show(
+                                ui,
+                                &mut self.ledger,
+                                &self.active_server,
+                                &self.accounts,
+                                &mut self.photos,
+                            ) {
+                                self.reload();
+                            }
+                        }
                         Page::Farm => self.show_farm(ui),
                         Page::Widgets => self.show_widget_options(ui),
                         Page::Achievements => {
@@ -2575,7 +2622,10 @@ impl App {
                             self.interface_options(ui);
                             self.updates.show(ui, &self.ledger);
                             #[cfg(windows)]
-                            self.tray_option(ui);
+                            {
+                                self.tray_option(ui);
+                                self.game_settings(ui);
+                            }
                             if self
                                 .sync_panel
                                 .show(ui, &mut self.ledger, &self.active_server)
@@ -2592,6 +2642,8 @@ impl App {
         });
         self.photos.show(ctx);
         self.listing.show(ctx, &self.ledger, &self.active_server);
+        #[cfg(windows)]
+        self.show_game_windows(ctx);
         self.show_widget_windows(ctx);
         self.persist_widget_layout(ctx);
     }
@@ -2681,11 +2733,14 @@ fn trade_details_fields(ui: &mut egui::Ui, details: &mut nexora::TradeDetails, s
 }
 
 fn main() -> eframe::Result {
+    let start_in_tray = cfg!(windows) && std::env::args_os().any(|arg| arg == "--tray");
     eframe::run_native(
         "NEXORA",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([1280.0, 800.0])
+                .with_visible(!start_in_tray)
+                .with_active(!start_in_tray)
                 .with_icon(egui::IconData {
                     rgba: include_bytes!("../packaging/nexora.rgba").to_vec(),
                     width: 48,
@@ -2693,7 +2748,7 @@ fn main() -> eframe::Result {
                 }),
             ..Default::default()
         },
-        Box::new(|context| {
+        Box::new(move |context| {
             theme::apply(&context.egui_ctx);
             let path = data_path()?;
             let mut app = App::new(Ledger::open(&path)?)?;
@@ -2703,9 +2758,28 @@ fn main() -> eframe::Result {
             app.photos.use_database(path.clone());
             app.sync_panel.use_path(path);
             #[cfg(windows)]
-            match tray::Tray::new(&context.egui_ctx) {
-                Ok(tray) => app.tray = Some(tray),
-                Err(error) => app.status = format!("Не удалось запустить трей: {error}"),
+            {
+                let wake = game_monitor::RootWake::new(context);
+                match tray::Tray::new(wake.clone()) {
+                    Ok(tray) => {
+                        app.tray = Some(tray);
+                        app.tray_hidden = start_in_tray;
+                        app.hide_on_first_frame = start_in_tray;
+                        if start_in_tray && app.game.widgets {
+                            app.widgets_visible = false;
+                        }
+                    }
+                    Err(error) => {
+                        context
+                            .egui_ctx
+                            .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        app.status = format!("Не удалось запустить трей: {error}");
+                    }
+                }
+                match game_monitor::Worker::new(wake, app.game.options()) {
+                    Ok(worker) => app.game.worker = Some(worker),
+                    Err(error) => app.status = error.to_string(),
+                }
             }
             Ok(Box::new(app))
         }),

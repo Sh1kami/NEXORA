@@ -1936,6 +1936,7 @@ dependencies = [
  "epaint_default_fonts",
  "getrandom 0.4.4",
  "image",
+ "raw-window-handle",
  "reqwest",
  "rfd",
  "rusqlite",
@@ -1945,6 +1946,7 @@ dependencies = [
  "time",
  "tray-icon",
  "uuid",
+ "windows-sys 0.61.2",
  "winreg",
  "zeroize",
 ]

@@ -18,14 +18,19 @@ const MAX_SIDE: u32 = 4096;
 
 impl Ledger {
     pub fn photo_id(&self, server: &str, entity: &str, card: &str) -> Result<Option<Uuid>> {
-        let photo: Option<String> = self
-            .db
-            .query_row(
+        let photo: Option<String> =
+            if entity == "rental" {
+                self.db.query_row(
+                "SELECT p.media_id FROM rental_photos p JOIN rental_assets a ON a.id=p.asset
+                 WHERE a.server=?1 AND p.asset=?2",
+                params![server, card], |row| row.get(0),
+            ).optional()?
+            } else {
+                self.db.query_row(
                 "SELECT media_id FROM local_images WHERE server=?1 AND entity=?2 AND card=?3",
-                params![server, entity, card],
-                |row| row.get(0),
-            )
-            .optional()?;
+                params![server, entity, card], |row| row.get(0),
+            ).optional()?
+            };
         photo
             .as_deref()
             .map(Uuid::parse_str)
@@ -64,6 +69,7 @@ impl Ledger {
             let sql = match entity {
                 "goal" => "SELECT EXISTS(SELECT 1 FROM goals WHERE server=?1 AND id=?2)",
                 "trade" => TRADE_CARD_EXISTS,
+                "rental" => "SELECT EXISTS(SELECT 1 FROM rental_assets WHERE server=?1 AND id=?2)",
                 _ => return Err(Error::InvalidEntry),
             };
             let valid: bool = tx.query_row(sql, params![server, card], |row| row.get(0))?;
@@ -76,12 +82,20 @@ impl Ledger {
                     [card],
                 )?;
             }
-            tx.execute(
-                "INSERT INTO local_images(server,entity,card,media_id) VALUES (?1,?2,?3,?4)
+            if entity == "rental" {
+                tx.execute(
+                    "INSERT INTO rental_photos(asset,media_id) VALUES (?1,?2)
+                     ON CONFLICT(asset) DO UPDATE SET media_id=excluded.media_id",
+                    params![card, id.to_string()],
+                )?;
+            } else {
+                tx.execute(
+                    "INSERT INTO local_images(server,entity,card,media_id) VALUES (?1,?2,?3,?4)
                  ON CONFLICT(entity,card) DO UPDATE SET media_id=excluded.media_id
                  WHERE local_images.server=excluded.server",
-                params![server, entity, card, id.to_string()],
-            )?;
+                    params![server, entity, card, id.to_string()],
+                )?;
+            }
             tx.commit()?;
             Ok(old)
         })();
@@ -102,10 +116,18 @@ impl Ledger {
     pub fn remove_photo(&self, root: &Path, server: &str, entity: &str, card: &str) -> Result<()> {
         let id = self.photo_id(server, entity, card)?;
         if let Some(id) = id {
-            let removed = self.db.execute(
+            let removed = if entity == "rental" {
+                self.db.execute(
+                    "DELETE FROM rental_photos WHERE asset=?1 AND media_id=?2
+                     AND asset IN (SELECT id FROM rental_assets WHERE server=?3)",
+                    params![card, id.to_string(), server],
+                )?
+            } else {
+                self.db.execute(
                 "DELETE FROM local_images WHERE server=?1 AND entity=?2 AND card=?3 AND media_id=?4",
                 params![server,entity,card,id.to_string()],
-            )?;
+                )?
+            };
             if removed == 1 {
                 let _ = fs::remove_file(filename(root, id));
             }

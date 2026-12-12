@@ -1,4 +1,4 @@
-use eframe::egui::Context;
+use crate::game_monitor::RootWake;
 use std::sync::mpsc::{self, Receiver};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -10,6 +10,7 @@ pub enum Command {
     Widgets,
     Clicks,
     Farm,
+    Quick,
     Sync,
     Quit,
 }
@@ -20,13 +21,14 @@ pub struct Tray {
 }
 
 impl Tray {
-    pub fn new(ctx: &Context) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    pub fn new(wake: RootWake) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let menu = Menu::new();
         for (id, text) in [
             ("toggle", "Открыть / скрыть NEXORA"),
             ("widgets", "Показать / скрыть виджеты"),
             ("clicks", "Включить щелчки виджетов"),
             ("farm", "Начать / завершить сессию…"),
+            ("quick", "Быстрое меню"),
             ("sync", "Синхронизировать"),
             ("quit", "Выход"),
         ] {
@@ -40,21 +42,22 @@ impl Tray {
             .build()?;
         let (send, events) = mpsc::channel();
         let menu_send = send.clone();
-        let menu_context = ctx.clone();
+        let menu_context = wake.clone();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             let command = match event.id.0.as_str() {
                 "toggle" => Command::Toggle,
                 "widgets" => Command::Widgets,
                 "clicks" => Command::Clicks,
                 "farm" => Command::Farm,
+                "quick" => Command::Quick,
                 "sync" => Command::Sync,
                 "quit" => Command::Quit,
                 _ => return,
             };
             let _ = menu_send.send(command);
-            menu_context.request_repaint();
+            menu_context.request();
         }));
-        let icon_context = ctx.clone();
+        let icon_context = wake;
         TrayIconEvent::set_event_handler(Some(move |event| {
             if matches!(
                 event,
@@ -64,7 +67,7 @@ impl Tray {
                 }
             ) {
                 let _ = send.send(Command::Show);
-                icon_context.request_repaint();
+                icon_context.request();
             }
         }));
         Ok(Self {

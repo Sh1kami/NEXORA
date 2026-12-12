@@ -243,6 +243,35 @@ def verify_migration(desktop, dist, temp, schema):
             assert db.execute("SELECT COUNT(*) FROM entries").fetchone()[0] == 1
 
 
+def verify_game_mode(desktop, exe, database):
+    probe = exe.parent / f"nexora-game-probe-{uuid.uuid4().hex[:8]}.exe"
+    shutil.copy2(Path(os.environ["SystemRoot"]) / "System32" / "ping.exe", probe)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.executemany("INSERT OR REPLACE INTO local_settings(key,value) VALUES(?,?)", [
+            ("game_processes", probe.name), ("game_widgets", "1"), ("game_hotkey", ""),
+        ])
+    with desktop.start(exe, "--tray") as app:
+        time.sleep(2)
+        assert "NEXORA" not in app.windows(), "main window is visible at tray startup"
+        with desktop.start(probe, "-n", "20", "127.0.0.1"):
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                windows = app.windows()
+                if {"NEXORA · Игровой помощник", "NEXORA · Баланс"}.issubset(windows):
+                    assert "NEXORA" not in windows, "game launch opened the main window"
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError(f"Game start did not show its notice and widget: {list(windows)}")
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            windows = app.windows()
+            if "NEXORA · Баланс" not in windows and "NEXORA" not in windows:
+                return
+            time.sleep(0.1)
+        raise RuntimeError(f"Game exit did not restore widget visibility: {list(windows)}")
+
+
 def main():
     dist = Path(__file__).resolve().parent.parent / "dist"
     with Desktop() as desktop, tempfile.TemporaryDirectory(prefix="nexora-smoke-") as folder:
@@ -261,11 +290,13 @@ def main():
                        (json.dumps(layout),))
         widgets = run_app(desktop, exe, ("NEXORA · Баланс", "NEXORA · Цели"),
                           click_through="NEXORA · Баланс")
+        verify_game_mode(desktop, exe, database)
         verify_installer(desktop, dist, temp)
         verify_migration(desktop, dist, temp, schema)
         print(json.dumps({
             "single_window": main_window, "with_widgets": widgets,
             "sqlite_schema": schema, "isolated_install_uninstall": "passed",
+            "tray_game_start_exit": "passed",
             "legacy_migration_and_backup": "passed",
         }, ensure_ascii=True, indent=2))
 

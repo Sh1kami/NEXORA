@@ -48,7 +48,8 @@ impl Ledger {
                 "SELECT amount,debit,credit,version,voided,kind,
              EXISTS(SELECT 1 FROM goals WHERE purchase_entry=e.id) OR
              EXISTS(SELECT 1 FROM trades WHERE purchase=e.id OR sale=e.id) OR
-             EXISTS(SELECT 1 FROM trade_costs WHERE entry=e.id),date
+             EXISTS(SELECT 1 FROM trade_costs WHERE entry=e.id) OR
+             EXISTS(SELECT 1 FROM rental_entries WHERE entry=e.id),date
              FROM entries e WHERE server=?1 AND id=?2",
                 params![server, id],
                 |row| {

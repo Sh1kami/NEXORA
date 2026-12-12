@@ -80,7 +80,9 @@ mod finance;
 pub mod photos;
 mod reconcile;
 mod recovery;
+mod rentals;
 pub use reconcile::{suggested_transfers, Allocation, ReportedBalance};
+pub use rentals::{Rental, RentalAsset, RentalPayment, RentalTerms};
 mod revisions;
 pub use revisions::EntryRouting;
 pub mod vault;
@@ -133,7 +135,7 @@ pub struct Ledger {
 
 impl Ledger {
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
-        const SCHEMA_VERSION: i64 = 17;
+        const SCHEMA_VERSION: i64 = 18;
         let path = path.as_ref();
         let mut db = Connection::open(path)?;
         db.create_scalar_function(
@@ -209,6 +211,9 @@ impl Ledger {
         }
         if version < 17 {
             tx.execute_batch(include_str!("schema_v17.sql"))?;
+        }
+        if version < 18 {
+            tx.execute_batch(include_str!("schema_v18.sql"))?;
         }
         tx.commit()?;
         let root = path.is_file().then(|| {
