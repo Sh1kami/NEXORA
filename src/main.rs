@@ -14,6 +14,7 @@ mod photo_panel;
 mod players;
 mod reconcile_panel;
 mod sync_panel;
+mod theme;
 #[cfg(windows)]
 mod tray;
 mod updates;
@@ -760,23 +761,13 @@ impl App {
         if let Some(today) = self.timeline.last().copied() {
             ui.horizontal_wrapped(|ui| {
                 if self.advanced {
-                    tile(
-                        ui,
-                        "Капитал",
-                        money(today.capital),
-                        Color32::from_rgb(201, 191, 252),
-                    );
+                    tile(ui, "Капитал", money(today.capital), theme::ACCENT);
                 }
-                tile(
-                    ui,
-                    "Доступно",
-                    money(today.available),
-                    Color32::from_rgb(52, 211, 153),
-                );
+                tile(ui, "Доступно", money(today.available), theme::INCOME);
                 let color = if today.net() < 0 {
-                    Color32::from_rgb(248, 113, 113)
+                    theme::EXPENSE
                 } else {
-                    Color32::from_rgb(52, 211, 153)
+                    theme::INCOME
                 };
                 tile(ui, "Результат сегодня · UTC", money(today.net()), color);
             });
@@ -800,7 +791,7 @@ impl App {
                     }
                 }
                 ui.label(RichText::new("Капитал").color(Color32::from_rgb(212, 196, 255)));
-                ui.label(RichText::new("Доступный баланс").color(Color32::from_rgb(52, 211, 153)));
+                ui.label(RichText::new("Доступный баланс").color(theme::INCOME));
             });
             chart(ui, &self.timeline);
         }
@@ -2428,11 +2419,7 @@ impl App {
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                ui.heading(
-                    RichText::new("NEXORA")
-                        .color(Color32::from_rgb(148, 117, 255))
-                        .size(28.0),
-                );
+                ui.heading(RichText::new("NEXORA").color(theme::VIOLET).size(28.0));
                 ui.label("Every step counts.");
                 if !self.active_server.is_empty() && ui.button("Сверка баланса").clicked()
                 {
@@ -2490,6 +2477,7 @@ impl App {
                 });
         }
         egui::CentralPanel::default().show(ctx, |ui| {
+            theme::background(ui);
             if self.active_server.is_empty() {
                 ui.label("Введите название сервера Majestic RP.");
                 if self.sync_panel.show(ui, &mut self.ledger, "") {
@@ -2680,14 +2668,7 @@ fn main() -> eframe::Result {
             ..Default::default()
         },
         Box::new(|context| {
-            let mut visuals = egui::Visuals::dark();
-            visuals.panel_fill = Color32::from_rgb(19, 23, 34);
-            visuals.window_fill = Color32::from_rgb(36, 40, 54);
-            visuals.widgets.inactive.bg_fill = Color32::from_rgb(52, 55, 71);
-            visuals.widgets.hovered.bg_fill = Color32::from_rgb(66, 62, 88);
-            visuals.override_text_color = Some(Color32::from_rgb(242, 243, 247));
-            visuals.selection.bg_fill = Color32::from_rgb(95, 68, 172);
-            context.egui_ctx.set_visuals(visuals);
+            theme::apply(&context.egui_ctx);
             let path = data_path()?;
             let mut app = App::new(Ledger::open(&path)?)?;
             context.egui_ctx.set_zoom_factor(app.ui_zoom);

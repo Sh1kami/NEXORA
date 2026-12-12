@@ -19,24 +19,20 @@ pub fn money(amount: i128) -> String {
 
 pub fn tile(ui: &mut egui::Ui, label: &str, value: String, color: Color32) {
     egui::Frame::new()
-        .fill(Color32::from_rgb(27, 27, 38))
-        .corner_radius(12)
+        .fill(crate::theme::SURFACE)
+        .corner_radius(22)
         .inner_margin(16)
         .show(ui, |ui| {
             ui.set_min_width(154.0);
-            ui.label(RichText::new(label).color(Color32::from_rgb(176, 175, 196)));
+            ui.label(RichText::new(label).color(crate::theme::MUTED));
             ui.label(RichText::new(value).color(color).strong().size(22.0));
         });
 }
 
 pub fn chart(ui: &mut egui::Ui, series: &[Day]) {
     let lines: [ChartLine; 2] = [
-        ("Капитал", Color32::from_rgb(148, 117, 255), |d| {
-            d.capital
-        }),
-        ("Доступно", Color32::from_rgb(52, 211, 153), |d| {
-            d.available
-        }),
+        ("Капитал", crate::theme::VIOLET, |d| d.capital),
+        ("Доступно", crate::theme::INCOME, |d| d.available),
     ];
     chart_lines(ui, series, &lines);
 }
@@ -50,7 +46,7 @@ pub fn chart_lines(ui: &mut egui::Ui, series: &[Day], lines: &[ChartLine]) {
     let size = egui::vec2(ui.available_width().max(96.0), 220.0);
     let (area, response) = ui.allocate_exact_size(size, egui::Sense::hover());
     let painter = ui.painter_at(area);
-    painter.rect_filled(area, 12.0, Color32::from_rgb(27, 27, 38));
+    painter.rect_filled(area, 22.0, crate::theme::SURFACE);
     let inner = area.shrink(20.0);
     let (low, high) = series
         .iter()

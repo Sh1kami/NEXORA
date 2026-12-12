@@ -13,3 +13,5 @@ python packaging/smoke_windows.py
 ```
 
 GitHub Actions в [Windows x64](.github/workflows/windows.yml) собирает артефакт `nexora-windows-x64`. Скрипт нативной проверки запускает временные экземпляры на отдельном рабочем столе Win32 без переключения активного рабочего стола.
+
+При сборке GNU с rust-lld можно указать полный путь до zig.exe в переменной NEXORA_ZIG_RC. Ресурс PE будет скомпилирован Zig перед линковкой.

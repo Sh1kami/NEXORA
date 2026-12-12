@@ -146,7 +146,8 @@ impl WidgetWindow {
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()
-                        .fill(Color32::from_rgba_unmultiplied(27, 27, 38, self.opacity))
+                        .fill(Color32::from_rgba_unmultiplied(36, 40, 54, self.opacity))
+                        .corner_radius(20)
                         .inner_margin(14),
                 )
                 .show(ctx, |ui| {
@@ -154,7 +155,7 @@ impl WidgetWindow {
                         egui::Label::new(
                             RichText::new(self.name)
                                 .size(19.0 * self.zoom)
-                                .color(Color32::from_rgb(212, 196, 255)),
+                                .color(crate::theme::ACCENT),
                         )
                         .sense(egui::Sense::click_and_drag()),
                     );
