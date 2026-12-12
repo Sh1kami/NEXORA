@@ -178,6 +178,8 @@ struct App {
     updates: updates::Updates,
     ui_zoom: f32,
     compact: bool,
+    advanced: bool,
+    quick_entry: bool,
     reduced_motion: bool,
     server: String,
     active_server: String,
@@ -246,6 +248,7 @@ struct App {
 impl App {
     fn new(ledger: Ledger) -> nexora::Result<Self> {
         let active_server = ledger.active_server()?.unwrap_or_default();
+        let advanced = ledger.local_setting("ui_advanced")?.as_deref() == Some("1");
         let reconcile_panel = reconcile_panel::ReconcilePanel::new(&ledger)?;
         let updates = updates::Updates::new(&ledger)?;
         let local_nickname = ledger
@@ -284,6 +287,8 @@ impl App {
             updates,
             ui_zoom,
             compact,
+            advanced,
+            quick_entry: false,
             reduced_motion,
             server: active_server.clone(),
             active_server,
@@ -725,7 +730,10 @@ impl App {
 
     fn show_home(&mut self, ui: &mut egui::Ui) {
         use dashboard::{chart, money, tile};
-        ui.heading(RichText::new("Обзор капитала").size(29.0));
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(RichText::new("Сегодня").size(29.0));
+            self.mode_picker(ui);
+        });
         ui.horizontal_wrapped(|ui| {
             if let Ok(Some(profile)) = self.ledger.cloud_profile() {
                 ui.strong(profile.nickname);
@@ -735,14 +743,30 @@ impl App {
             ui.label(&self.active_server);
             ui.label(self.sync_panel.activity());
         });
+        match self.ledger.last_reconciliation(&self.active_server) {
+            Ok(Some(date)) => {
+                ui.label(format!(
+                    "Последняя сверка · {}",
+                    analytics_panel::date_label(date)
+                ));
+            }
+            Ok(None) => {
+                ui.label("Сверка ещё не проводилась");
+            }
+            Err(error) => {
+                ui.label(error.to_string());
+            }
+        }
         if let Some(today) = self.timeline.last().copied() {
             ui.horizontal_wrapped(|ui| {
-                tile(
-                    ui,
-                    "Капитал",
-                    money(today.capital),
-                    Color32::from_rgb(212, 196, 255),
-                );
+                if self.advanced {
+                    tile(
+                        ui,
+                        "Капитал",
+                        money(today.capital),
+                        Color32::from_rgb(201, 191, 252),
+                    );
+                }
                 tile(
                     ui,
                     "Доступно",
@@ -756,26 +780,30 @@ impl App {
                 };
                 tile(ui, "Результат сегодня · UTC", money(today.net()), color);
             });
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("Доходы сегодня {}", money(today.income)));
-                ui.label(format!("Расходы сегодня {}", money(today.expense)));
-                ui.label(format!("Перекуп сегодня {}", money(today.realized_trade)));
-            });
-        }
-        ui.add_space(12.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label("График");
-            for (days, text) in [(1, "Сегодня"), (7, "7 дней"), (30, "30 дней"), (365, "Год")]
-            {
-                if ui.selectable_label(self.period == days, text).clicked() {
-                    self.period = days;
-                    self.reload_timeline();
-                }
+            if self.advanced {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Доходы сегодня {}", money(today.income)));
+                    ui.label(format!("Расходы сегодня {}", money(today.expense)));
+                    ui.label(format!("Перекуп сегодня {}", money(today.realized_trade)));
+                });
             }
-            ui.label(RichText::new("Капитал").color(Color32::from_rgb(212, 196, 255)));
-            ui.label(RichText::new("Доступный баланс").color(Color32::from_rgb(52, 211, 153)));
-        });
-        chart(ui, &self.timeline);
+        }
+        if self.advanced {
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("График");
+                for (days, text) in [(1, "Сегодня"), (7, "7 дней"), (30, "30 дней"), (365, "Год")]
+                {
+                    if ui.selectable_label(self.period == days, text).clicked() {
+                        self.period = days;
+                        self.reload_timeline();
+                    }
+                }
+                ui.label(RichText::new("Капитал").color(Color32::from_rgb(212, 196, 255)));
+                ui.label(RichText::new("Доступный баланс").color(Color32::from_rgb(52, 211, 153)));
+            });
+            chart(ui, &self.timeline);
+        }
         if let Some(goal) = self
             .goals
             .iter()
@@ -820,6 +848,16 @@ impl App {
             {
                 self.page = Page::Farm;
             }
+            for (mode, title) in [(Mode::Income, "Доход"), (Mode::Expense, "Расход")] {
+                if ui.button(title).clicked() {
+                    self.mode = mode;
+                    self.quick_entry = true;
+                }
+            }
+            if ui.button("Продажа товара").clicked() {
+                self.trade_mode = TradeMode::Sale;
+                self.page = Page::Trades;
+            }
             if ui.button("Покупка товара").clicked() {
                 self.trade_mode = TradeMode::Purchase;
                 self.page = Page::Trades;
@@ -829,7 +867,15 @@ impl App {
             }
         });
         ui.add_space(16.0);
-        self.show_operations(ui, None);
+        if self.advanced || self.quick_entry {
+            self.show_operations(ui, None);
+            if !self.advanced && ui.button("Закрыть форму").clicked() {
+                self.quick_entry = false;
+            }
+        }
+        if !self.advanced {
+            return;
+        }
         ui.separator();
         ui.strong("Последние операции");
         for row in self.history.iter().take(5) {
@@ -1170,8 +1216,24 @@ impl App {
         }
     }
 
+    fn mode_picker(&mut self, ui: &mut egui::Ui) {
+        let previous = self.advanced;
+        ui.selectable_value(&mut self.advanced, false, "Простой");
+        ui.selectable_value(&mut self.advanced, true, "Расширенный");
+        if previous != self.advanced {
+            if let Err(error) = self
+                .ledger
+                .set_local_setting("ui_advanced", if self.advanced { "1" } else { "0" })
+            {
+                self.advanced = previous;
+                self.status = error.to_string();
+            }
+        }
+    }
+
     fn interface_options(&mut self, ui: &mut egui::Ui) {
         ui.collapsing("Интерфейс", |ui| {
+            ui.horizontal(|ui| self.mode_picker(ui));
             if ui
                 .add(
                     egui::Slider::new(&mut self.ui_zoom, 0.75..=1.60)
@@ -2372,6 +2434,12 @@ impl App {
                         .size(28.0),
                 );
                 ui.label("Every step counts.");
+                if !self.active_server.is_empty() && ui.button("Сверка баланса").clicked()
+                {
+                    self.mode = Mode::Reconciliation;
+                    self.page = Page::Home;
+                    self.quick_entry = true;
+                }
             });
             ui.horizontal(|ui| {
                 ui.label("Сервер");
@@ -2603,7 +2671,7 @@ fn main() -> eframe::Result {
         "NEXORA",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_inner_size([1000.0, 720.0])
+                .with_inner_size([1280.0, 800.0])
                 .with_icon(egui::IconData {
                     rgba: include_bytes!("../packaging/nexora.rgba").to_vec(),
                     width: 48,
@@ -2613,8 +2681,11 @@ fn main() -> eframe::Result {
         },
         Box::new(|context| {
             let mut visuals = egui::Visuals::dark();
-            visuals.panel_fill = Color32::from_rgb(17, 17, 24);
-            visuals.window_fill = Color32::from_rgb(27, 27, 38);
+            visuals.panel_fill = Color32::from_rgb(19, 23, 34);
+            visuals.window_fill = Color32::from_rgb(36, 40, 54);
+            visuals.widgets.inactive.bg_fill = Color32::from_rgb(52, 55, 71);
+            visuals.widgets.hovered.bg_fill = Color32::from_rgb(66, 62, 88);
+            visuals.override_text_color = Some(Color32::from_rgb(242, 243, 247));
             visuals.selection.bg_fill = Color32::from_rgb(95, 68, 172);
             context.egui_ctx.set_visuals(visuals);
             let path = data_path()?;

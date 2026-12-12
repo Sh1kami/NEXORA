@@ -36,7 +36,7 @@ impl ReconcilePanel {
         let threshold = ledger
             .local_setting("reconciliation_threshold")?
             .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or(500);
+            .unwrap_or(200);
         Ok(Self {
             reported: BTreeMap::new(),
             allocation: Vec::new(),

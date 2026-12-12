@@ -41,6 +41,14 @@ pub enum Allocation {
 }
 
 impl Ledger {
+    pub fn last_reconciliation(&self, server: &str) -> Result<Option<i64>> {
+        Ok(self.db.query_row(
+            "SELECT MAX(date) FROM reconciliations WHERE server=?1",
+            [server],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn reconcile_accounts(
         &mut self,
         server: &str,
@@ -157,6 +165,29 @@ impl Ledger {
         if difference.values().any(|balance| *balance != 0) {
             return Err(Error::ReconciliationRequired);
         }
+        let id = Uuid::new_v4().to_string();
+        for report in reported {
+            let mut reasons: Vec<_> = drafts
+                .iter()
+                .filter(|entry| {
+                    entry.debit == Some(report.account.as_str())
+                        || entry.credit == Some(report.account.as_str())
+                })
+                .map(|entry| entry.comment)
+                .collect();
+            reasons.sort_unstable();
+            reasons.dedup();
+            let reason = if reasons.is_empty() {
+                "Без расхождений".into()
+            } else {
+                reasons.join(" · ")
+            };
+            tx.execute(
+                "INSERT INTO reconciliations(id,server,account,expected,actual,difference,date,reason)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![id,server,report.account,report.expected,report.actual,report.difference().to_string(),date,reason],
+            )?;
+        }
         for entry in drafts {
             Self::post_in_transaction(&tx, &entry)?;
         }
@@ -197,6 +228,21 @@ pub fn suggested_transfers(reported: &[ReportedBalance]) -> Vec<Allocation> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn records_zero_difference_without_posting_to_the_ledger() -> Result<()> {
+        let mut ledger = Ledger::open(":memory:")?;
+        let account = ledger.create_account("QA", "Cash", true)?;
+        let check = ReportedBalance {
+            account,
+            expected: 0,
+            actual: 0,
+        };
+        ledger.reconcile_accounts("QA", &[check], None, 200, 17)?;
+        assert_eq!(ledger.last_reconciliation("QA")?, Some(17));
+        assert!(ledger.history("QA", 10)?.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn parallel_correction_checks_snapshot_and_creates_one_transfer() -> Result<()> {
