@@ -69,7 +69,7 @@ impl Ledger {
             "SELECT e.date,e.kind,e.amount,e.debit IS NOT NULL,e.credit IS NOT NULL,
                     COALESCE(d.available AND NOT d.archived,0),COALESCE(c.available AND NOT c.archived,0),
                     EXISTS(SELECT 1 FROM trade_costs x JOIN trades t ON t.id=x.trade WHERE x.entry=e.id AND t.removed=0),
-                    COALESCE(p.amount,0),t.id
+                    COALESCE(p.amount,0),t.id,e.category,e.comment
              FROM entries e
              LEFT JOIN accounts d ON d.id=e.debit
              LEFT JOIN accounts c ON c.id=e.credit
@@ -117,6 +117,11 @@ impl Ledger {
                             while let Some(entry) = linked.next()? {
                                 cost += i128::from(entry.get::<_, i64>(0)?);
                             }
+                        }
+                        if row.get::<_, String>(10)? == crate::inventory::LOT_SALE {
+                            cost = i128::from(crate::inventory::realized_cost(
+                                &row.get::<_, String>(11)?,
+                            )?);
                         }
                         point.realized_trade += amount - cost;
                     }

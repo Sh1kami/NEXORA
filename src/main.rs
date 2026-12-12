@@ -10,9 +10,11 @@ use uuid::Uuid;
 
 mod dashboard;
 mod deposit_panel;
+mod listing;
 mod photo_panel;
 mod players;
 mod reconcile_panel;
+mod stock_panel;
 mod sync_panel;
 mod theme;
 #[cfg(windows)]
@@ -176,6 +178,7 @@ struct App {
     sync_panel: sync_panel::SyncPanel,
     players: players::Players,
     photos: photo_panel::PhotoPanel,
+    listing: listing::Listing,
     updates: updates::Updates,
     ui_zoom: f32,
     compact: bool,
@@ -205,6 +208,7 @@ struct App {
     trade_order: usize,
     selected_trade: String,
     trade_mode: TradeMode,
+    stock_panel: stock_panel::StockPanel,
     trade_form: Option<TradeForm>,
     trade_filter: usize,
     trade_search: String,
@@ -285,6 +289,7 @@ impl App {
             sync_panel: sync_panel::SyncPanel::with_local_nickname(local_nickname),
             players: Default::default(),
             photos: Default::default(),
+            listing: Default::default(),
             updates,
             ui_zoom,
             compact,
@@ -314,6 +319,7 @@ impl App {
             trade_order: 0,
             selected_trade: String::new(),
             trade_mode: TradeMode::Purchase,
+            stock_panel: stock_panel::StockPanel::default(),
             trade_form: None,
             trade_filter: 0,
             trade_search: String::new(),
@@ -387,6 +393,7 @@ impl App {
     }
 
     fn reload(&mut self) {
+        self.stock_panel.load(&self.ledger, &self.active_server);
         self.analytics.invalidate();
         self.history_request = None;
         self.sync_panel.changed();
@@ -1714,6 +1721,17 @@ impl App {
 
     fn show_trades(&mut self, ui: &mut egui::Ui) {
         ui.heading("Перекуп");
+        if self.stock_panel.show(
+            ui,
+            &mut self.ledger,
+            &self.active_server,
+            &self.accounts,
+            &mut self.photos,
+            &mut self.listing,
+        ) {
+            self.reload();
+        }
+        ui.separator();
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.trade_mode, TradeMode::Purchase, "Купить товар");
             ui.selectable_value(&mut self.trade_mode, TradeMode::Sale, "Продать товар");
@@ -1926,6 +1944,11 @@ impl App {
                 if ui.button("Фото").clicked() {
                     self.photos
                         .open(&self.active_server, "trade", &trade.id, &trade.title);
+                }
+                if trade.sale.is_none() && !trade.removed && ui.button("Объявление").clicked()
+                {
+                    self.listing
+                        .open(&trade.id, &trade.title, &trade.details.note);
                 }
                 ui.label(format!(
                     "{}   •   Куплено за $ {}   •   Расходы $ {}   •   {result}",
@@ -2440,6 +2463,8 @@ impl App {
                             self.goal_form = None;
                             self.account_edit = None;
                             self.trade_form = None;
+                            self.stock_panel = stock_panel::StockPanel::default();
+                            self.listing = listing::Listing::default();
                             self.finishing_farm = None;
                             self.farm_edit = None;
                             self.selected_farm.clear();
@@ -2566,6 +2591,7 @@ impl App {
                 });
         });
         self.photos.show(ctx);
+        self.listing.show(ctx, &self.ledger, &self.active_server);
         self.show_widget_windows(ctx);
         self.persist_widget_layout(ctx);
     }

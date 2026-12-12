@@ -180,6 +180,8 @@ function push_(log, owner, request) {
   const fingerprint = "sha256:" + digest_(payload);
   const batch = request.batch.toLowerCase();
   const latest = new Map();
+  const stock = new Map();
+  const stockBatch = changes.some(isStockEntry_);
   const rows = rows_(log, 4);
   for (let offset = 0; offset < rows.length; offset++) {
     const row = rows[offset];
@@ -193,6 +195,7 @@ function push_(log, owner, request) {
     for (const change of JSON.parse(row[3])) {
       const key = change.entity + '/' + change.id;
       if (keys.has(key)) latest.set(key, { ...change, revision });
+      if (stockBatch && isStockEntry_(change)) stock.set(change.id, change);
     }
   }
   const conflicts = [];
@@ -203,10 +206,62 @@ function push_(log, owner, request) {
     }
   }
   if (conflicts.length) return { ok: false, error: 'conflict', conflicts };
+  for (const change of changes) {
+    if (isStockEntry_(latest.get(change.entity + '/' + change.id))) {
+      return { ok: false, error: 'invalid_stock' };
+    }
+    if (isStockEntry_(change)) stock.set(change.id, change);
+  }
+  if (stockBatch && !stockBalancesValid_(stock)) return { ok: false, error: 'invalid_stock' };
   // The single authoritative row is the entire commit. There are no secondary writes to repair.
   log.appendRow([owner, batch, fingerprint, payload, Math.floor(Date.now() / 1000)]);
   SpreadsheetApp.flush();
   return { ok: true, revision: rows.length + 1 };
+}
+
+function isStockEntry_(entry) {
+  return entry?.entity === 'transactions'
+    && ((entry.data?.kind === 4 && entry.data.category === 'Товарная партия')
+      || (entry.data?.kind === 5 && entry.data.category === 'Продажа из партии'));
+}
+
+function stockBalancesValid_(stock) {
+  const lots = new Map();
+  const entries = [...stock.values()].sort((a, b) => a.data.date - b.data.date
+    || (a.id < b.id ? -1 : a.id === b.id ? 0 : 1));
+  for (const { data } of entries) {
+    if (typeof data.server !== 'string' || !Number.isSafeInteger(data.date)
+        || typeof data.comment !== 'string' || data.voided === true) return false;
+    let item;
+    try { item = JSON.parse(data.comment); } catch (_) { return false; }
+    if (!item || typeof item.product !== 'string' || !UUID.test(item.product)) return false;
+    const key = JSON.stringify([data.server, item.product]);
+    const units = integer_(item.units);
+    const amount = integer_(data.amount);
+    if (units <= 0n || amount <= 0n) return false;
+    if (data.category === 'Товарная партия' && data.kind === 4) {
+      if (!lots.has(key)) lots.set(key, []);
+      lots.get(key).push({ units, amount, sold: 0n });
+    } else if (data.category === 'Продажа из партии' && data.kind === 5) {
+      const rate = item.commission_bps;
+      const gross = units * integer_(item.price);
+      if (!lots.has(key) || !Number.isInteger(rate) || rate < 0 || rate >= 10000
+          || gross <= 0n || amount !== gross - gross * BigInt(rate) / 10000n) return false;
+      let remaining = units, cost = 0n;
+      for (const lot of lots.get(key)) {
+        const inStock = lot.units - lot.sold;
+        const count = remaining < inStock ? remaining : inStock;
+        cost += lot.amount * (lot.sold + count) / lot.units - lot.amount * lot.sold / lot.units;
+        lot.sold += count;
+        remaining -= count;
+        if (remaining === 0n) break;
+      }
+      if (remaining !== 0n || cost !== integer_(item.cost)) return false;
+    } else {
+      return false;
+    }
+  }
+  return true;
 }
 
 function pull_(log, owner, after) {
@@ -440,6 +495,14 @@ function publicTotals_(changes, since) {
     }
     if (!date(entry)) continue;
     if (entry.kind === 2 || entry.kind === 9) result.earnings += amount;
+    if (entry.kind === 5 && entry.category === 'Продажа из партии') {
+      let cost;
+      try { cost = JSON.parse(entry.comment)?.cost; } catch (_) { continue; }
+      const profit = amount - integer_(cost);
+      deals += 1n;
+      if (profit > 0n) positiveDeals += 1n;
+      result.trade += profit;
+    }
     if ((entry.kind === 3 && !costs.has(id)) || entry.kind === 11) {
       result.expense += amount;
       result.earnings -= amount;

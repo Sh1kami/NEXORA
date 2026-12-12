@@ -35,16 +35,27 @@ impl Ledger {
             .into_iter()
             .filter(|trade| !trade.removed)
             .collect();
-        let sold = trades.iter().filter(|row| row.sale.is_some()).count() as i128;
-        let trade_profit = trades
+        let mut sold = trades.iter().filter(|row| row.sale.is_some()).count() as i128;
+        let mut trade_profit: i128 = trades
             .iter()
             .filter_map(|row| row.profit)
             .map(i128::from)
             .sum();
-        let profitable = trades
+        let mut profitable = trades
             .iter()
             .filter(|row| row.profit.is_some_and(|profit| profit > 0))
             .count() as i128;
+        let mut query = self.db.prepare(
+            "SELECT amount,comment FROM entries WHERE server=?1 AND kind=5 AND voided=0 AND category=?2",
+        )?;
+        let mut rows = query.query((server, crate::inventory::LOT_SALE))?;
+        while let Some(row) = rows.next()? {
+            let profit = i128::from(row.get::<_, i64>(0)?)
+                - i128::from(crate::inventory::realized_cost(&row.get::<_, String>(1)?)?);
+            sold += 1;
+            profitable += i128::from(profit > 0);
+            trade_profit += profit;
+        }
         let goals = self.goals(server)?;
         let achieved = goals.iter().filter(|row| row.completed).count() as i128;
         let expensive = goals

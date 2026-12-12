@@ -225,3 +225,29 @@ test('changing the key revokes the old credential and preserves ownership', () =
   assert.equal(moved.server, 'Beta');
   assert.equal(call('authenticate', { ...alice, secret: next }).server, 'Beta');
 });
+
+test('stock accepts FIFO partial sales and rejects a competing sale atomically', () => {
+  const call = fixture();
+  call('register', alice);
+  call('register', bob);
+  const product = randomUUID();
+  const purchase = { entity: 'transactions', id: randomUUID(), base: 0, deleted: false,
+    data: { category: 'Товарная партия', server: 'Alpha', kind: 4, date: 100, amount: '100',
+      comment: JSON.stringify({ product, units: '3', name: 'Тест' }) } };
+  const sale = { entity: 'transactions', id: randomUUID(), base: 0, deleted: false,
+    data: { category: 'Продажа из партии', server: 'Alpha', kind: 5, date: 101, amount: '97',
+      comment: JSON.stringify({ product, units: '2', price: '50', commission_bps: 300, cost: '66' }) } };
+  const send = (owner, changes) => call('push', { ...owner, batch: randomUUID(), changes });
+  assert.ok(send(alice, [purchase, sale]).ok);
+  const unrelated = { entity: 'transactions', id: randomUUID(), base: 0, deleted: false,
+    data: { amount: '1' } };
+  const competing = { ...sale, id: randomUUID(), data: { ...sale.data, date: 102 } };
+  assert.equal(send(alice, [unrelated, competing]).error, 'invalid_stock');
+  assert.equal(send(bob, [sale]).error, 'invalid_stock');
+  const finalSale = { ...competing, data: { ...competing.data, amount: '49',
+    comment: JSON.stringify({ product, units: '1', price: '50', commission_bps: 300, cost: '34' }) } };
+  assert.ok(send(alice, [finalSale]).ok);
+  const pull = call('pull', { ...alice, after: 0 });
+  assert.equal(pull.batches.length, 2);
+  assert.equal(pull.batches.flatMap(batch => batch.changes).length, 3);
+});

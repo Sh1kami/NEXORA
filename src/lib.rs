@@ -27,6 +27,8 @@ pub enum Error {
     Overflow,
     #[error("Сверка требует подтверждения причины")]
     ReconciliationRequired,
+    #[error("Дата операции должна быть позже предыдущей операции с товаром")]
+    InventoryOrder,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -84,6 +86,8 @@ pub use revisions::EntryRouting;
 pub mod vault;
 pub use farm::{FarmSession, FarmState};
 mod goals;
+mod inventory;
+pub use inventory::{fifo_quote, SaleQuote, StockLot, StockOperation, StockProduct};
 mod trade_edit;
 pub use trade_edit::{BalanceImpact, TradeEdit};
 mod trades;

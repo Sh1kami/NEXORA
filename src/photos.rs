@@ -9,6 +9,10 @@ use uuid::Uuid;
 
 use crate::{Error, Ledger, Result};
 
+const TRADE_CARD_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM trades WHERE server=?1 AND id=?2)
+    OR EXISTS(SELECT 1 FROM entries WHERE server=?1 AND kind=4 AND voided=0 AND category='Товарная партия'
+    AND CASE WHEN json_valid(comment) THEN json_extract(comment,'$.product') END=?2)";
+
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 const MAX_SIDE: u32 = 4096;
 
@@ -29,6 +33,19 @@ impl Ledger {
             .map_err(|_| Error::InvalidEntry)
     }
 
+    pub fn card_photo(
+        &self,
+        server: &str,
+        entity: &str,
+        card: &str,
+    ) -> Result<Option<DynamicImage>> {
+        let Some(id) = self.photo_id(server, entity, card)? else {
+            return Ok(None);
+        };
+        let root = self.root.as_deref().ok_or(Error::InvalidImage)?;
+        read_photo(root, id).map(Some)
+    }
+
     pub fn replace_photo(
         &mut self,
         root: &Path,
@@ -46,7 +63,7 @@ impl Ledger {
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
             let sql = match entity {
                 "goal" => "SELECT EXISTS(SELECT 1 FROM goals WHERE server=?1 AND id=?2)",
-                "trade" => "SELECT EXISTS(SELECT 1 FROM trades WHERE server=?1 AND id=?2)",
+                "trade" => TRADE_CARD_EXISTS,
                 _ => return Err(Error::InvalidEntry),
             };
             let valid: bool = tx.query_row(sql, params![server, card], |row| row.get(0))?;
@@ -260,11 +277,11 @@ pub(crate) fn apply_ref(
             return Err(Error::InvalidImage);
         };
         let check = match record.entity.as_str() {
-            "goal" => "SELECT EXISTS(SELECT 1 FROM goals WHERE id=?1 AND server=?2)",
-            "trade" => "SELECT EXISTS(SELECT 1 FROM trades WHERE id=?1 AND server=?2)",
+            "goal" => "SELECT EXISTS(SELECT 1 FROM goals WHERE server=?1 AND id=?2)",
+            "trade" => TRADE_CARD_EXISTS,
             _ => return Err(Error::InvalidEntry),
         };
-        if !db.query_row(check, params![card, record.server], |row| {
+        if !db.query_row(check, params![record.server, card], |row| {
             row.get::<_, bool>(0)
         })? {
             return Err(Error::InvalidEntry);

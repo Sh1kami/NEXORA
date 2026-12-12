@@ -27,6 +27,8 @@ pub enum CloudError {
     Quota,
     #[error("Пакет содержит конфликтующие изменения")]
     Conflict,
+    #[error("Облако отклонило товарную операцию. Проверьте остаток и комиссию на другом устройстве. Локальные записи сохранены")]
+    StockConflict,
     #[error("API отклонил запрос")]
     Rejected,
     #[error("Невозможно создать или прочитать ключ профиля")]
@@ -357,6 +359,7 @@ fn parse_ok<T: DeserializeOwned>(value: serde_json::Value) -> Result<T> {
             Some("busy" | "temporarily_unavailable") => CloudError::Busy,
             Some("quota") => CloudError::Quota,
             Some("conflict") => CloudError::Conflict,
+            Some("invalid_stock") => CloudError::StockConflict,
             _ => CloudError::Rejected,
         },
     )

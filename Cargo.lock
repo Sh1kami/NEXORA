@@ -1926,12 +1926,14 @@ dependencies = [
 name = "nexora"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "arboard",
  "argon2",
  "base64 0.22.1",
  "chacha20poly1305",
  "eframe",
  "embed-resource",
+ "epaint_default_fonts",
  "getrandom 0.4.4",
  "image",
  "reqwest",
