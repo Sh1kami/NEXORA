@@ -3,6 +3,7 @@ import argparse
 from contextlib import closing
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import socket
@@ -12,12 +13,25 @@ import time
 from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
-from smoke_windows import (Desktop, check, enum_callback, enumerate_windows, pid_for_window,
+from smoke_windows import (Desktop, bind, check, enum_callback, enumerate_windows, kernel, pid_for_window,
                            post_message, run_app, seed_upgrade_state, verify_upgrade_state,
-                           window_title, window_visible, w, c)
+                           user, window_title, window_visible, w, c)
 
 REPOSITORY = "Sh1kami/NEXORA_2"
 EXECUTABLES = {"Nexora.exe", "update.exe", "update-recovery.exe"}
+
+
+class RunnerDesktop(Desktop):
+    def __enter__(self):
+        assert os.environ.get("GITHUB_ACTIONS") == "true", "Runner desktop is only for hosted GitHub Actions"
+        thread = bind(kernel, "GetCurrentThreadId", w.DWORD)()
+        self.handle = bind(user, "GetThreadDesktop", w.HANDLE, w.DWORD)(thread)
+        check(self.handle)
+        self.name = None
+        return self
+
+    def __exit__(self, *_):
+        pass
 
 
 def fetch(url):
@@ -95,6 +109,7 @@ def main():
     parser.add_argument("stable")
     parser.add_argument("preview")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--runner-desktop", action="store_true")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -122,7 +137,7 @@ def main():
     environment = {"LOCALAPPDATA": str(output / "appdata"),
                    "WEBVIEW2_USER_DATA_FOLDER": str(output / "webview"),
                    "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": f"--remote-debugging-port={port}"}
-    with Desktop() as desktop:
+    with (RunnerDesktop() if args.runner_desktop else Desktop()) as desktop:
         run_app(desktop, exe, environment=environment, measure=False)
         database = root / "nexora-data" / "ledger.sqlite3"
         baseline = seed_upgrade_state(database)

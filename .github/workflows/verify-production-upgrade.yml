@@ -52,9 +52,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Verify WebView2 on the test runner
+        run: |
+          $guid = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $machine = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$guid"
+          $current = "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$guid"
+          $installed = @($machine, $current) | Where-Object { (Get-ItemProperty $_ -ErrorAction SilentlyContinue).pv -match '^[1-9]' }
+          if (-not $installed) {
+            $bootstrap = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+            Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $bootstrap
+            $signature = Get-AuthenticodeSignature $bootstrap
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(CN|O)=Microsoft Corporation') { throw 'Invalid WebView2 installer signature.' }
+            $install = Start-Process $bootstrap -ArgumentList '/silent','/install' -Wait -PassThru -WindowStyle Hidden
+            if ($install.ExitCode) { throw "WebView2 installation failed: $($install.ExitCode)" }
+          }
       - run: npm --prefix ui ci --no-audit --no-fund
       - name: Install the public preview from the stable desktop client
-        run: python packaging/live_update_windows.py 0.5.0 0.5.1-rc.1 proof
+        run: python packaging/live_update_windows.py 0.5.0 0.5.1-rc.1 proof --runner-desktop
       - uses: actions/upload-artifact@v4
         if: always()
         with:

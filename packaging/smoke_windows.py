@@ -240,7 +240,10 @@ def run_app(desktop, exe, widget_titles=(), click_through=None, environment=None
             windows = child.windows()
             if expected.issubset(windows):
                 break
-            if time.perf_counter() >= deadline or wait_process(child.process, 0) != 258:
+            if wait_process(child.process, 0) != 258:
+                child.wait(1)
+                raise RuntimeError(f"Application exited before showing {expected}")
+            if time.perf_counter() >= deadline:
                 raise RuntimeError(f"Expected {expected}, observed windows {list(windows)}")
             time.sleep(0.03)
         first_window = time.perf_counter() - started
