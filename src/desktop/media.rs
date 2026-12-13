@@ -204,14 +204,6 @@ pub async fn storage(state: tauri::State<'_, State>, name: String, data: Value) 
                 };
                 json!(listing.generate(&ledger, &server, destination.as_deref())?)
             }
-            "updates" => {
-                let ledger = open(path)?;
-                let configured = setting(&ledger, "updates_repository")?
-                    .unwrap_or_else(|| "Sh1kami/NEXORA_2".into());
-                let repo = crate::updates::repository(&configured)
-                    .ok_or("Некорректный репозиторий релизов")?;
-                json!(crate::updates::check(&repo).map_err(err)?)
-            }
             "check" => {
                 open(path)?.check_integrity().map_err(err)?;
                 json!("Целостность базы подтверждена")
@@ -327,6 +319,13 @@ pub async fn preferences(state: tauri::State<'_, State>) -> Result<Value> {
             "ui_zoom",
             "ui_reduced_motion",
             "ui_effects",
+            "ui_experimental_glass",
+            "updates_start",
+            "updates_background",
+            "updates_notifications",
+            "updates_quiet_game",
+            "updates_preview",
+            "updates_skipped",
             "ui_sidebar_collapsed",
             "widget_goal",
             "widgets_layout",

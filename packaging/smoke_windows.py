@@ -3,6 +3,7 @@ import ctypes as c
 from ctypes import wintypes as w
 from contextlib import closing
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ import winreg
 kernel = c.WinDLL("kernel32", use_last_error=True)
 user = c.WinDLL("user32", use_last_error=True)
 psapi = c.WinDLL("psapi", use_last_error=True)
+gdi = c.WinDLL("gdi32", use_last_error=True)
 enum_callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
 
 
@@ -54,6 +56,24 @@ pid_for_window = bind(user, "GetWindowThreadProcessId", w.DWORD, w.HWND, c.POINT
 window_title = bind(user, "GetWindowTextW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
 window_visible = bind(user, "IsWindowVisible", w.BOOL, w.HWND)
 window_style = bind(user, "GetWindowLongPtrW", c.c_ssize_t, w.HWND, c.c_int)
+get_rect = bind(user, "GetWindowRect", w.BOOL, w.HWND, c.POINTER(w.RECT))
+get_region = bind(user, "GetWindowRgn", c.c_int, w.HWND, w.HANDLE)
+set_position = bind(user, "SetWindowPos", w.BOOL, w.HWND, w.HWND, c.c_int, c.c_int,
+                    c.c_int, c.c_int, w.UINT)
+create_region = bind(gdi, "CreateRectRgn", w.HANDLE, c.c_int, c.c_int, c.c_int, c.c_int)
+region_contains = bind(gdi, "PtInRegion", w.BOOL, w.HANDLE, c.c_int, c.c_int)
+delete_gdi = bind(gdi, "DeleteObject", w.BOOL, w.HANDLE)
+set_thread_desktop = bind(user, "SetThreadDesktop", w.BOOL, w.HANDLE)
+set_thread_dpi = bind(user, "SetThreadDpiAwarenessContext", w.HANDLE, w.HANDLE)
+window_at = bind(user, "WindowFromPoint", w.HWND, w.POINT)
+get_ancestor = bind(user, "GetAncestor", w.HWND, w.HWND, w.UINT)
+create_window = bind(user, "CreateWindowExW", w.HWND, w.DWORD, w.LPCWSTR, w.LPCWSTR,
+                     w.DWORD, c.c_int, c.c_int, c.c_int, c.c_int, w.HWND, w.HANDLE, w.HANDLE, c.c_void_p)
+destroy_window = bind(user, "DestroyWindow", w.BOOL, w.HWND)
+window_dc = bind(user, "GetDC", w.HANDLE, w.HWND)
+release_dc = bind(user, "ReleaseDC", c.c_int, w.HWND, w.HANDLE)
+fill_rect = bind(user, "FillRect", c.c_int, w.HANDLE, c.POINTER(w.RECT), w.HANDLE)
+solid_brush = bind(gdi, "CreateSolidBrush", w.HANDLE, w.DWORD)
 post_message = bind(user, "PostMessageW", w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
 create_process = bind(kernel, "CreateProcessW", w.BOOL, w.LPCWSTR, w.LPWSTR, c.c_void_p,
                       c.c_void_p, w.BOOL, w.DWORD, c.c_void_p, w.LPCWSTR,
@@ -83,6 +103,8 @@ class Desktop:
         close_desktop(self.handle)
 
     def start(self, exe, *args, environment=None):
+        if exe.name.lower() in {"nexora.exe", "update.exe", "update-recovery.exe"}:
+            environment = {"WEBVIEW2_USER_DATA_FOLDER": str(exe.parent / ".qa-webview"), **(environment or {})}
         start = Startup()
         start.cb, start.desktop = c.sizeof(start), self.name
         command = c.create_unicode_buffer(subprocess.list2cmdline([str(exe), *args]))
@@ -151,6 +173,64 @@ class Child:
         ) / 10_000_000
 
 
+def assert_auxiliary(hwnd):
+    style = window_style(hwnd, -16)
+    assert not style & (0x00C00000 | 0x00080000 | 0x00030000), hex(style)
+    bounds = w.RECT()
+    check(get_rect(hwnd, c.byref(bounds)))
+    width, height = bounds.right - bounds.left, bounds.bottom - bounds.top
+    assert width >= 200 and height >= 120, (width, height)
+    region = create_region(0, 0, 0, 0)
+    check(region)
+    try:
+        assert get_region(hwnd, region) > 1, "Missing native DWM/Win32 window clip"
+        assert region_contains(region, width // 2, height // 2), "Center outside native clip"
+        for x, y in ((1, 1), (width - 2, 1), (1, height - 2), (width - 2, height - 2)):
+            assert not region_contains(region, x, y), (width, height, x, y)
+    finally:
+        delete_gdi(region)
+    return width, height
+
+
+def verify_backdrops(desktop, hwnd):
+    def test():
+        check(set_thread_desktop(desktop.handle))
+        set_thread_dpi(c.c_void_p(-4))
+        bounds = w.RECT()
+        check(get_rect(hwnd, c.byref(bounds)))
+        width, height = bounds.right - bounds.left, bounds.bottom - bounds.top
+        backdrop = create_window(0x08000080, "BUTTON", "", 0x90000000,
+                                 bounds.left, bounds.top, width, height, None, None, None, None)
+        check(backdrop)
+        try:
+            check(set_position(backdrop, hwnd, 0, 0, 0, 0, 0x0013))
+            dc = window_dc(backdrop)
+            check(dc)
+            try:
+                for colors in [(0xffffff,) * 4, (0,) * 4, (0x0055ff, 0x22bb55, 0xff6699, 0xf0bb33)]:
+                    middle_x, middle_y = width // 2, height // 2
+                    tiles = ((0, 0, middle_x, middle_y), (middle_x, 0, width, middle_y),
+                             (0, middle_y, middle_x, height), (middle_x, middle_y, width, height))
+                    for tile, color in zip(tiles, colors):
+                        brush = solid_brush(color)
+                        check(brush)
+                        try:
+                            check(fill_rect(dc, c.byref(w.RECT(*tile)), brush))
+                        finally:
+                            delete_gdi(brush)
+                    for x, y in ((1, 1), (width - 2, 1), (1, height - 2), (width - 2, height - 2)):
+                        target = window_at(w.POINT(bounds.left + x, bounds.top + y))
+                        assert target == backdrop, (colors, x, y, target, backdrop)
+                    center = window_at(w.POINT(bounds.left + middle_x, bounds.top + middle_y))
+                    assert get_ancestor(center, 2) == hwnd, (hwnd, center)
+            finally:
+                release_dc(backdrop, dc)
+        finally:
+            destroy_window(backdrop)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        executor.submit(test).result(timeout=10)
+
+
 def run_app(desktop, exe, widget_titles=(), click_through=None, environment=None, measure=True):
     started = time.perf_counter()
     with desktop.start(exe, environment=environment) as child:
@@ -164,10 +244,18 @@ def run_app(desktop, exe, widget_titles=(), click_through=None, environment=None
                 raise RuntimeError(f"Expected {expected}, observed windows {list(windows)}")
             time.sleep(0.03)
         first_window = time.perf_counter() - started
+        for title in widget_titles:
+            assert_auxiliary(windows[title])
         if click_through:
             extended = window_style(windows[click_through], -20)
             assert extended & 0x0020  # WS_EX_TRANSPARENT
             assert extended & 0x0008  # WS_EX_TOPMOST
+        if widget_titles:
+            hwnd = windows[widget_titles[-1]]
+            width, height = assert_auxiliary(hwnd)
+            check(set_position(hwnd, None, 0, 0, width + 40, height + 20, 0x0016))
+            time.sleep(.4)
+            assert assert_auxiliary(hwnd) == (width + 40, height + 20)
         if measure:
             time.sleep(2)
             sample_started = time.perf_counter()
@@ -306,7 +394,7 @@ def verify_migration(desktop, dist, temp, schema):
     storage = prior / "nexora-data"
     storage.mkdir(parents=True)
     database = storage / "ledger.sqlite3"
-    sql = dist.parent / "src"
+    sql = Path(__file__).resolve().parent.parent / "src"
     account = str(uuid.uuid4())
     with closing(sqlite3.connect(database)) as db, db:
         scripts = ["schema.sql", *(f"schema_v{version}.sql" for version in range(2, 14))]
@@ -334,6 +422,33 @@ def verify_game_mode(desktop, exe, database):
         db.executemany("INSERT OR REPLACE INTO local_settings(key,value) VALUES(?,?)", [
             ("game_processes", probe.name), ("game_widgets", "1"), ("game_hotkey", ""),
         ])
+    def wait_for_widget(app):
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            windows = app.windows()
+            assert "NEXORA · Игровой помощник" not in windows, "Automatic farm notice appeared"
+            assert "NEXORA" not in windows, "Game launch opened the main window"
+            if "NEXORA · Баланс" in windows:
+                assert_auxiliary(windows["NEXORA · Баланс"])
+                time.sleep(.7)
+                assert "NEXORA · Игровой помощник" not in app.windows()
+                return
+            time.sleep(.1)
+        raise RuntimeError(f"Game start did not show its widget: {list(app.windows())}")
+
+    def wait_for_game_exit(app):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            windows = app.windows()
+            if "NEXORA · Баланс" not in windows and "NEXORA" not in windows:
+                return
+            time.sleep(.1)
+        raise RuntimeError(f"Game exit did not restore widget visibility: {list(windows)}")
+
+    with desktop.start(probe, "-n", "20", "127.0.0.1"):
+        with desktop.start(exe, "--tray") as app:
+            wait_for_widget(app)
+
     with desktop.start(exe, "--tray") as app:
         time.sleep(2)
         assert "NEXORA" not in app.windows(), "main window is visible at tray startup"
@@ -346,35 +461,26 @@ def verify_game_mode(desktop, exe, database):
             "working_set_mib": round(working, 2),
             "idle_cpu_total_percent": round((cpu_after - cpu_before) * 100 / elapsed / (os.cpu_count() or 1), 3),
         }
-        with desktop.start(probe, "-n", "20", "127.0.0.1"):
-            deadline = time.monotonic() + 12
-            while time.monotonic() < deadline:
-                windows = app.windows()
-                if {"NEXORA · Игровой помощник", "NEXORA · Баланс"}.issubset(windows):
-                    assert "NEXORA" not in windows, "game launch opened the main window"
-                    break
-                time.sleep(0.1)
-            else:
-                raise RuntimeError(f"Game start did not show its notice and widget: {list(windows)}")
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline:
-            windows = app.windows()
-            if "NEXORA · Баланс" not in windows and "NEXORA" not in windows:
-                return background
-            time.sleep(0.1)
-        raise RuntimeError(f"Game exit did not restore widget visibility: {list(windows)}")
+        for _ in range(2):
+            with desktop.start(probe, "-n", "20", "127.0.0.1"):
+                wait_for_widget(app)
+            wait_for_game_exit(app)
+        return background
 
 
 def main():
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--previous", type=Path, help="Directory with the preceding Nexora.exe and Nexora-Setup.exe")
+    parser.add_argument("--dist", type=Path, default=Path(__file__).resolve().parent.parent / "dist")
     arguments = parser.parse_args()
     previous = arguments.previous.resolve() if arguments.previous else None
-    dist = Path(__file__).resolve().parent.parent / "dist"
-    with Desktop() as desktop, tempfile.TemporaryDirectory(prefix="nexora-smoke-") as folder:
+    dist = arguments.dist.resolve()
+    with Desktop() as desktop, tempfile.TemporaryDirectory(prefix="nexora-smoke-", ignore_cleanup_errors=True) as folder:
         temp = Path(folder)
         exe = Path(shutil.copy2(dist / "Nexora.exe", temp))
+        for name in ("update.exe", "update-recovery.exe"):
+            shutil.copy2(dist / name, temp)
         main_window = run_app(desktop, exe)
         database, = (temp / "nexora-data").rglob("*.sqlite3")
         with closing(sqlite3.connect(database)) as db, db:

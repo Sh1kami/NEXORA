@@ -13,6 +13,8 @@
   import Operation from './Operation.svelte';
   import Reconcile from './Reconcile.svelte';
   import Overlay from './Overlay.svelte';
+  import LiquidOptics from './LiquidOptics.svelte';
+  import { update, type UpdateResult } from './update';
   import { moreGroups, routeGroups, routes, simpleRoutes } from './routes';
   const params=new URL(location.href).searchParams;
   const view=params.get('view')??'main';
@@ -25,6 +27,13 @@
   let revision=$state(0);
   let changingMode=$state(false);
   let sidebarCollapsed=$state(false);
+  let offer=$state<UpdateResult|null>(null);
+  let successOffer=$state<UpdateResult|null>(null);
+  let showReleaseNotes=$state(false);
+  let updatesNotifications=$state(true);
+  let updatesQuietGame=$state(true);
+  let focused=$state(document.hasFocus());
+  let dismissed='';
   let selectedMode: boolean | undefined;
   let error=$state('');
   let toast=$state('');
@@ -54,6 +63,10 @@
   async function showPreferences(){
     if(!boot?.server||boot.recovery)return;
     const options=await api.preferences();
+    document.documentElement.dataset.liquid=options.ui_experimental_glass==='0'?'off':'on';
+    updatesNotifications=options.updates_notifications!=='0';
+    updatesQuietGame=options.updates_quiet_game!=='0';
+    dismissed=String(options.updates_skipped??'');
     document.documentElement.dataset.effects=String(options.ui_effects??'balanced');
     document.documentElement.classList.toggle('reduce-motion',options.ui_reduced_motion==='1');
     if(view==='main'){
@@ -62,13 +75,18 @@
     }
   }
   onMount(()=>{
-    document.body.classList.toggle('child-window',view!=='main');
-    document.documentElement.classList.toggle('child-window',view!=='main');
-    void initialize().then(showPreferences).catch(cause=>error=message(cause));
+    void initialize().then(showPreferences).then(async()=>{
+      if(view!=='main')return;
+      await update('ready');
+      successOffer=await update('success')??null;
+    }).catch(cause=>error=message(cause));
     const teardown:UnlistenFn[]=[];
     let disposed=false;
     function keep(unlisten:UnlistenFn){if(disposed)unlisten();else teardown.push(unlisten)}
     void listen('nexora-refresh',()=>void refresh()).then(keep).catch(()=>{});
+    if(view==='main')void listen<UpdateResult>('nexora-update-result',event=>{
+      if(event.payload.status==='update_available'&&event.payload.latest_version!==dismissed)offer=event.payload;
+    }).then(keep).catch(()=>{});
     void listen<string>('nexora-navigate',event=>navigate(event.payload)).then(keep).catch(()=>{});
     void listen('nexora-hotkey-error',()=>{if(view==='main')error='Не удалось зарегистрировать горячую клавишу. Измени её в настройках.'}).then(keep).catch(()=>{});
     const ticker=setInterval(()=>{
@@ -81,6 +99,15 @@
   });
   function notify(text:string){
     clearTimeout(toastTimer);toast=text;toastTimer=setTimeout(()=>toast='',2800);
+  }
+  async function updateNow(){
+    try{await update('install');offer=null;}catch(cause){error=message(cause);}
+  }
+  function dismissOffer(skip=false){
+    const version=offer?.latest_version;
+    dismissed=version??'';
+    if(skip&&version)void update('skip',version).catch(cause=>error=message(cause));
+    offer=null;showReleaseNotes=false;
   }
   function go(next:string){page=next;error='';form=null;document.querySelector('.workspace')?.scrollTo(0,0)}
   async function toggleSidebar(){
@@ -129,6 +156,8 @@
     catch(cause){error=message(cause)}
   }
 </script>
+<svelte:window onfocus={()=>focused=true} onblur={()=>focused=false}/>
+{#if view==='main'}<LiquidOptics/>{/if}
 
 {#if view!=='main'}
   {#if w}<Overlay {view} {widget} {w} {refresh}/>{:else}<section class="overlay glass"><Logo size={33}/><p>{error||'Загрузка…'}</p><button class="secondary" onclick={()=>api.native('close')}>Закрыть</button></section>{/if}
@@ -137,7 +166,7 @@
     <div class="title-drag" role="presentation" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}
       ondblclick={()=>api.native('maximize')}><Logo size={21}/><span>NEXORA</span></div>
     {#if w&&!boot?.recovery}
-      <div class="segment mode-switch" role="group" aria-label="Режим интерфейса">
+      <div class="segment mode-switch" class:glass-toggle={page==='home'} role="group" aria-label="Режим интерфейса">
         <button class:active={!w.advanced} aria-pressed={!w.advanced} onclick={()=>void changeMode(false)}>Простой</button>
         <button class:active={w.advanced} aria-pressed={w.advanced} onclick={()=>void changeMode(true)}>Расширенный</button>
       </div>
@@ -161,9 +190,9 @@
       {#if error}<p class="notice error" role="alert">{error}</p>{/if}
     </section></main>
   {:else if boot&&!boot.server}
-    <Onboarding {boot} onDone={initialize}/>
+    <Onboarding {boot} onDone={async()=>{await initialize();await showPreferences();}}/>
   {:else if w}
-    <div class="shell" class:simple-shell={!w.advanced} class:sidebar-collapsed={w.advanced&&sidebarCollapsed}>
+    <div class="shell" class:glass-home={page==='home'} class:simple-shell={!w.advanced} class:sidebar-collapsed={w.advanced&&sidebarCollapsed}>
       {#if w.advanced}
       <aside class="sidebar glass">
         <div class="sidebar-brand"><Logo size={32}/><div><strong>NEXORA</strong><small>Финансовый центр</small></div></div>
@@ -230,4 +259,23 @@
       {#if error}<button class="secondary" onclick={()=>void initialize()}>Повторить</button>{/if}
     </section></main>
   {/if}
+{/if}
+
+{#if view==='main'&&successOffer?.version}
+  <aside class="update-banner liquid-surface glass" aria-label="Обновление установлено">
+    <button class="icon-button update-dismiss" aria-label="Закрыть" onclick={()=>successOffer=null}><X size={17}/></button>
+    <h2 class="positive"><Check size={18}/> NEXORA обновлена до {successOffer.version}</h2>
+    {#if successOffer.notes}<details><summary>Что нового</summary><p class="update-notes">{successOffer.notes}</p></details>{/if}
+  </aside>
+{:else if view==='main'&&offer&&updatesNotifications&&!(updatesQuietGame&&w?.game&&!focused)}
+  <aside class="update-banner liquid-surface glass" aria-label="Доступно обновление">
+    <button class="icon-button update-dismiss" aria-label="Закрыть" onclick={()=>dismissOffer()}><X size={17}/></button>
+    <div class="update-summary"><Logo size={33}/><div><h2>Доступно обновление</h2><p class="muted">{offer.current_version} → {offer.latest_version}
+      {offer.download_size?' · '+(offer.download_size/1048576).toFixed(1)+' МБ':''}{offer.release_date?' · '+offer.release_date.slice(0,10):''}</p></div></div>
+    {#if showReleaseNotes}<p class="update-notes">{offer.release_notes||'Список изменений отсутствует.'}</p>{/if}
+    <div class="actions"><button class="primary" onclick={updateNow}>Обновить сейчас</button>
+      <button class="secondary" onclick={()=>dismissOffer()}>Позже</button>
+      <button class="text-button" aria-expanded={showReleaseNotes} onclick={()=>showReleaseNotes=!showReleaseNotes}>Что нового</button>
+      <button class="text-button" onclick={()=>dismissOffer(true)}>Пропустить версию</button></div>
+  </aside>
 {/if}

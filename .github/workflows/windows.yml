@@ -36,6 +36,7 @@ jobs:
       - run: ./packaging/build.ps1 -SkipInstall
         env:
           NEXORA_CLOUD_ENDPOINT: ${{ vars.NEXORA_CLOUD_ENDPOINT }}
+          NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
       - uses: actions/upload-artifact@v4
         with:
           name: nexora-windows-x64

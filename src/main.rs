@@ -6,14 +6,26 @@ mod game_monitor;
 mod listing;
 #[cfg(windows)]
 mod startup;
+mod update_paths;
 mod updates;
 
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use tauri::Manager;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    update_paths::initialize_transparent_webview();
+    let probe = std::env::args_os().any(|value| value == "--update-probe");
+    let _install_lock = if probe {
+        None
+    } else {
+        updates::lock_installation()?
+    };
     let state = desktop::State {
-        path: desktop::data_path()?,
+        path: if probe {
+            updates::probe_path()?
+        } else {
+            desktop::data_path()?
+        },
         started: desktop::now(),
         cloud: Arc::new(Mutex::new(())),
         game: Arc::new(AtomicBool::new(false)),
@@ -42,12 +54,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .setup(move |app| {
             let state = app.state::<desktop::State>();
-            if let Some(window) = app.get_webview_window("main") {
-                if !tray_start || desktop::open(&state.path).is_err() {
-                    window.show()?;
-                }
+            let window =
+                tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+                    .build()?;
+            if !probe && (!tray_start || desktop::open(&state.path).is_err()) {
+                window.show()?;
             }
-            desktop::native::setup(app.handle(), &state, tray_start)
+            if probe {
+                return Ok(());
+            }
+            desktop::native::setup(app.handle(), &state, tray_start)?;
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             desktop::bootstrap,
@@ -58,7 +75,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             desktop::media::storage,
             desktop::media::photo,
             desktop::media::preferences,
-            desktop::native::native
+            desktop::native::native,
+            updates::update_command
         ])
         .run(tauri::generate_context!())?;
     Ok(())

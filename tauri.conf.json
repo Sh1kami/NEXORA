@@ -1,6 +1,6 @@
 {
   "productName": "NEXORA",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "identifier": "com.nexora.desktop",
   "build": {
     "frontendDist": "ui/dist",
@@ -13,11 +13,14 @@
       {
         "label": "main",
         "title": "NEXORA",
+        "create": false,
         "width": 1280,
         "height": 800,
         "minWidth": 600,
         "minHeight": 450,
         "decorations": false,
+        "transparent": true,
+        "backgroundColor": [0, 0, 0, 0],
         "visible": false,
         "dragDropEnabled": false,
         "generalAutofillEnabled": false

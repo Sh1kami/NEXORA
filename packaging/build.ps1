@@ -1,6 +1,7 @@
 param(
     [string]$Iscc,
     [string]$CloudEndpoint,
+    [string]$Output = 'dist',
     [switch]$SkipInstall,
     [ValidateSet('x86_64-pc-windows-msvc', 'x86_64-pc-windows-gnu')]
     [string]$Target = 'x86_64-pc-windows-msvc'
@@ -25,9 +26,15 @@ try {
     cargo build --locked --release --features custom-protocol --target $Target
     if ($LASTEXITCODE -ne 0) { throw 'Сборка Rust завершилась ошибкой.' }
 
-    New-Item -ItemType Directory -Force dist | Out-Null
-    Copy-Item "target/$Target/release/nexora.exe" dist/Nexora.exe -Force
-    $version = (Get-Item dist/Nexora.exe).VersionInfo.ProductVersion
+    $destination = (New-Item -ItemType Directory -Force $Output).FullName
+    $app = Join-Path $destination 'Nexora.exe'
+    $updater = Join-Path $destination 'update.exe'
+    $recovery = Join-Path $destination 'update-recovery.exe'
+    $setup = Join-Path $destination 'Nexora-Setup.exe'
+    Copy-Item "target/$Target/release/nexora.exe" $app -Force
+    Copy-Item "target/$Target/release/update.exe" $updater -Force
+    Copy-Item $updater $recovery -Force
+    $version = (Get-Item $app).VersionInfo.ProductVersion
     if (-not $version) { throw 'В Nexora.exe отсутствует версия продукта.' }
     if (-not $Iscc) {
         $installer = Get-Command ISCC.exe -ErrorAction SilentlyContinue
@@ -46,12 +53,14 @@ try {
     if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(CN|O)=Microsoft Corporation') {
         throw 'Подлинность загрузчика Microsoft WebView2 не подтверждена.'
     }
-    & $Iscc "/DAppVersion=$version" "/DWebViewBootstrap=$bootstrap" packaging/nexora.iss
+    & $Iscc "/DAppVersion=$version" "/DBuildDir=$destination" "/DWebViewBootstrap=$bootstrap" packaging/nexora.iss
     if ($LASTEXITCODE -ne 0) { throw 'Сборка установщика завершилась ошибкой.' }
 
-    Get-FileHash dist/Nexora.exe,dist/Nexora-Setup.exe -Algorithm SHA256 |
+    $portable = Join-Path $destination "NEXORA-Portable-$version.zip"
+    Compress-Archive -LiteralPath $app,$updater,$recovery -DestinationPath $portable -Force
+    Get-FileHash $app,$updater,$recovery,$setup,$portable -Algorithm SHA256 |
         ForEach-Object { '{0}  {1}' -f $_.Hash.ToLowerInvariant(), (Split-Path -Leaf $_.Path) } |
-        Set-Content -Encoding ascii dist/SHA256SUMS.txt
+        Set-Content -Encoding ascii (Join-Path $destination 'SHA256SUMS.txt')
 } finally {
     Pop-Location
 }

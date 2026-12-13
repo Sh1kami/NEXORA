@@ -2,7 +2,7 @@ use super::{blocking, err, open, setting, Result, State};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 pub const WIDGETS: [&str; 10] = [
     "balance", "goals", "farm", "trade", "goal", "flows", "hourly", "players", "rankings", "chart",
@@ -26,7 +26,6 @@ struct WidgetLayout {
     enabled: bool,
     pinned: bool,
     passthrough: bool,
-    framed: bool,
     opacity: u8,
     zoom: f32,
     size: [f64; 2],
@@ -39,29 +38,12 @@ impl Default for WidgetLayout {
             enabled: false,
             pinned: true,
             passthrough: false,
-            framed: false,
             opacity: 244,
             zoom: 1.0,
             size: [340.0, 174.0],
             position: None,
         }
     }
-}
-
-#[cfg(windows)]
-fn acrylic() -> tauri::utils::config::WindowEffectsConfig {
-    tauri::window::EffectsBuilder::new()
-        .effect(tauri::window::Effect::Acrylic)
-        .color(tauri::window::Color(24, 27, 42, 180))
-        .build()
-}
-
-#[cfg(windows)]
-fn acrylic_enabled(state: &State) -> bool {
-    open(&state.path)
-        .ok()
-        .and_then(|db| setting(&db, "ui_effects").ok().flatten())
-        .as_deref() != Some("minimal")
 }
 
 fn layouts(state: &State) -> Vec<WidgetLayout> {
@@ -114,8 +96,6 @@ pub fn apply_widgets(app: &AppHandle, state: &State, show: bool) {
         remember_widgets(app, state, None);
     }
     let config = layouts(state);
-    #[cfg(windows)]
-    let use_acrylic = acrylic_enabled(state);
     for (index, name) in WIDGETS.iter().enumerate() {
         let label = format!("widget-{name}");
         let layout = config.get(index).cloned().unwrap_or_default();
@@ -123,19 +103,16 @@ pub fn apply_widgets(app: &AppHandle, state: &State, show: bool) {
             let existing = app.get_webview_window(&label);
             let window = existing.or_else(|| {
                 let page = format!("index.html?view=widget&widget={name}");
-                let mut builder =
-                    WebviewWindowBuilder::new(app, &label, WebviewUrl::App(page.into()))
-                        .title(format!("NEXORA · {}", WIDGET_TITLES[index]))
-                        .decorations(layout.framed)
-                        .transparent(!layout.framed)
-                        .skip_taskbar(true)
-                        .inner_size(
-                            layout.size[0].clamp(200.0, 1600.0),
-                            layout.size[1].clamp(120.0, 1200.0),
-                        )
-                        .min_inner_size(200.0, 120.0)
-                        .focused(false)
-                        .always_on_top(layout.pinned);
+                let mut builder = crate::update_paths::auxiliary(app, &label, page)
+                    .title(format!("NEXORA · {}", WIDGET_TITLES[index]))
+                    .skip_taskbar(true)
+                    .inner_size(
+                        layout.size[0].clamp(200.0, 1600.0),
+                        layout.size[1].clamp(120.0, 1200.0),
+                    )
+                    .min_inner_size(200.0, 120.0)
+                    .focused(false)
+                    .always_on_top(layout.pinned);
                 if let Some([x, y]) = layout.position {
                     if x.is_finite()
                         && y.is_finite()
@@ -157,16 +134,17 @@ pub fn apply_widgets(app: &AppHandle, state: &State, show: bool) {
                         builder = builder.position(x, y);
                     }
                 }
-                #[cfg(windows)]
-                if !layout.framed && use_acrylic {
-                    builder = builder.effects(acrylic());
-                }
-                builder.build().ok()
+                let window = builder.build().ok()?;
+                let _ = crate::update_paths::show_auxiliary(&window);
+                Some(window)
             });
             if let Some(window) = window {
                 let _ = window.set_always_on_top(layout.pinned);
-                let _ = window.set_decorations(layout.framed);
                 let _ = window.set_ignore_cursor_events(layout.passthrough);
+                let framed = window.clone();
+                let _ = window.run_on_main_thread(move || {
+                    crate::update_paths::apply_auxiliary_frame(&framed)
+                });
                 let _ = window.emit("nexora-refresh", ());
             }
         } else if let Some(window) = app.get_webview_window(&label) {
@@ -192,22 +170,19 @@ fn overlay(app: &AppHandle, name: &str, width: f64, height: f64) -> Result<()> {
         return window.destroy().map_err(err);
     }
     let page = format!("index.html?view={name}");
-    let builder = WebviewWindowBuilder::new(app, name, WebviewUrl::App(page.into()))
+    let builder = crate::update_paths::auxiliary(app, name, page)
         .title(if name == "notice" {
             "NEXORA · Игровой помощник"
         } else {
             "NEXORA · Быстрое меню"
         })
-        .transparent(true)
-        .decorations(false)
         .resizable(false)
         .inner_size(width, height)
         .skip_taskbar(true)
         .always_on_top(true)
         .focused(name != "notice");
-    #[cfg(windows)]
-    let builder = if acrylic_enabled(&app.state::<State>()) { builder.effects(acrylic()) } else { builder };
-    builder.build().map_err(err)?;
+    let window = builder.build().map_err(err)?;
+    crate::update_paths::show_auxiliary(&window).map_err(err)?;
     Ok(())
 }
 
@@ -373,9 +348,6 @@ fn monitor(app: AppHandle, state: State, tray_start: bool) {
                         if !running && game_widgets_open {
                             apply_widgets(&app, &state, false);
                             game_widgets_open = false;
-                        }
-                        if option("game_notices").as_deref() != Some("0") {
-                            let _ = overlay(&app, "notice", 420.0, 174.0);
                         }
                         let _ = app.emit("nexora-refresh", ());
                     }

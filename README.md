@@ -22,6 +22,8 @@
 
 В финансовом центре 0.4.0 также доступны «Сегодня», «Всё время» и свой период. Наведение на график показывает точное значение, а стрелки позволяют выбрать точку с клавиатуры. Качество визуальных эффектов и отключение анимаций настраиваются в приложении. [Визуальное сравнение](PREMIUM_REVIEW/README.md)
 
+Версия 0.5.0 добавляет независимый обновлятор Windows, нативное скругление вспомогательных окон и экспериментальный материал Liquid Glass. [Переход с 0.4.0](UPDATER.md) · [Материал](LIQUID_GLASS.md) · [Снимки окон](WINDOWS_REVIEW/README.md)
+
 ## Сборка
 
 Клиент использует Tauri 2, Svelte 5, TypeScript, CSS и Lucide. На Windows требуется Microsoft Edge WebView2 Runtime. Установщик проверяет его и запускает загрузчик Microsoft при необходимости. Для портативной программы Runtime должен быть установлен до запуска. [Требования Tauri](https://v2.tauri.app/start/prerequisites/) · [Документация Microsoft](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution)

@@ -1,115 +1,242 @@
-use serde::Deserialize;
-use std::{io::Read, time::Duration};
+use crate::{
+    desktop::{self, State},
+    update_paths as paths,
+};
+use serde_json::{json, Value};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{BufRead, BufReader},
+    path::Path,
+    process::Stdio,
+    time::Duration,
+};
+use tauri::{AppHandle, Emitter};
 
-#[derive(Deserialize)]
-struct Release {
-    tag_name: String,
-    body: Option<String>,
-    draft: bool,
-    prerelease: bool,
+type Result<T> = std::result::Result<T, String>;
+
+pub fn lock_installation() -> Result<Option<File>> {
+    let root = paths::root().map_err(desktop::err)?;
+    let dir = root.join(paths::CONTROL);
+    if let Err(error) = paths::directory(&dir) {
+        if error.kind() == std::io::ErrorKind::PermissionDenied && !dir.exists() {
+            return Ok(None);
+        }
+        return Err(desktop::err(error));
+    }
+    if paths::safe(&dir.join("transaction.json"), false).map_err(desktop::err)? {
+        let recovered = invoke("--recover", &[]);
+        if !recovered
+            .as_ref()
+            .is_ok_and(|v| v["status"] == "rolled_back" || v["status"] == "up_to_date")
+        {
+            return Err("Обновление требует восстановления через update-recovery.exe.".into());
+        }
+    }
+    paths::safe(&dir.join("app.lock"), false).map_err(desktop::err)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("app.lock"))
+        .map_err(desktop::err)?;
+    fs2::FileExt::try_lock_exclusive(&lock).map_err(|_| "NEXORA уже запущена или обновляется")?;
+    Ok(Some(lock))
 }
 
-#[derive(serde::Serialize)]
-pub struct Update {
-    version: String,
-    notes: String,
-    link: String,
-}
-
-pub fn repository(value: &str) -> Option<String> {
-    let value = value
-        .strip_prefix("https://github.com/")
-        .unwrap_or(value)
-        .trim_end_matches('/');
-    let (owner, name) = value.split_once('/')?;
-    let valid = |part: &str| {
-        !part.is_empty()
-            && part.len() <= 100
-            && part != "."
-            && part != ".."
-            && part
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-    };
-    (valid(owner) && valid(name)).then(|| format!("{owner}/{name}"))
-}
-
-fn version(value: &str) -> Option<[u64; 3]> {
-    let value = value.strip_prefix('v').unwrap_or(value);
-    let mut fields = value.split('.');
-    let result = [
-        fields.next()?.parse().ok()?,
-        fields.next()?.parse().ok()?,
-        fields.next()?.parse().ok()?,
-    ];
-    fields.next().is_none().then_some(result)
-}
-
-pub fn check(repo: &str) -> Result<Option<Update>, &'static str> {
-    let client = reqwest::blocking::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(40))
-        .user_agent("NEXORA release checker")
-        .build()
-        .map_err(|_| "GitHub недоступен")?;
-    let response = client
-        .get(format!(
-            "https://api.github.com/repos/{repo}/releases/latest"
-        ))
-        .send()
-        .map_err(|_| "GitHub недоступен")?;
-    if response.status().as_u16() == 404 {
-        return Ok(None);
-    }
-    if !response.status().is_success() {
-        return Err("GitHub отклонил запрос");
-    }
-    let mut bytes = Vec::new();
-    response
-        .take(131_073)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "Ответ GitHub не прочитан")?;
-    if bytes.len() > 131_072 {
-        return Err("Ответ GitHub слишком велик");
-    }
-    let release: Release =
-        serde_json::from_slice(&bytes).map_err(|_| "Некорректный ответ GitHub")?;
-    if release.draft || release.prerelease {
-        return Ok(None);
-    }
-    let remote = version(&release.tag_name).ok_or("Версия релиза имеет неподдерживаемый формат")?;
-    if remote <= version(env!("CARGO_PKG_VERSION")).ok_or("Версия клиента некорректна")?
+pub fn probe_path() -> Result<std::path::PathBuf> {
+    let dir = paths::root().map_err(desktop::err)?.join(paths::CONTROL);
+    if !paths::safe(&dir, true).map_err(desktop::err)?
+        || !paths::safe(&dir.join("transaction.json"), false).map_err(desktop::err)?
     {
-        return Ok(None);
+        return Err("Отсутствует ожидающая проверка обновления.".into());
     }
-    Ok(Some(Update {
-        link: format!(
-            "https://github.com/{repo}/releases/tag/{}",
-            release.tag_name
-        ),
-        version: release.tag_name,
-        notes: release
-            .body
-            .unwrap_or_default()
-            .chars()
-            .take(2400)
-            .collect(),
-    }))
+    paths::safe(&dir.join("probe.sqlite3"), false).map_err(desktop::err)?;
+    Ok(dir.join("probe.sqlite3"))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn validates_repository_path_and_compares_numeric_versions() {
-        assert_eq!(
-            repository("https://github.com/Sh1kami/NEXORA/").as_deref(),
-            Some("Sh1kami/NEXORA")
-        );
-        assert!(repository("https://evil.invalid/owner/repo").is_none());
-        assert!(repository("owner/..").is_none());
-        assert!(version("v1.10.0") > version("v1.2.9"));
-        assert!(version("v1.2.3-preview").is_none());
+fn invoke(mode: &str, args: &[&str]) -> Result<Value> {
+    let root = paths::root().map_err(desktop::err)?;
+    let executable = root.join(if mode == "--recover" {
+        paths::RECOVERY
+    } else {
+        paths::UPDATER
+    });
+    if !paths::safe(&executable, false).map_err(desktop::err)? {
+        return Err("Обновлятор отсутствует. Для первого перехода воспользуйтесь Setup.".into());
     }
+    let output = paths::command(&executable)
+        .arg(mode)
+        .args(args)
+        .output()
+        .map_err(desktop::err)?;
+    serde_json::from_slice(&output.stdout)
+        .map_err(|_| "Обновлятор вернул некорректный ответ.".into())
+}
+
+fn enabled(state: &State, key: &str, default: bool) -> bool {
+    desktop::open(&state.path)
+        .ok()
+        .and_then(|db| desktop::setting(&db, key).ok().flatten())
+        .map(|value| value == "1")
+        .unwrap_or(default)
+}
+
+fn check(state: &State) -> Result<Value> {
+    invoke(
+        "--check",
+        if enabled(state, "updates_preview", false) {
+            &["--preview"]
+        } else {
+            &[]
+        },
+    )
+}
+
+fn success(root: &Path) -> Option<Value> {
+    let dir = root.join(paths::CONTROL);
+    let path = dir.join("success.json");
+    if !paths::safe(&dir, true).ok()?
+        || !paths::safe(&path, false).ok()?
+        || fs::metadata(&path).ok()?.len() > 32000
+    {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+    if value["version"] != env!("CARGO_PKG_VERSION") {
+        return None;
+    }
+    fs::remove_file(path).ok()?;
+    Some(value)
+}
+
+fn background(app: AppHandle, state: State) {
+    std::thread::spawn(move || {
+        let mut first = true;
+        loop {
+            if !first {
+                std::thread::sleep(Duration::from_secs(6 * 60 * 60));
+            }
+            let key = if first {
+                "updates_start"
+            } else {
+                "updates_background"
+            };
+            first = false;
+            if !enabled(&state, key, true) {
+                continue;
+            }
+            if let Ok(value) = check(&state) {
+                let _ = app.emit("nexora-update-result", value);
+            }
+        }
+    });
+}
+
+#[tauri::command]
+pub async fn update_command(
+    app: AppHandle,
+    state: tauri::State<'_, State>,
+    name: String,
+    version: Option<String>,
+) -> Result<Value> {
+    let state = state.inner().clone();
+    if name == "ready" && std::env::args().any(|arg| arg == "--update-probe") {
+        let path = probe_path()?;
+        let db = desktop::open(&path)?;
+        db.check_integrity().map_err(desktop::err)?;
+        let ready = path.with_file_name("probe.ready");
+        paths::safe(&ready, false).map_err(desktop::err)?;
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(ready)
+            .and_then(|f| f.sync_all())
+            .map_err(desktop::err)?;
+        app.exit(0);
+        return Ok(Value::Null);
+    }
+    if std::env::args().any(|arg| arg == "--update-probe") {
+        return Err("Режим проверки новой версии.".into());
+    }
+    if name == "ready" {
+        static STARTED: std::sync::Once = std::sync::Once::new();
+        STARTED.call_once(|| background(app.clone(), state.clone()));
+        return Ok(Value::Null);
+    }
+    if name == "install" || name == "repair" {
+        let root = paths::root().map_err(desktop::err)?;
+        let launcher = root.join(paths::UPDATER);
+        if !paths::safe(&launcher, false).map_err(desktop::err)? {
+            return Err("Обновлятор отсутствует.".into());
+        }
+        let options = desktop::open(&state.path)?;
+        let mut command = paths::command(&launcher);
+        command
+            .arg(if name == "repair" {
+                "--repair"
+            } else {
+                "--install"
+            })
+            .arg("--from-app")
+            .stdout(Stdio::piped());
+        if enabled(&state, "updates_preview", false) {
+            command.arg("--preview");
+        }
+        if !enabled(&state, "ui_experimental_glass", true) {
+            command.arg("--classic");
+        }
+        if enabled(&state, "ui_reduced_motion", false) {
+            command.arg("--reduce-motion");
+        }
+        match desktop::setting(&options, "ui_effects")?.as_deref() {
+            Some("minimal") => {
+                command.arg("--minimal");
+            }
+            Some("high") => {
+                command.arg("--high");
+            }
+            _ => {}
+        }
+        let mut child = command.spawn().map_err(desktop::err)?;
+        let output = child
+            .stdout
+            .take()
+            .ok_or("Не удалось подключиться к обновлятору")?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut reader = BufReader::new(output);
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_ok()
+                && serde_json::from_str::<Value>(&line).is_ok_and(|v| v["status"] == "ready")
+            {
+                desktop::native::remember_widgets(&app, &state, None);
+                if let Ok(_guard) = state.cloud.lock() {
+                    app.exit(0);
+                }
+            }
+            let _ = child.wait();
+        });
+        return Ok(json!({"status":"started"}));
+    }
+    desktop::blocking(move || match name.as_str() {
+        "check" => check(&state),
+        "status" => invoke("--status", &[]),
+        "success" => Ok(json!(success(&paths::root().map_err(desktop::err)?))),
+        "skip" => {
+            let version = version
+                .filter(|value| {
+                    value.len() < 80
+                        && value
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+                })
+                .ok_or("Некорректная версия")?;
+            desktop::open(&state.path)?
+                .set_local_setting("updates_skipped", &version)
+                .map_err(desktop::err)?;
+            Ok(Value::Null)
+        }
+        _ => Err("Неизвестное действие обновлятора".into()),
+    })
+    .await
 }

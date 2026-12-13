@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { Cloud, Database, ExternalLink, Gamepad2, KeyRound, LayoutGrid, Settings2, Shield, X } from 'lucide-svelte';
   import { api, message, money, servers, type Workspace } from './api';
+  import UpdatePanel from './UpdatePanel.svelte';
 
   type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null};
   type CloudInfo={available:boolean;enabled:boolean;connected:boolean;staged:boolean;endpoint:string|null;status:{pending:number;conflicts:number};conflicts:{entity:string;id:string;local:string;remote:string}[];stockRejections:[string,string,number][]};
@@ -80,7 +81,6 @@
           <div class="widget-controls">
             <label class="check"><input type="checkbox" bind:checked={widget.pinned} onchange={saveWidgets}/> Поверх окон</label>
             <label class="check"><input type="checkbox" bind:checked={widget.passthrough} onchange={saveWidgets}/> Пропускать щелчки</label>
-            <label class="check"><input type="checkbox" bind:checked={widget.framed} onchange={saveWidgets}/> Рамка Windows</label>
             <label>Непрозрачность <input type="range" min="64" max="255" bind:value={widget.opacity} onchange={saveWidgets}/></label>
             <label>Масштаб <input type="range" min=".8" max="1.6" step=".05" bind:value={widget.zoom} onchange={saveWidgets}/></label>
           </div>
@@ -98,15 +98,17 @@
       <button class="secondary" disabled={server===w.server||busy} onclick={()=>run(async()=>{await api.action('server',{server});await refresh()})}>Переключить</button></div>
     <label class="switch-row"><span>Сворачивать в трей при закрытии</span><input type="checkbox" role="switch" checked={prefs.close_to_tray==='1'} onchange={(event)=>set('close_to_tray',event.currentTarget.checked)}/></label>
     <label class="switch-row"><span>Уменьшить анимацию</span><input type="checkbox" role="switch" checked={prefs.ui_reduced_motion==='1'} onchange={(event)=>{document.documentElement.classList.toggle('reduce-motion',event.currentTarget.checked);void set('ui_reduced_motion',event.currentTarget.checked)}}/></label>
+    <label class="switch-row"><span>Экспериментальный Liquid Glass</span><input type="checkbox" role="switch" checked={prefs.ui_experimental_glass!=='0'}
+      onchange={(event)=>{document.documentElement.dataset.liquid=event.currentTarget.checked?'on':'off';void set('ui_experimental_glass',event.currentTarget.checked)}}/></label>
     <div class="field-line"><label for="effects-quality">Качество эффектов</label><select id="effects-quality" value={String(prefs.ui_effects??'balanced')}
       onchange={(event)=>{document.documentElement.dataset.effects=event.currentTarget.value;void set('ui_effects',event.currentTarget.value)}}>
       <option value="high">Высокое</option><option value="balanced">Сбалансированное</option><option value="minimal">Минимальное</option>
     </select></div>
     <div class="field-line"><label for="scale">Масштаб интерфейса</label><select id="scale" value={String(prefs.ui_zoom??'1')} onchange={(event)=>{document.documentElement.style.setProperty('--ui-scale',event.currentTarget.value);void set('ui_zoom',event.currentTarget.value)}}>
       {#each ['0.85','1','1.15','1.3','1.5'] as scale}<option value={scale}>{Number(scale)*100}%</option>{/each}</select></div>
-    <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(async()=>{update=await api.storage("updates");return update?"Найдена версия "+update.version:"Проверка завершена. Нового релиза нет."})}>Проверить обновления</button><button class="secondary" onclick={()=>helper?.showModal()}><Gamepad2 size={17}/> Игровой помощник</button></div>
-    {#if update}<div class="row-detail"><h3>{update.version}</h3><p>{update.notes}</p></div>{/if}
+    <div class="actions"><button class="secondary" onclick={()=>helper?.showModal()}><Gamepad2 size={17}/> Игровой помощник</button></div>
   </section>
+  <UpdatePanel/>
   <section class="glass card settings-card">
     <h2><Cloud size={19}/> Облачный профиль</h2>
     <p class="muted">{info?.connected&&info.enabled?'Профиль подключён':info?.staged&&info.enabled?'Ожидает синхронизации':info?.available?'Можно синхронизировать данные между компьютерами':'Данные сохраняются локально'}</p>
@@ -147,7 +149,6 @@
     <header class="dialog-header"><h2>Игровой помощник</h2><button class="icon-button" aria-label="Закрыть" onclick={()=>helper?.close()}><X size={20}/></button></header>
     <label class="switch-row"><span>Запускать вместе с Windows</span><input type="checkbox" role="switch" checked={Boolean(prefs.autostart)} onchange={(event)=>{const enabled=event.currentTarget.checked;void run(async()=>{await api.native('autostart',{enabled});await preferences()})}}/></label>
     <label class="switch-row"><span>Показывать виджеты при запуске GTA</span><input type="checkbox" role="switch" checked={prefs.game_widgets==='1'} onchange={(event)=>set('game_widgets',event.currentTarget.checked)}/></label>
-    <label class="switch-row"><span>Уведомлять о запуске и выходе</span><input type="checkbox" role="switch" checked={prefs.game_notices!=='0'} onchange={(event)=>set('game_notices',event.currentTarget.checked)}/></label>
     <label for="hotkey">Комбинация Alt +</label><input id="hotkey" maxlength="1" value={String(prefs.game_hotkey??'N')} onchange={(event)=>set('game_hotkey',event.currentTarget.value.toUpperCase())}/>
     <label for="processes">Игровые процессы</label><input id="processes" value={String(prefs.game_processes??'GTA5.exe, GTA5_Enhanced.exe, ragemp_v.exe')} onchange={(event)=>set('game_processes',event.currentTarget.value)}/>
     <div class="actions"><button class="secondary" onclick={()=>api.native('quick')}>Быстрое меню</button><button class="primary" onclick={()=>helper?.close()}>Готово</button></div>

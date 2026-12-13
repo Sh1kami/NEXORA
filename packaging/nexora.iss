@@ -7,7 +7,7 @@ DefaultGroupName=NEXORA
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputDir=..\dist
+OutputDir={#BuildDir}
 OutputBaseFilename=Nexora-Setup
 SetupIconFile=nexora.ico
 VersionInfoVersion={#AppVersion}
@@ -24,7 +24,9 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
-Source: "..\dist\Nexora.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BuildDir}\Nexora.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BuildDir}\update.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BuildDir}\update-recovery.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#WebViewBootstrap}"; Flags: dontcopy
 
 [INI]
@@ -35,6 +37,7 @@ Type: files; Name: "{app}\nexora-installed"
 
 [Icons]
 Name: "{group}\NEXORA"; Filename: "{app}\Nexora.exe"
+Name: "{group}\Восстановление NEXORA"; Filename: "{app}\update-recovery.exe"
 Name: "{autodesktop}\NEXORA"; Filename: "{app}\Nexora.exe"; Tasks: desktopicon
 
 [Code]

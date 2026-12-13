@@ -14,6 +14,10 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
         if mode not in ('modes-reopen','premium-reopen'):
             work.mkdir()
         exe=Path(shutil.copy2(exe_source,work/'Nexora.exe'))
+        for name in ('update.exe','update-recovery.exe'):
+            component=exe_source.with_name(name)
+            if component.exists(): shutil.copy2(component,work/name)
+        if mode=='updater': exe=work/'update.exe'
         if mode=='upgrade':
             db=work/'nexora-data'/'ledger.sqlite3';db.parent.mkdir()
             identifier=str(uuid.uuid4())
@@ -45,6 +49,21 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
             print(check.stdout,flush=True,end='')
             if check.returncode!=0: raise RuntimeError(check.stderr)
             windows=process.windows()
+            if mode=='auxiliary':
+                for title in ('NEXORA · Баланс','NEXORA · Быстрое меню'):
+                    smoke.assert_auxiliary(windows[title])
+                smoke.verify_backdrops(desktop,windows['NEXORA · Быстрое меню'])
+                smoke.check(smoke.post_message(windows['NEXORA · Быстрое меню'],0x0010,0,0))
+                deadline=time.monotonic()+4
+                while 'NEXORA · Быстрое меню' in process.windows() and time.monotonic()<deadline:
+                    time.sleep(.05)
+                smoke.verify_backdrops(desktop,windows['NEXORA · Баланс'])
+            if mode=='updater':
+                smoke.assert_auxiliary(windows['NEXORA Updater'])
+                smoke.verify_backdrops(desktop,windows['NEXORA Updater'])
+                smoke.check(smoke.post_message(windows['NEXORA Updater'],0x0010,0,0))
+                process.wait(8000)
+                continue
             if 'NEXORA' in windows:
                 smoke.check(smoke.post_message(windows['NEXORA'],0x0010,0,0))
                 process.wait(8000)

@@ -19,7 +19,7 @@ page.setDefaultTimeout(10000);
 const errors=[];
 page.on('pageerror',error=>errors.push(error.message));
 mkdirSync(output,{recursive:true});
-const screenshot=name=>page.screenshot({path:resolve(output,name+'.png'),animations:'disabled'});
+const screenshot=name=>page.screenshot({path:resolve(output,name+'.png'),animations:'disabled',omitBackground:true});
 const premium=mode==='premium';
 function captureProcessTree(){
   const script=fileURLToPath(new URL('./premium_measure.ps1',import.meta.url));
@@ -133,7 +133,38 @@ with sqlite3.connect(sys.argv[1]) as db:
   await action('farm-edit',{id:session,title:'Контракты Los Santos'});
 }
 try{
-  if(mode==='offline'){
+  if(mode==='auxiliary'){
+    await onboard('NEXORA_QA_Windows');
+    const {accounts}=await command('workspace');
+    await action('entry',{type:'opening',account:accounts[0].id,amount:20850000,date:new Date().toISOString().slice(0,10)});
+    const capture=async (popup,name)=>{
+      await popup.locator('.overlay').waitFor();
+      assert.deepEqual(await popup.evaluate(()=>[document.documentElement,document.body,document.querySelector('#app')].map(node=>getComputedStyle(node).backgroundColor)),Array(3).fill('rgba(0, 0, 0, 0)'));
+      await popup.screenshot({path:resolve(output,name+'.png'),animations:'disabled',omitBackground:true});
+    };
+    await navigate('Виджеты');
+    const widgetEvent=context.waitForEvent('page');
+    await page.getByRole('switch').first().check();
+    const widget=await widgetEvent;
+    await widget.getByText('Баланс',{exact:true}).waitFor();
+    await capture(widget,'window-balance');
+    const quickEvent=context.waitForEvent('page');
+    await command('native',{name:'quick',data:{}});
+    const quick=await quickEvent;
+    const income=quick.getByRole('button',{name:'Доход',exact:true});
+    await income.waitFor();
+    await capture(quick,'window-quick');
+    await income.click();
+    await quick.getByRole('heading',{name:'Быстрый доход'}).waitFor();
+    await capture(quick,'window-income');
+    await quick.keyboard.press('Escape');
+    await quick.getByRole('button',{name:'Расход',exact:true}).click();
+    await quick.getByRole('heading',{name:'Быстрый расход'}).waitFor();
+    await capture(quick,'window-expense');
+  }else if(mode==='updater'){
+    await page.getByRole('heading',{name:/Обновление|Обновлятор/}).waitFor();
+    await page.screenshot({path:resolve(output,'window-updater.png'),animations:'disabled',omitBackground:true});
+  }else if(mode==='offline'){
     assert.equal((await command('bootstrap')).cloudAvailable,true);
     await onboard('NEXORA_QA_Offline',true);
     await page.getByRole('button',{name:'Доход',exact:true}).click();

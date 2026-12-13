@@ -1,0 +1,41 @@
+name: Signed Windows release
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
+      NEXORA_CLOUD_ENDPOINT: ${{ vars.NEXORA_CLOUD_ENDPOINT }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check release configuration
+        run: |
+          $version = (Get-Content ui/package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -cne "v$version") { throw 'Tag and package version differ.' }
+          if (-not $env:NEXORA_UPDATE_PUBLIC_KEY) { throw 'Missing release public key.' }
+      - run: rustup update stable --no-self-update
+      - run: ./packaging/build.ps1
+      - run: npm --prefix ui run check
+      - run: cargo test --locked --all-targets
+      - name: Sign the update package
+        env:
+          NEXORA_UPDATE_SIGNING_KEY: ${{ secrets.NEXORA_UPDATE_SIGNING_KEY }}
+        run: |
+          node packaging/sign-update.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Compress-Archive -Path dist/update-package/* -DestinationPath dist/NEXORA-Update.zip
+      - name: Create draft with signed assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $portable = (Get-ChildItem dist/NEXORA-Portable-*.zip).FullName
+          gh release create $env:GITHUB_REF_NAME --draft --verify-tag --generate-notes $portable dist/Nexora-Setup.exe dist/NEXORA-Update.zip dist/SHA256SUMS.txt dist/update-package/Nexora.exe dist/update-package/update.exe dist/update-package/update-manifest.json dist/update-package/update-manifest.sig

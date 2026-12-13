@@ -1,13 +1,18 @@
 [package]
 name = "nexora"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
+default-run = "nexora"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
-rusqlite = { version = "0.44", features = ["bundled", "fallible_uint", "functions"] }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint", "functions", "backup"] }
+ed25519-dalek = "2.2"
+sha2 = "0.10"
+semver = { version = "1", features = ["serde"] }
+fs2 = "0.4"
 uuid = { version = "1", features = ["v4", "serde"] }
 thiserror = "2"
 tauri = { version = "2", features = ["tray-icon"] }
@@ -30,7 +35,8 @@ rfd = { version = "0.15", default-features = false }
 winreg = "0.56"
 windows-sys = { version = "0.61", features = [
     "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading",
-    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
+    "Win32_Storage_FileSystem", "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
 
 [build-dependencies]
