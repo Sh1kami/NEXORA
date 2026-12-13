@@ -69,6 +69,8 @@ jobs:
       - run: npm --prefix ui ci --no-audit --no-fund
       - name: Install the public preview from the stable desktop client
         run: python packaging/live_update_windows.py 0.5.0 0.5.1-rc.1 proof --runner-desktop
+        env:
+          NO_PROXY: localhost,127.0.0.1
       - uses: actions/upload-artifact@v4
         if: always()
         with:

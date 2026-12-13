@@ -10,7 +10,7 @@ import socket
 import sqlite3
 import subprocess
 import time
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
 from zipfile import ZipFile
 
 from smoke_windows import (Desktop, bind, check, enum_callback, enumerate_windows, kernel, pid_for_window,
@@ -83,7 +83,7 @@ def wait_until(find, seconds, reason):
 
 def check_cdp(port):
     try:
-        with urlopen(f"http://127.0.0.1:{port}/json/version", timeout=.5) as response:
+        with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/json/version", timeout=.5) as response:
             return json.load(response)
     except OSError:
         return None
@@ -97,6 +97,24 @@ def node_ui(port, phase, version, output):
     if result.returncode:
         raise RuntimeError(result.stdout + result.stderr)
     print(result.stdout.strip(), flush=True)
+
+
+def ui(port, title_handle, phase, version, output, runner):
+    try:
+        wait_until(lambda: check_cdp(port), 10 if runner else 25, "WebView2 CDP unavailable")
+    except TimeoutError:
+        if not runner:
+            raise
+        script = Path(__file__).with_name("live_update_uia.ps1")
+        result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", script,
+                                 "-Handle", str(title_handle), "-Phase", phase, "-Version", version],
+                                capture_output=True, encoding="utf-8", timeout=75,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        if result.returncode:
+            raise RuntimeError(result.stdout + result.stderr)
+        print(result.stdout.strip(), flush=True)
+    else:
+        node_ui(port, phase, version, output)
 
 
 def command(exe, *args):
@@ -138,7 +156,8 @@ def main():
                    "WEBVIEW2_USER_DATA_FOLDER": str(output / "webview"),
                    "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": f"--remote-debugging-port={port}"}
     with (RunnerDesktop() if args.runner_desktop else Desktop()) as desktop:
-        run_app(desktop, exe, environment=environment, measure=False)
+        run_app(desktop, exe, environment={"LOCALAPPDATA": environment["LOCALAPPDATA"],
+                                         "WEBVIEW2_USER_DATA_FOLDER": str(output / "fixture-webview")}, measure=False)
         database = root / "nexora-data" / "ledger.sqlite3"
         baseline = seed_upgrade_state(database)
         values = {"updates_preview": "1", "updates_start": "1", "cloud_disabled": "1",
@@ -146,8 +165,8 @@ def main():
         with closing(sqlite3.connect(database)) as db, db:
             db.executemany("INSERT OR REPLACE INTO local_settings(key,value) VALUES(?,?)", values.items())
         with desktop.start(exe, environment=environment) as old_process:
-            wait_until(lambda: check_cdp(port), 25, "Startup WebView2 CDP unavailable")
-            node_ui(port, "install", args.preview, output)
+            original_window = wait_until(lambda: old_process.windows().get("NEXORA"), 25, "Startup window unavailable")
+            ui(port, original_window, "install", args.preview, output, args.runner_desktop)
             wait_until(lambda: any(title == "NEXORA Updater" for title, _, _ in windows(desktop)),
                        20, "Independent updater window not shown")
             old_process.wait(150000)
@@ -157,8 +176,7 @@ def main():
                              if title == "NEXORA" and pid != old_process.pid), None)
             new_window, pid = wait_until(relaunched, 85, "NEXORA did not restart after verifying the update")
             try:
-                wait_until(lambda: check_cdp(port), 25, "Restarted WebView2 CDP unavailable")
-                node_ui(port, "success", args.preview, output)
+                ui(port, new_window, "success", args.preview, output, args.runner_desktop)
                 for item in expected["files"]:
                     assert hashlib.sha256((root / item["path"]).read_bytes()).hexdigest() == item["sha256"]
                 status = command(updater, "--history")
