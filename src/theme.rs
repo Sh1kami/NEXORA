@@ -7,9 +7,47 @@ pub const ACCENT: Color32 = Color32::from_rgb(201, 191, 252);
 pub const VIOLET: Color32 = Color32::from_rgb(152, 117, 255);
 pub const INCOME: Color32 = Color32::from_rgb(150, 224, 201);
 pub const EXPENSE: Color32 = Color32::from_rgb(245, 160, 176);
-const TEXT: Color32 = Color32::from_rgb(242, 243, 247);
+pub const TEXT: Color32 = Color32::from_rgb(242, 243, 247);
+
+const INTER: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
+const SYMBOL_FONT: &[u8] = include_bytes!("../assets/fonts/NotoSansSymbols-Regular.ttf");
 
 pub fn apply(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let name = "Noto Sans".to_owned();
+    fonts.font_data.insert(
+        name.clone(),
+        egui::FontData::from_static(nexora::UI_FONT).into(),
+    );
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, name.clone());
+    fonts
+        .families
+        .entry(egui::FontFamily::Monospace)
+        .or_default()
+        .insert(1, name);
+    let symbols = "Noto Sans Symbols".to_owned();
+    fonts.font_data.insert(
+        symbols.clone(),
+        egui::FontData::from_static(SYMBOL_FONT).into(),
+    );
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        let fallbacks = fonts.families.entry(family).or_default();
+        fallbacks.insert(1, symbols.clone());
+    }
+    let inter = "Inter".to_owned();
+    fonts
+        .font_data
+        .insert(inter.clone(), egui::FontData::from_static(INTER).into());
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, inter);
+    ctx.set_fonts(fonts);
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BACKGROUND;
     visuals.window_fill = SURFACE;
@@ -48,4 +86,24 @@ pub fn background(ui: &egui::Ui) {
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
     ui.painter().add(Shape::mesh(mesh));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bundled_font_covers_financial_symbols_and_cyrillic() {
+        use ab_glyph::{Font, FontArc};
+        let font = FontArc::try_from_slice(nexora::UI_FONT).unwrap();
+        let inter = FontArc::try_from_slice(super::INTER).unwrap();
+        let symbols = FontArc::try_from_slice(super::SYMBOL_FONT).unwrap();
+        for character in [' ', '↑', '↓', '→', '−', '$', '₽', 'Ё', 'Ж', 'я'] {
+            assert!(
+                font.glyph_id(character).0 != 0
+                    || symbols.glyph_id(character).0 != 0
+                    || inter.glyph_id(character).0 != 0,
+                "missing U+{:04X}",
+                character as u32
+            );
+        }
+    }
 }

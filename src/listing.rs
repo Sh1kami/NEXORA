@@ -158,7 +158,7 @@ impl Listing {
     }
 
     fn render(&self, photo: Option<DynamicImage>) -> Result<RgbImage, String> {
-        let font = FontArc::try_from_slice(epaint_default_fonts::UBUNTU_LIGHT)
+        let font = FontArc::try_from_slice(nexora::UI_FONT)
             .map_err(|_| "Не удалось открыть шрифт".to_owned())?;
         let mut card = RgbImage::new(960, 980);
         for (_, y, pixel) in card.enumerate_pixels_mut() {

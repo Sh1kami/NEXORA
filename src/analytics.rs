@@ -68,20 +68,14 @@ impl Ledger {
         let mut query = self.db.prepare(
             "SELECT e.date,e.kind,e.amount,e.debit IS NOT NULL,e.credit IS NOT NULL,
                     COALESCE(d.available AND NOT d.archived,0),COALESCE(c.available AND NOT c.archived,0),
-                    EXISTS(SELECT 1 FROM trade_costs x JOIN trades t ON t.id=x.trade WHERE x.entry=e.id AND t.removed=0),
-                    COALESCE(p.amount,0),t.id,e.category,e.comment
+                    EXISTS(SELECT 1 FROM trade_costs x JOIN trades t ON t.id=x.trade WHERE x.entry=e.id AND t.removed=0)
              FROM entries e
              LEFT JOIN accounts d ON d.id=e.debit
              LEFT JOIN accounts c ON c.id=e.credit
-             LEFT JOIN trades t ON t.sale=e.id
-             LEFT JOIN entries p ON p.id=t.purchase
              WHERE e.server=?1 AND e.voided=0 AND e.date<?2 ORDER BY e.date,e.rowid",
         )?;
         let mut rows = query.query((server, end))?;
-        let mut costs = self.db.prepare(
-            "SELECT x.amount FROM trade_costs tc JOIN entries x ON x.id=tc.entry
-             WHERE tc.trade=?1 AND x.voided=0",
-        )?;
+        let start = from.checked_mul(86_400).ok_or(Error::Overflow)?;
         let mut days: Vec<Day> = (from..=to)
             .map(|unix_day| Day {
                 unix_day,
@@ -110,27 +104,16 @@ impl Ledger {
                     3 if !row.get::<_, bool>(7)? => point.expense += amount,
                     11 => point.expense += amount,
                     9 => point.interest += amount,
-                    5 => {
-                        let mut cost = i128::from(row.get::<_, i64>(8)?);
-                        if let Some(trade) = row.get::<_, Option<String>>(9)? {
-                            let mut linked = costs.query([trade])?;
-                            while let Some(entry) = linked.next()? {
-                                cost += i128::from(entry.get::<_, i64>(0)?);
-                            }
-                        }
-                        if row.get::<_, String>(10)? == crate::inventory::LOT_SALE {
-                            cost = i128::from(crate::inventory::realized_cost(
-                                &row.get::<_, String>(11)?,
-                            )?);
-                        }
-                        point.realized_trade += amount - cost;
-                    }
                     _ => {}
                 }
             } else {
                 opening_capital += capital;
                 opening_available += available;
             }
+        }
+        for sale in self.trade_realizations(server, start, end)? {
+            let index = (sale.date.div_euclid(86_400) - from) as usize;
+            days[index].realized_trade += sale.profit();
         }
         for day in &mut days {
             opening_capital += day.capital;

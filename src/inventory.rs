@@ -183,12 +183,34 @@ struct Sale {
     buyer: String,
 }
 
-pub(crate) fn realized_cost(comment: &str) -> Result<i64> {
+pub fn describe_stock_operation(category: &str, comment: &str) -> Option<String> {
+    match category {
+        LOT_PURCHASE => Some(match serde_json::from_str::<Purchase>(comment) {
+            Ok(item) => format!("{} · {} шт.", item.name, item.units),
+            Err(_) => "Карточка партии недоступна".into(),
+        }),
+        LOT_SALE => Some(match serde_json::from_str::<Sale>(comment) {
+            Ok(item) => format!(
+                "{} шт. × ${} · себестоимость ${}",
+                item.units, item.price, item.cost
+            ),
+            Err(_) => "Детали продажи недоступны".into(),
+        }),
+        _ => None,
+    }
+}
+
+pub(crate) fn stock_sale_costs(comment: &str) -> Result<(i128, i128, i128)> {
     let sale: Sale = serde_json::from_str(comment).map_err(|_| Error::InvalidEntry)?;
-    if sale.cost < 0 {
+    if sale.cost < 0 || sale.units <= 0 || sale.price <= 0 || sale.commission_bps >= 10_000 {
         return Err(Error::InvalidEntry);
     }
-    Ok(sale.cost)
+    let gross = i128::from(sale.units) * i128::from(sale.price);
+    Ok((
+        gross,
+        gross * i128::from(sale.commission_bps) / 10_000,
+        i128::from(sale.cost),
+    ))
 }
 
 pub struct StockProduct {
@@ -214,6 +236,14 @@ struct Inventory {
 }
 
 fn inventory(db: &Connection, server: &str) -> Result<Vec<Inventory>> {
+    project_inventory(db, server, None)
+}
+
+pub(crate) fn check_product(db: &Connection, server: &str, product: Uuid) -> Result<()> {
+    project_inventory(db, server, Some(product)).map(|_| ())
+}
+
+fn project_inventory(db: &Connection, server: &str, only: Option<Uuid>) -> Result<Vec<Inventory>> {
     let mut query = db.prepare(
         "SELECT kind,amount,comment,date FROM entries WHERE server=?1 AND voided=0
          AND ((kind=4 AND category=?2) OR (kind=5 AND category=?3)) ORDER BY date,id",
@@ -227,6 +257,9 @@ fn inventory(db: &Connection, server: &str) -> Result<Vec<Inventory>> {
         if row.get::<_, i64>(0)? == Kind::InventoryPurchase as i64 {
             let purchase: Purchase =
                 serde_json::from_str(&comment).map_err(|_| Error::InvalidEntry)?;
+            if only.is_some_and(|id| id != purchase.product) {
+                continue;
+            }
             if purchase.units <= 0 {
                 return Err(Error::InvalidEntry);
             }
@@ -263,6 +296,9 @@ fn inventory(db: &Connection, server: &str) -> Result<Vec<Inventory>> {
             });
         } else {
             let sale: Sale = serde_json::from_str(&comment).map_err(|_| Error::InvalidEntry)?;
+            if only.is_some_and(|id| id != sale.product) {
+                continue;
+            }
             let stock = by_product
                 .get_mut(&sale.product)
                 .ok_or(Error::InvalidEntry)?;
@@ -284,6 +320,37 @@ fn inventory(db: &Connection, server: &str) -> Result<Vec<Inventory>> {
 }
 
 impl Ledger {
+    pub fn stock_history_description(
+        &self,
+        server: &str,
+        category: &str,
+        comment: &str,
+    ) -> Option<String> {
+        let detail = describe_stock_operation(category, comment)?;
+        if category != LOT_SALE {
+            return Some(detail);
+        }
+        let sale = serde_json::from_str::<Sale>(comment).ok();
+        let name: Option<String> = sale.and_then(|sale| {
+            self.db
+                .query_row(
+                    "SELECT json_extract(comment,'$.name') FROM entries
+                 WHERE server=?1 AND kind=4 AND category=?2
+                   AND CASE WHEN json_valid(comment) THEN json_extract(comment,'$.product') END=?3
+                 ORDER BY date,id LIMIT 1",
+                    rusqlite::params![server, LOT_PURCHASE, sale.product.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+        });
+        Some(match name {
+            Some(name) => format!("{name} · {detail}"),
+            None => detail,
+        })
+    }
+
     pub fn stock_products(&self, server: &str) -> Result<Vec<StockProduct>> {
         Ok(inventory(&self.db, server)?
             .into_iter()

@@ -65,6 +65,7 @@ mod achievements;
 pub use achievements::Achievement;
 mod analytics;
 mod backups;
+pub use backups::{recover_database, recovery_backups, recovery_pending};
 pub mod cloud;
 mod cloud_profile;
 mod cloud_sync;
@@ -89,9 +90,13 @@ pub mod vault;
 pub use farm::{FarmSession, FarmState};
 mod goals;
 mod inventory;
-pub use inventory::{fifo_quote, SaleQuote, StockLot, StockOperation, StockProduct};
+pub use inventory::{
+    describe_stock_operation, fifo_quote, SaleQuote, StockLot, StockOperation, StockProduct,
+};
 mod trade_edit;
+mod trade_projection;
 pub use trade_edit::{BalanceImpact, TradeEdit};
+pub use trade_projection::TradeProjection;
 mod trades;
 pub use goals::{goal_forecast, Goal, GoalDetails};
 pub use trades::{Trade, TradeDetails};
@@ -135,7 +140,7 @@ pub struct Ledger {
 
 impl Ledger {
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
-        const SCHEMA_VERSION: i64 = 18;
+        const SCHEMA_VERSION: i64 = 19;
         let path = path.as_ref();
         let mut db = Connection::open(path)?;
         db.create_scalar_function(
@@ -214,6 +219,9 @@ impl Ledger {
         }
         if version < 18 {
             tx.execute_batch(include_str!("schema_v18.sql"))?;
+        }
+        if version < 19 {
+            tx.execute_batch(include_str!("schema_v19.sql"))?;
         }
         tx.commit()?;
         let root = path.is_file().then(|| {
@@ -634,3 +642,6 @@ mod tests {
         Ok(())
     }
 }
+
+/// Bundled OFL font for Russian text and financial notation.
+pub const UI_FONT: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");

@@ -158,7 +158,7 @@ impl SyncPanel {
             }
             self.next_status = now + DEBOUNCE;
         }
-        let ready = self.status.pending > self.status.conflicts
+        let ready = self.status.pending > self.status.blocked
             && now.duration_since(self.local_change) >= DEBOUNCE
             && self.failures == 0
             && self.activity != "Очередь";
@@ -341,6 +341,37 @@ impl SyncPanel {
             self.status.pending, self.status.conflicts
         ));
         let mut changed = false;
+        if let Ok(rejected) = ledger.stock_sync_rejections() {
+            if !rejected.is_empty() {
+                ui.colored_label(
+                    egui::Color32::from_rgb(245, 160, 176),
+                    "Конфликт складского остатка",
+                );
+                ui.label("Не принятые облаком операции сняты с локального учёта. После синхронизации проверьте остаток и при необходимости оформите новую операцию на складе.");
+                for (id, description, amount) in rejected {
+                    ui.push_id(&id, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!(
+                                "{description} · {}",
+                                crate::dashboard::money(i128::from(amount))
+                            ));
+                            if ui
+                                .add_enabled(
+                                    self.worker.is_none(),
+                                    egui::Button::new("Отметить обработанной"),
+                                )
+                                .clicked()
+                            {
+                                match ledger.dismiss_stock_sync_rejection(&id) {
+                                    Ok(()) => changed = true,
+                                    Err(error) => self.activity = error.to_string(),
+                                }
+                            }
+                        });
+                    });
+                }
+            }
+        }
         if let Ok(conflicts) = ledger.cloud_conflicts() {
             for conflict in &conflicts {
                 let mut resolve = None;

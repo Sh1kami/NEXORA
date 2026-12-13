@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -42,19 +42,24 @@ struct EntryData {
 pub struct SyncStatus {
     pub pending: u64,
     pub conflicts: u64,
+    pub blocked: u64,
     pub refreshed: bool,
 }
 
 impl Ledger {
     pub fn sync_status(&self) -> Result<SyncStatus> {
-        let (pending, conflicts) = self.db.query_row(
-            "SELECT (SELECT COUNT(*) FROM sync_queue),(SELECT COUNT(*) FROM sync_conflicts)",
+        let (pending, blocked, conflicts, rejected): (u64, u64, u64, u64) = self.db.query_row(
+            "SELECT (SELECT COUNT(*) FROM sync_queue),
+                    (SELECT COUNT(*) FROM sync_queue q JOIN sync_conflicts c USING(entity,id)),
+                    (SELECT COUNT(*) FROM sync_conflicts),
+                    (SELECT COUNT(*) FROM stock_sync_rejections WHERE dismissed=0)",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
         Ok(SyncStatus {
             pending,
-            conflicts,
+            conflicts: conflicts + rejected,
+            blocked,
             refreshed: false,
         })
     }
@@ -102,7 +107,15 @@ impl Ledger {
                     return Err(error);
                 }
             }
-            match api.push(nick, &auth.secret, id, &changes)? {
+            let reply = match api.push(nick, &auth.secret, id, &changes) {
+                Err(CloudError::StockConflict) => {
+                    self.reject_stock_batch(id, &pending)?;
+                    refreshed = true;
+                    continue;
+                }
+                other => other?,
+            };
+            match reply {
                 Push::Applied(revision) => self.ack_cloud_batch(id, &pending, revision)?,
                 Push::Conflicts(conflicts) => {
                     if conflicts.is_empty()
@@ -169,6 +182,7 @@ impl Ledger {
                     return Err(CloudError::InvalidResponse);
                 }
                 previous_revision = batch.revision;
+                let mut products = BTreeSet::new();
                 for change in batch.changes {
                     let id = change.id.to_string();
                     let head = head(&tx, &change.entity, &id)?;
@@ -186,9 +200,11 @@ impl Ledger {
                         store_conflict(&tx, &change.entity, change.id, batch.revision, &payload)?;
                         continue;
                     }
+                    products.extend(stock_key(&change));
                     apply(&tx, &change, batch.revision)?;
                     refreshed = true;
                 }
+                verify_pulled_stock(&tx, products)?;
             }
             tx.execute(
                 "UPDATE cloud_identity SET cursor=?1 WHERE singleton=1",
@@ -229,9 +245,10 @@ impl Ledger {
                 "SELECT q.entity,q.id,q.generation,COALESCE(h.revision,0)
                  FROM sync_queue q LEFT JOIN sync_heads h ON h.entity=q.entity AND h.id=q.id
                  LEFT JOIN sync_conflicts c ON c.entity=q.entity AND c.id=q.id
+                 LEFT JOIN entries e ON q.entity='transactions' AND e.id=q.id
                  WHERE c.id IS NULL
                  ORDER BY CASE q.entity WHEN 'accounts' THEN 1 WHEN 'transactions' THEN 2 WHEN 'images' THEN 4 ELSE 3 END,
-                    q.entity,q.id LIMIT 50",
+                    q.entity,e.date,q.id LIMIT 50",
             )?;
             let mut rows = statement.query([])?;
             while let Some(row) = rows.next()? {
@@ -250,6 +267,14 @@ impl Ledger {
                     deleted,
                     data: Some(data),
                 };
+                if let Some(first) = queued.first() {
+                    let product = stock_key(&change);
+                    if product != stock_key(&first.change)
+                        || (product.is_some() && stock_kind(&change) != stock_kind(&first.change))
+                    {
+                        break;
+                    }
+                }
                 let size = serde_json::to_vec(&change)
                     .map_err(|_| CloudError::InvalidResponse)?
                     .len();
@@ -279,6 +304,63 @@ impl Ledger {
         )?;
         tx.commit()?;
         Ok(Some((id, queued)))
+    }
+
+    fn reject_stock_batch(&mut self, batch: Uuid, rejected: &[Queued]) -> Result<()> {
+        let keys: BTreeSet<_> = rejected
+            .iter()
+            .filter_map(|row| stock_key(&row.change))
+            .collect();
+        if keys.is_empty() {
+            return Err(CloudError::InvalidResponse);
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let contains_sale = rejected
+            .iter()
+            .any(|row| stock_kind(&row.change) == Some(5));
+        let rejected_ids = rejected
+            .iter()
+            .filter(|row| !contains_sale || stock_kind(&row.change) == Some(5))
+            .map(|row| row.change.id)
+            .collect();
+        quarantine_stock(&tx, &keys, &rejected_ids)?;
+        tx.execute("DELETE FROM sync_pending WHERE id=?1", [batch.to_string()])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn stock_sync_rejections(&self) -> Result<Vec<(String, String, i64)>> {
+        let mut query = self.db.prepare(
+            "SELECT e.id,e.category,e.comment,e.amount,e.server FROM stock_sync_rejections r
+             JOIN entries e ON e.id=r.entry WHERE r.dismissed=0 ORDER BY r.rejected_at DESC,e.id",
+        )?;
+        let rows = query.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (id, category, comment, amount, server) = row?;
+            let description = self
+                .stock_history_description(&server, &category, &comment)
+                .unwrap_or(category);
+            Ok((id, description, amount))
+        })
+        .collect()
+    }
+
+    pub fn dismiss_stock_sync_rejection(&self, entry: &str) -> Result<()> {
+        self.db.execute(
+            "UPDATE stock_sync_rejections SET dismissed=1 WHERE entry=?1",
+            [entry],
+        )?;
+        Ok(())
     }
 
     fn ack_cloud_batch(&mut self, batch: Uuid, queued: &[Queued], revision: u64) -> Result<()> {
@@ -358,6 +440,99 @@ impl Ledger {
         tx.commit()?;
         Ok(())
     }
+}
+
+fn verify_pulled_stock(tx: &Transaction<'_>, products: BTreeSet<(String, Uuid)>) -> Result<()> {
+    for (server, product) in products {
+        if crate::inventory::check_product(tx, &server, product).is_err() {
+            quarantine_stock(
+                tx,
+                &BTreeSet::from([(server.clone(), product)]),
+                &BTreeSet::new(),
+            )?;
+            crate::inventory::check_product(tx, &server, product)?;
+        }
+    }
+    Ok(())
+}
+
+fn quarantine_stock(
+    tx: &Transaction<'_>,
+    keys: &BTreeSet<(String, Uuid)>,
+    rejected: &BTreeSet<Uuid>,
+) -> Result<()> {
+    let queued = {
+        let mut query = tx.prepare(
+            "SELECT e.id FROM entries e JOIN sync_queue q ON q.id=e.id AND q.entity='transactions'
+                 LEFT JOIN sync_heads h ON h.id=e.id AND h.entity='transactions'
+                 WHERE h.id IS NULL AND e.voided=0 AND
+                   ((e.kind=4 AND e.category=?1) OR (e.kind=5 AND e.category=?2))
+                 ORDER BY e.kind DESC,e.date DESC,e.id",
+        )?;
+        let rows = query.query_map(
+            [crate::inventory::LOT_PURCHASE, crate::inventory::LOT_SALE],
+            |row| row.get::<_, String>(0),
+        )?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for id in queued {
+        let (_, data) = snapshot(tx, "transactions", &id)?;
+        let mut operation = Change {
+            entity: "transactions".into(),
+            id: Uuid::parse_str(&id).map_err(|_| CloudError::InvalidResponse)?,
+            deleted: false,
+            base: 0,
+            data: Some(data),
+        };
+        if !stock_key(&operation).is_some_and(|key| keys.contains(&key)) {
+            continue;
+        }
+        let was_rejected = rejected.contains(&operation.id);
+        let sale = operation
+            .data
+            .as_ref()
+            .and_then(|data| data["kind"].as_i64())
+            == Some(5);
+        if !was_rejected && !sale {
+            continue;
+        }
+        let payload = serde_json::to_string(&operation).map_err(|_| CloudError::InvalidResponse)?;
+        tx.execute(
+            "INSERT INTO stock_sync_rejections(entry,payload) VALUES (?1,?2)",
+            params![id, payload],
+        )?;
+        operation.deleted = true;
+        apply_entry(tx, &operation, &id)?;
+        tx.execute("DELETE FROM outbox WHERE entry_id=?1", [&id])?;
+        tx.execute(
+            "DELETE FROM sync_queue WHERE entity='transactions' AND id=?1",
+            [&id],
+        )?;
+    }
+    Ok(())
+}
+
+fn stock_kind(change: &Change) -> Option<i64> {
+    change.data.as_ref()?["kind"].as_i64()
+}
+
+fn stock_key(change: &Change) -> Option<(String, Uuid)> {
+    if change.entity != "transactions" || change.deleted {
+        return None;
+    }
+    let data = change.data.as_ref()?;
+    let category = data["category"].as_str()?;
+    if !matches!(
+        (data["kind"].as_i64(), category),
+        (Some(4), crate::inventory::LOT_PURCHASE) | (Some(5), crate::inventory::LOT_SALE)
+    ) {
+        return None;
+    }
+    let meta: serde_json::Value = serde_json::from_str(data["comment"].as_str()?).ok()?;
+    Some((
+        data["server"].as_str()?.to_owned(),
+        Uuid::parse_str(meta["product"].as_str()?).ok()?,
+    ))
 }
 
 pub struct CloudConflict {
@@ -627,6 +802,86 @@ fn track<'a>(
 mod tests {
     use super::*;
     use crate::{Entry, Kind};
+
+    #[test]
+    fn concurrent_stock_sales_preserve_the_loser_and_reconcile_without_double_credit() -> Result<()>
+    {
+        let mut first = Ledger::open(":memory:")?;
+        let mut second = Ledger::open(":memory:")?;
+        let bank = first.create_account("QA", "Банк", true)?;
+        let mut operation = crate::StockOperation {
+            id: Uuid::new_v4(),
+            server: "QA",
+            product: Uuid::new_v4(),
+            account: &bank,
+            units: 1,
+            date: 100,
+        };
+        first.purchase_stock(&operation, "Диски", 400_000)?;
+        for revision in 1..=2 {
+            let (batch, pending) = first.pending_batch()?.unwrap();
+            let tx = second.db.transaction()?;
+            for item in &pending {
+                apply(&tx, &item.change, revision)?;
+            }
+            tx.commit()?;
+            first.ack_cloud_batch(batch, &pending, revision)?;
+        }
+        operation.date = 200;
+        operation.id = Uuid::new_v4();
+        first.sell_stock(&operation, 500_000, 100, 400_000, "")?;
+        let (winner_batch, winner) = first.pending_batch()?.unwrap();
+        operation.id = Uuid::new_v4();
+        second.sell_stock(&operation, 550_000, 0, 400_000, "")?;
+        let (loser_batch, loser) = second.pending_batch()?.unwrap();
+        let bonus = Entry {
+            id: Uuid::new_v4(),
+            server: "QA",
+            kind: Kind::Income,
+            amount: 25_000,
+            debit: None,
+            credit: Some(&bank),
+            date: 201,
+            category: "",
+            comment: "",
+        };
+        second.post(&bonus)?;
+        assert_eq!(second.balance("QA", &bank)?, 175_000);
+        second.reject_stock_batch(loser_batch, &loser)?;
+        assert_eq!(second.balance("QA", &bank)?, -375_000);
+        let conflicts = second.stock_sync_rejections()?;
+        assert_eq!(conflicts.len(), 1);
+        assert!(conflicts[0].1.contains("Диски"));
+        assert_eq!(second.sync_status()?.blocked, 0);
+        let (next, pending) = second.pending_batch()?.unwrap();
+        assert_ne!(next, loser_batch);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].change.id, bonus.id);
+        second.ack_cloud_batch(next, &pending, 4)?;
+        first.ack_cloud_batch(winner_batch, &winner, 3)?;
+
+        let tx = first.db.transaction()?;
+        apply(&tx, &pending[0].change, 4)?;
+        tx.commit()?;
+        let tx = second.db.transaction()?;
+        apply(&tx, &winner[0].change, 3)?;
+        apply(&tx, &winner[0].change, 3)?;
+        verify_pulled_stock(&tx, stock_key(&winner[0].change).into_iter().collect())?;
+        tx.commit()?;
+        assert_eq!(first.balance("QA", &bank)?, 120_000);
+        assert_eq!(second.balance("QA", &bank)?, 120_000);
+        assert_eq!(second.stock_products("QA")?[0].units, 0);
+        assert_eq!(second.trade_projection("QA")?.profit, 95_000);
+        second.dismiss_stock_sync_rejection(&conflicts[0].0)?;
+        assert!(second.stock_sync_rejections()?.is_empty());
+        let stored: i64 = second.db.query_row(
+            "SELECT COUNT(*) FROM stock_sync_rejections WHERE dismissed=1 AND json_valid(payload)",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(stored, 1);
+        Ok(())
+    }
 
     #[test]
     fn acknowledge_preserves_concurrent_local_edit() -> Result<()> {
