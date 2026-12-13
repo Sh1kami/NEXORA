@@ -271,9 +271,15 @@ pub(crate) fn save_download(root: &Path, id: Uuid, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn ref_snapshot(db: &rusqlite::Connection, card: &str) -> Result<PhotoRef> {
+pub(crate) fn ref_snapshot(db: &rusqlite::Connection, card: &str, rental: bool) -> Result<PhotoRef> {
+    let sql = if rental {
+        "SELECT 'rental',a.server,p.media_id FROM rental_assets a
+         LEFT JOIN rental_photos p ON p.asset=a.id WHERE a.id=?1"
+    } else {
+        "SELECT entity,server,media_id FROM sync_photo_refs WHERE card=?1"
+    };
     let (entity, server, media): (String, String, Option<String>) = db.query_row(
-        "SELECT entity,server,media_id FROM sync_photo_refs WHERE card=?1",
+        sql,
         [card],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
@@ -293,7 +299,29 @@ pub(crate) fn apply_ref(
     db: &rusqlite::Connection,
     card: &str,
     record: Option<PhotoRef>,
+    rental: bool,
 ) -> Result<()> {
+    if rental {
+        match record {
+            Some(record) if record.entity == "rental" => {
+                let media = record.media_id.ok_or(Error::InvalidImage)?;
+                let changed = db.execute(
+                    "INSERT INTO rental_photos(asset,media_id)
+                     SELECT id,?3 FROM rental_assets WHERE server=?1 AND id=?2
+                     ON CONFLICT(asset) DO UPDATE SET media_id=excluded.media_id",
+                    params![record.server, card, media.to_string()],
+                )?;
+                if changed != 1 {
+                    return Err(Error::InvalidEntry);
+                }
+            }
+            Some(_) => return Err(Error::InvalidEntry),
+            None => {
+                db.execute("DELETE FROM rental_photos WHERE asset=?1", [card])?;
+            }
+        }
+        return Ok(());
+    }
     if let Some(record) = record {
         let Some(media) = record.media_id else {
             return Err(Error::InvalidImage);

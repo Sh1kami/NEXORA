@@ -50,7 +50,7 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
             time.sleep(0.8)
         db=work/'nexora-data'/'ledger.sqlite3'
         with closing(sqlite3.connect(db)) as conn:
-            assert conn.execute('PRAGMA user_version').fetchone()==(19,)
+            assert conn.execute('PRAGMA user_version').fetchone()==(20,)
             assert conn.execute('PRAGMA integrity_check').fetchone()==('ok',)
             if mode=='upgrade':
                 assert conn.execute('SELECT balance FROM accounts WHERE id=?',(identifier,)).fetchone()==(500,)

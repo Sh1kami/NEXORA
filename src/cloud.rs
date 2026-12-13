@@ -103,6 +103,8 @@ pub struct Identity {
     pub owner: Uuid,
     pub nickname: String,
     pub server: String,
+    #[serde(default)]
+    pub rental_sync: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -242,7 +244,7 @@ impl Api {
     }
 
     pub fn pull(&self, nick: &str, secret: &Secret, cursor: u64) -> Result<Pull> {
-        parse_ok(self.post("pull", nick, secret, serde_json::json!({ "after": cursor }))?)
+        parse_ok(self.post("pull", nick, secret, serde_json::json!({ "after": cursor, "rental_sync": true }))?)
     }
 
     pub fn push(
@@ -435,8 +437,15 @@ pub struct Directory {
 
 pub type Privacy = std::collections::BTreeMap<String, bool>;
 
+fn hidden_qa(nickname: &str) -> bool {
+    nickname.trim().to_ascii_lowercase().starts_with("nexora_qa_")
+}
+
 impl crate::Ledger {
     pub fn public_goal_image(&self, player: &str, goal: Uuid) -> Result<Vec<u8>> {
+        if hidden_qa(player) {
+            return Err(CloudError::Rejected);
+        }
         let auth = self.cloud_credentials()?.ok_or(CloudError::Unauthorized)?;
         let api = Api::new(&auth.profile.endpoint)?;
         let reply = api.post(
@@ -457,10 +466,12 @@ impl crate::Ledger {
     ) -> Result<Directory> {
         let auth = self.cloud_credentials()?.ok_or(CloudError::Unauthorized)?;
         let api = Api::new(&auth.profile.endpoint)?;
-        parse_ok(api.post(
+        let mut directory: Directory = parse_ok(api.post(
             if rank.is_some() { "rankings" } else { "players" }, &auth.profile.nickname, &auth.secret,
             serde_json::json!({ "metric": rank, "server": server, "period": period, "offset": offset }),
-        )?)
+        )?)?;
+        directory.players.retain(|player| !hidden_qa(&player.nickname));
+        Ok(directory)
     }
 
     pub fn public_privacy(&self, options: Option<Privacy>) -> Result<Privacy> {

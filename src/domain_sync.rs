@@ -74,6 +74,14 @@ struct FarmData {
     entries: Vec<String>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct RentalAssetData {
+    server: String,
+    title: String,
+    category: String,
+    value: String,
+}
+
 pub fn deposit_snapshot(db: &Connection, account: &str) -> Result<Option<DepositData>> {
     Ok(db
         .query_row(
@@ -109,6 +117,19 @@ pub fn apply_deposit(tx: &Transaction<'_>, id: &str, deposit: DepositData) -> Re
 
 pub fn snapshot(db: &Connection, entity: &str, id: &str) -> Result<Value> {
     let data = match entity {
+        "rentalAssets" => {
+            let asset = db.query_row(
+                "SELECT server,title,category,value FROM rental_assets WHERE id=?1",
+                [id],
+                |row| Ok(RentalAssetData {
+                    server: row.get(0)?,
+                    title: row.get(1)?,
+                    category: row.get(2)?,
+                    value: row.get::<_, i64>(3)?.to_string(),
+                }),
+            )?;
+            serde_json::to_value(asset)
+        }
         "goals" => {
             let row = db.query_row(
                 "SELECT server,name,price,created,purchase_entry,description,category,priority,primary_goal,
@@ -219,6 +240,21 @@ fn links(db: &Connection, query: &str, id: &str) -> Result<Vec<String>> {
 
 pub fn apply(tx: &Transaction<'_>, entity: &str, id: &str, value: Value) -> Result<()> {
     let changed = match entity {
+        "rentalAssets" => {
+            let asset: RentalAssetData =
+                serde_json::from_value(value).map_err(|_| CloudError::InvalidResponse)?;
+            check_text(&asset.server, &asset.title)?;
+            let value = amount(&asset.value)?;
+            if asset.title.chars().count() > 128 || asset.category.chars().count() > 80 || value < 0 {
+                return Err(CloudError::InvalidResponse);
+            }
+            tx.execute(
+                "INSERT INTO rental_assets(id,server,title,category,value) VALUES (?1,?2,?3,?4,?5)
+                 ON CONFLICT(id) DO UPDATE SET title=excluded.title,category=excluded.category,value=excluded.value
+                 WHERE rental_assets.server=excluded.server",
+                params![id, asset.server, asset.title, asset.category, value],
+            )?
+        }
         "goals" => {
             let goal: GoalData =
                 serde_json::from_value(value).map_err(|_| CloudError::InvalidResponse)?;

@@ -1,5 +1,6 @@
 """Exercise an authorized deployment with isolated NEXORA_QA_ profiles."""
 import argparse
+from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
@@ -75,7 +76,8 @@ def main():
             raise RuntimeError("Request to deployment failed or timed out") from None
 
     health = request()
-    expect(health == {"ok": True, "version": 1}, "anonymous health")
+    expect(health.get("ok") is True and health.get("version") == 1, "anonymous health")
+    expect(health.get("hidden_qa_profiles") is True, "deploy QA visibility protection before writing")
     suffix = secrets.token_hex(5)
     server = f"NEXORA_QA_{suffix}"
     a = {"nickname": f"NEXORA_QA_A_{suffix}", "server": server, "secret": secrets.token_hex(32)}
@@ -174,17 +176,14 @@ def main():
             result = push(a, candidate)
         expect(result.get("error") == "invalid_stock", "reject competing sale after stock is spent")
 
-    visible_metrics = {"capital": True, "trade": True}
+    visible_metrics = {"capital": True, "trade": True, "achievements": True}
     try:
         for player in (a, b):
             expect(request("privacy_set", **player, options=visible_metrics).get("ok"),
                    "opt in isolated ranking fixture")
-        ranks = request("rankings", **a, metric="capital", period="all")
-        expect(ranks.get("ok") and
-               [(row["nickname"], row["stats"]["capital"]) for row in ranks["players"]] ==
-               [(b["nickname"], "9232379236109516801"), (a["nickname"], "9232379236109516800")],
-               "rank exact wide capitals one unit apart")
-        expect(ranks["players"][1]["stats"]["trade"] == "3976927963145224196", "report exact FIFO profit")
+        for metric in visible_metrics:
+            ranks = request("rankings", **a, metric=metric, period="all")
+            expect(ranks.get("ok") and not ranks["players"], f"hide QA profiles from {metric} rankings")
     finally:
         for player in (a, b):
             expect(request("privacy_set", **player, options={}).get("ok"), "remove QA metrics from rankings")
@@ -212,6 +211,8 @@ def check_photos(request, push, entity, a, b):
     expect(request("image_put", **a, id=media, data=jpeg).get("ok"), "retry the same image upload")
     expect(request("image_get", **a, id=media).get("data") == jpeg, "download exact photo bytes")
     expect(request("image_get", **b, id=media).get("error") == "missing_image", "isolate image by owner")
+    directory = request("players", **b)
+    expect(directory.get("ok") and not directory["players"], "hide QA profiles from the directory")
     goal = entity("goals", name="NEXORA QA goal", price="900", is_public=False,
                   public_photo=True, public_media=media)
     photo = {**entity("images", entity="goal", media_id=media), "id": goal["id"]}
@@ -224,12 +225,24 @@ def check_photos(request, push, entity, a, b):
            "private goals never expose their photos")
     public = {**goal, "base": goal_batch["revision"], "data": {**goal["data"], "is_public": True}}
     published = push(a, public)
-    expect(published.get("ok"), "publish the test goal with an explicitly allowed photo")
+    expect(published.get("ok"), "save explicit photo consent on an isolated QA goal")
     try:
-        expect(request("public_goal_image", **b, player=a["nickname"], goal=goal["id"]).get("data") == jpeg,
-               "load the explicitly published photo")
+        expect(request("public_goal_image", **b, player=a["nickname"], goal=goal["id"]).get("error") == "missing_image",
+               "hide QA photos even with explicit public consent")
     finally:
         expect(push(a, {**goal, "base": published["revision"]}).get("ok"), "hide the QA goal again")
+    next_id = str(uuid.uuid4())
+    raw = b64decode(jpeg)
+    replacement = b64encode(raw[:2] + b"\xff\xfe\x00\x04QA" + raw[2:]).decode()
+    expect(request("image_put", **a, id=media, data=replacement).get("error") == "image_id_reused",
+           "reject different content under an existing photo ID")
+    expect(request("image_put", **a, id=next_id, data=replacement).get("ok"), "upload replacement")
+    changed = push(a, {**photo, "base": goal_batch["revision"],
+                       "data": {**photo["data"], "media_id": next_id}})
+    expect(changed.get("ok") and request("image_get", **a, id=next_id).get("data") == replacement,
+           "download the replacement photo by its exact ID")
+    deleted = push(a, {**photo, "base": changed["revision"], "deleted": True})
+    expect(deleted.get("ok"), "append a photo deletion without changing journal revisions")
 
 if __name__ == "__main__":
     try:

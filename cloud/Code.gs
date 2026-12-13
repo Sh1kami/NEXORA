@@ -8,10 +8,15 @@ const MAX_BATCH = 100;
 const PAGE_SIZE = 30;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SECRET = /^[a-f0-9]{64}$/;
+const RENTAL_ENTITIES = new Set(['rentalAssets', 'rentalPhotos']);
 const PRIVATE_ENTITIES = new Set([
   'accounts', 'transactions', 'goals', 'trades', 'farmSessions',
   'categories', 'achievements', 'settings', 'images'
-]);
+].concat(Array.from(RENTAL_ENTITIES)));
+
+function hiddenQa_(nicknameKey) {
+  return nicknameKey.startsWith('nick:nexora_qa_');
+}
 
 // Run interactively from the Apps Script project bound to the private spreadsheet.
 function initialize() {
@@ -45,7 +50,7 @@ function initialize() {
 }
 
 function doGet() {
-  return response_({ ok: true, version: API_VERSION });
+  return response_({ ok: true, version: API_VERSION, rental_sync: true, hidden_qa_profiles: true });
 }
 
 function doPost(event) {
@@ -101,7 +106,7 @@ function dispatch_(db, request) {
     const owner = Utilities.getUuid();
     users.appendRow([nicknameKey, JSON.stringify(nickname), JSON.stringify(server), owner, "sha256:" + hash]);
     SpreadsheetApp.flush();
-    return { ok: true, owner, nickname, server };
+    return { ok: true, owner, nickname, server, rental_sync: true };
   }
   if (!person || !equalDigest_("sha256:" + hash, person[4])) {
     return { ok: false, error: request.action === 'register' ? 'nickname_unavailable' : 'unauthorized' };
@@ -109,7 +114,7 @@ function dispatch_(db, request) {
   const owner = person[3];
   if (!permit_('account:' + owner, 120)) return { ok: false, error: 'quota' };
   if (request.action === 'register' || request.action === 'authenticate') {
-    return { ok: true, owner, nickname: JSON.parse(person[1]), server: JSON.parse(person[2]) };
+    return { ok: true, owner, nickname: JSON.parse(person[1]), server: JSON.parse(person[2]), rental_sync: true };
   }
   if (request.action === 'rotate_key') {
     if (typeof request.next_secret !== 'string' || !SECRET.test(request.next_secret)
@@ -138,7 +143,7 @@ function dispatch_(db, request) {
   if (request.action === 'players' || request.action === 'rankings') {
     return publicDirectory_(db, users, log, owner, request);
   }
-  if (request.action === 'pull') return pull_(log, owner, request.after);
+  if (request.action === 'pull') return pull_(log, owner, request.after, request.rental_sync === true);
   if (request.action === 'push') return push_(log, owner, request);
   return { ok: false, error: 'unknown_action' };
 }
@@ -306,7 +311,7 @@ function verifyV8Compatibility() {
   console.log('PASS Apps Script V8: точная арифметика, FIFO, комиссия и сравнение рейтингов.');
 }
 
-function pull_(log, owner, after) {
+function pull_(log, owner, after, rentalSync) {
   if (!Number.isSafeInteger(after) || after < 0) {
     return { ok: false, error: 'invalid_cursor' };
   }
@@ -317,7 +322,9 @@ function pull_(log, owner, after) {
   const batches = [];
   rows.forEach((row, offset) => {
     if (row[0] === owner) {
-      batches.push({ revision: after + offset + 1, batch: row[1], changes: JSON.parse(row[3]) });
+      let changes = JSON.parse(row[3]);
+      if (!rentalSync) changes = changes.filter(change => !RENTAL_ENTITIES.has(change.entity));
+      if (changes.length) batches.push({ revision: after + offset + 1, batch: row[1], changes });
     }
   });
   const cursor = after + count;
@@ -415,7 +422,7 @@ function publicGoalImage_(db, users, log, request) {
   const name = typeof request.player !== 'string' ? '' : request.player.normalize('NFKC').trim().toLowerCase();
   if (!UUID.test(goal) || !name || name.length > 64) return { ok: false, error: 'missing_image' };
   const person = users.find(row => row[0] === 'nick:' + name);
-  if (!person) return { ok: false, error: 'missing_image' };
+  if (!person || hiddenQa_(person[0])) return { ok: false, error: 'missing_image' };
   const player = { server: JSON.parse(person[2]), entities: new Map() };
   collectPublicState_(log, new Map([[person[3], player]]));
   const goalEntry = player.entities.get('goals/' + goal);
@@ -439,7 +446,7 @@ function publicDirectory_(db, users, log, owner, request) {
   if (ranking && !PUBLIC_METRICS.includes(metric)) return { ok: false, error: 'invalid_metric' };
   const offset = request.offset === undefined ? 0 : request.offset;
   if (!Number.isSafeInteger(offset) || offset < 0) return { ok: false, error: 'invalid_cursor' };
-  const directory = rows_(users, 5).map(row => ({
+  const directory = rows_(users, 5).filter(row => !hiddenQa_(row[0])).map(row => ({
     nickname: JSON.parse(row[1]), server: JSON.parse(row[2]), owner: row[3], entities: new Map(),
   })).filter(player => !serverFilter || player.server.toLowerCase() === serverFilter);
   const profileSheet = db.getSheetByName('PublicProfiles');

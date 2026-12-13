@@ -140,7 +140,7 @@ pub struct Ledger {
 
 impl Ledger {
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
-        const SCHEMA_VERSION: i64 = 19;
+        const SCHEMA_VERSION: i64 = 20;
         let path = path.as_ref();
         let mut db = Connection::open(path)?;
         db.create_scalar_function(
@@ -222,6 +222,9 @@ impl Ledger {
         }
         if version < 19 {
             tx.execute_batch(include_str!("schema_v19.sql"))?;
+        }
+        if version < 20 {
+            tx.execute_batch(include_str!("schema_v20.sql"))?;
         }
         tx.commit()?;
         let root = path.is_file().then(|| {

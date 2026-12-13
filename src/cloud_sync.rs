@@ -81,11 +81,11 @@ impl Ledger {
         let mut refreshed = false;
 
         for _ in 0..4 {
-            let Some((id, pending)) = self.pending_batch()? else {
+            let Some((id, pending)) = self.pending_batch(identity.rental_sync)? else {
                 break;
             };
             let changes: Vec<_> = pending.iter().map(|queued| queued.change.clone()).collect();
-            if changes.first().is_some_and(|row| row.entity == "images") {
+            if changes.first().is_some_and(|row| is_photo(&row.entity)) {
                 let upload = (|| -> Result<()> {
                     let root = self.root.as_ref().ok_or(CloudError::InvalidResponse)?;
                     for change in &changes {
@@ -221,7 +221,7 @@ impl Ledger {
         Ok(status)
     }
 
-    fn pending_batch(&mut self) -> Result<Option<(Uuid, Vec<Queued>)>> {
+    fn pending_batch(&mut self, rental_sync: bool) -> Result<Option<(Uuid, Vec<Queued>)>> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -233,9 +233,13 @@ impl Ledger {
             )
             .optional()?;
         if let Some((id, payload)) = pending {
+            let queued: Vec<Queued> = serde_json::from_str(&payload).map_err(|_| CloudError::InvalidResponse)?;
+            if !rental_sync && queued.iter().any(|row| is_rental(&row.change.entity)) {
+                return Ok(None);
+            }
             return Ok(Some((
                 Uuid::parse_str(&id).map_err(|_| CloudError::InvalidResponse)?,
-                serde_json::from_str(&payload).map_err(|_| CloudError::InvalidResponse)?,
+                queued,
             )));
         }
         let mut queued = Vec::new();
@@ -246,16 +250,19 @@ impl Ledger {
                  FROM sync_queue q LEFT JOIN sync_heads h ON h.entity=q.entity AND h.id=q.id
                  LEFT JOIN sync_conflicts c ON c.entity=q.entity AND c.id=q.id
                  LEFT JOIN entries e ON q.entity='transactions' AND e.id=q.id
-                 WHERE c.id IS NULL
-                 ORDER BY CASE q.entity WHEN 'accounts' THEN 1 WHEN 'transactions' THEN 2 WHEN 'images' THEN 4 ELSE 3 END,
+                 WHERE c.id IS NULL AND (?1 OR q.entity NOT IN ('rentalAssets','rentalPhotos'))
+                   AND (q.entity<>'rentalPhotos' OR EXISTS(
+                         SELECT 1 FROM sync_heads WHERE entity='rentalAssets' AND id=q.id))
+                 ORDER BY CASE WHEN q.entity='accounts' THEN 1 WHEN q.entity='transactions' THEN 2
+                               WHEN q.entity IN ('images','rentalPhotos') THEN 4 ELSE 3 END,
                     q.entity,e.date,q.id LIMIT 50",
             )?;
-            let mut rows = statement.query([])?;
+            let mut rows = statement.query([rental_sync])?;
             while let Some(row) = rows.next()? {
                 let entity: String = row.get(0)?;
                 let id: String = row.get(1)?;
                 if queued.first().is_some_and(|first: &Queued| {
-                    (first.change.entity == "images") != (entity == "images")
+                    is_photo(&first.change.entity) != is_photo(&entity)
                 }) {
                     break;
                 }
@@ -574,8 +581,8 @@ fn snapshot(tx: &Connection, entity: &str, id: &str) -> Result<(bool, serde_json
             )?;
             (false, serde_json::to_value(data))
         }
-        "images" => {
-            let photo = photos::ref_snapshot(tx, id)?;
+        "images" | "rentalPhotos" => {
+            let photo = photos::ref_snapshot(tx, id, entity == "rentalPhotos")?;
             (photo.media_id.is_none(), serde_json::to_value(photo))
         }
         _ => return domain_sync::snapshot(tx, entity, id).map(|value| (false, value)),
@@ -649,7 +656,7 @@ fn apply(tx: &Transaction<'_>, change: &Change, revision: u64) -> Result<()> {
             }
         }
         "transactions" => apply_entry(tx, change, &id)?,
-        "images" => photos::apply_ref(tx, &id, photo_ref(change)?)?,
+        "images" | "rentalPhotos" => photos::apply_ref(tx, &id, photo_ref(change)?, change.entity == "rentalPhotos")?,
         _ if !change.deleted => domain_sync::apply(
             tx,
             &change.entity,
@@ -670,12 +677,51 @@ fn apply(tx: &Transaction<'_>, change: &Change, revision: u64) -> Result<()> {
 }
 
 fn photo_ref(change: &Change) -> Result<Option<photos::PhotoRef>> {
-    if change.entity != "images" || change.deleted {
+    if !is_photo(&change.entity) || change.deleted {
         return Ok(None);
     }
     serde_json::from_value(change.data.clone().ok_or(CloudError::InvalidResponse)?)
         .map(Some)
         .map_err(|_| CloudError::InvalidResponse)
+}
+
+fn is_photo(entity: &str) -> bool {
+    matches!(entity, "images" | "rentalPhotos")
+}
+
+fn is_rental(entity: &str) -> bool {
+    matches!(entity, "rentalAssets" | "rentalPhotos")
+}
+
+#[cfg(test)]
+#[test]
+fn rental_asset_precedes_its_photo_and_deletion_replays() -> Result<()> {
+    let mut sender = Ledger::open(":memory:")?;
+    let mut receiver = Ledger::open(":memory:")?;
+    let asset = sender.add_rental_asset("QA", "Garage", "Property", 250_000)?;
+    let media = Uuid::new_v4();
+    sender.db.execute(
+        "INSERT INTO rental_photos(asset,media_id) VALUES (?1,?2)",
+        params![asset, media.to_string()],
+    )?;
+    assert!(sender.pending_batch(false)?.is_none());
+    let mut replay = |sender: &mut Ledger, expected: &str, revision| -> Result<()> {
+        let (id, batch) = sender.pending_batch(true)?.expect("batch");
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].change.entity, expected);
+        let tx = receiver.db.transaction()?;
+        apply(&tx, &batch[0].change, revision)?;
+        tx.commit()?;
+        sender.ack_cloud_batch(id, &batch, revision)
+    };
+    replay(&mut sender, "rentalAssets", 1)?;
+    replay(&mut sender, "rentalPhotos", 2)?;
+    sender.db.execute("DELETE FROM rental_photos WHERE asset=?1", [&asset])?;
+    replay(&mut sender, "rentalPhotos", 3)?;
+    assert_eq!(receiver.rental_assets("QA")?[0].value, 250_000);
+    assert_eq!(receiver.photo_id("QA", "rental", &asset)?, None);
+    assert_eq!(receiver.sync_status()?.pending, 0);
+    Ok(())
 }
 
 fn apply_entry(tx: &Transaction<'_>, change: &Change, id: &str) -> Result<()> {
@@ -820,7 +866,7 @@ mod tests {
         };
         first.purchase_stock(&operation, "Диски", 400_000)?;
         for revision in 1..=2 {
-            let (batch, pending) = first.pending_batch()?.unwrap();
+            let (batch, pending) = first.pending_batch(true)?.unwrap();
             let tx = second.db.transaction()?;
             for item in &pending {
                 apply(&tx, &item.change, revision)?;
@@ -831,10 +877,10 @@ mod tests {
         operation.date = 200;
         operation.id = Uuid::new_v4();
         first.sell_stock(&operation, 500_000, 100, 400_000, "")?;
-        let (winner_batch, winner) = first.pending_batch()?.unwrap();
+        let (winner_batch, winner) = first.pending_batch(true)?.unwrap();
         operation.id = Uuid::new_v4();
         second.sell_stock(&operation, 550_000, 0, 400_000, "")?;
-        let (loser_batch, loser) = second.pending_batch()?.unwrap();
+        let (loser_batch, loser) = second.pending_batch(true)?.unwrap();
         let bonus = Entry {
             id: Uuid::new_v4(),
             server: "QA",
@@ -854,7 +900,7 @@ mod tests {
         assert_eq!(conflicts.len(), 1);
         assert!(conflicts[0].1.contains("Диски"));
         assert_eq!(second.sync_status()?.blocked, 0);
-        let (next, pending) = second.pending_batch()?.unwrap();
+        let (next, pending) = second.pending_batch(true)?.unwrap();
         assert_ne!(next, loser_batch);
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].change.id, bonus.id);
@@ -900,12 +946,12 @@ mod tests {
             comment: "",
         };
         ledger.post(&entry)?;
-        let (batch, queued) = ledger.pending_batch()?.unwrap();
+        let (batch, queued) = ledger.pending_batch(true)?.unwrap();
         ledger.revise_entry("QA", entry.id, 1, Some((750, "", "")))?;
-        assert_eq!(ledger.pending_batch()?.unwrap().0, batch);
+        assert_eq!(ledger.pending_batch(true)?.unwrap().0, batch);
         ledger.ack_cloud_batch(batch, &queued, 1)?;
         assert_eq!(ledger.sync_status()?.pending, 1);
-        let (_, next) = ledger.pending_batch()?.unwrap();
+        let (_, next) = ledger.pending_batch(true)?.unwrap();
         assert_eq!(next[0].change.base, 1);
         assert_eq!(ledger.balance("QA", &bank)?, 750);
         Ok(())
@@ -1002,7 +1048,7 @@ mod restoration_tests {
             },
         )?;
         first.change_farm_state("QA", &farm, FarmState::Finished, 3601, Some(300))?;
-        let (_, queued) = first.pending_batch()?.unwrap();
+        let (_, queued) = first.pending_batch(true)?.unwrap();
 
         let mut restored = Ledger::open(":memory:")?;
         let tx = restored.db.transaction()?;

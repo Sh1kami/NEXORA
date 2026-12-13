@@ -82,6 +82,7 @@ function fixture(options = {}) {
     return JSON.parse(context.doPost({ postData: { contents: JSON.stringify({ action, version: 1, ...fields }) } }));
   }
   call.context = context;
+  call.files = files;
   return call;
 }
 
@@ -208,11 +209,54 @@ test('private image upload is idempotent and cannot be read by another account',
   const data = Buffer.from([255,216,1,255,217]).toString('base64');
   assert.equal(call('image_put', { ...alice, id, data }).ok, true);
   assert.equal(call('image_put', { ...alice, id, data }).ok, true);
+  assert.equal(call.files.size, 1);
   const different = Buffer.from([255,216,2,255,217]).toString('base64');
   assert.equal(call('image_put', { ...alice, id, data: different }).error, 'image_id_reused');
   assert.deepEqual(call('image_get', { ...alice, id }), { ok: true, data });
   assert.equal(call('image_get', { ...bob, id }).error, 'missing_image');
   assert.equal(call('image_put', { ...bob, id, data: 'dGVzdA==' }).error, 'invalid_image');
+});
+
+test('QA accounts stay out of public routes even with opt-in and explicit photo consent', () => {
+  const call = fixture();
+  const qa = { ...alice, nickname: 'NeXoRa_QA_Photo' };
+  const goal = randomUUID();
+  const media = randomUUID();
+  assert.equal(call('register', qa).rental_sync, true);
+  assert.ok(call('register', bob).ok);
+  assert.ok(call('privacy_set', { ...qa, options: { achievements: true, capital: true } }).ok);
+  assert.ok(call('image_put', { ...qa, id: media, data: '/9j/2Q==' }).ok);
+  assert.ok(call('push', { ...qa, batch: randomUUID(), changes: [
+    { entity: 'goals', id: goal, base: 0, deleted: false, data: {
+      server: qa.server, name: 'QA', is_public: true, public_photo: true, public_media: media,
+    } },
+    { entity: 'images', id: goal, base: 0, deleted: false, data: {
+      server: qa.server, entity: 'goal', media_id: media,
+    } },
+  ] }).ok);
+  assert.deepEqual(call('players', bob).players.map(player => player.nickname), [bob.nickname]);
+  for (const metric of ['achievements', 'capital']) {
+    assert.deepEqual(call('rankings', { ...bob, metric }).players, []);
+  }
+  assert.equal(call('public_goal_image', { ...bob, player: qa.nickname, goal }).error, 'missing_image');
+  assert.equal(call('image_get', { ...qa, id: media }).data, '/9j/2Q==');
+});
+
+test('legacy clients advance past rental records without receiving unsupported entities', () => {
+  const call = fixture();
+  assert.ok(call('register', alice).ok);
+  const id = randomUUID();
+  const asset = { entity: 'rentalAssets', id, base: 0, deleted: false, data: { server: 'Alpha', title: 'QA' } };
+  const photo = { entity: 'rentalPhotos', id, base: 0, deleted: false, data: { server: 'Alpha', media_id: randomUUID() } };
+  const account = { entity: 'accounts', id: randomUUID(), base: 0, deleted: false, data: { server: 'Alpha' } };
+  assert.ok(call('push', { ...alice, batch: randomUUID(), changes: [asset, account] }).ok);
+  assert.ok(call('push', { ...alice, batch: randomUUID(), changes: [photo] }).ok);
+  const legacy = call('pull', { ...alice, after: 0 });
+  assert.equal(legacy.cursor, 2);
+  assert.deepEqual(legacy.batches.map(batch => batch.changes), [[account]]);
+  const current = call('pull', { ...alice, after: 0, rental_sync: true });
+  assert.equal(current.cursor, legacy.cursor);
+  assert.deepEqual(current.batches.map(batch => batch.changes), [[asset, account], [photo]]);
 });
 
 test('changing the key revokes the old credential and preserves ownership', () => {
