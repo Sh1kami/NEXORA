@@ -1,6 +1,7 @@
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use nexora::{photos, Ledger};
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::mpsc::{self, Receiver, TryRecvError},
     time::Duration,
@@ -31,11 +32,66 @@ pub struct PhotoPanel {
     texture: Option<TextureHandle>,
     message: String,
     enlarged: bool,
+    thumbnails: HashMap<uuid::Uuid, TextureHandle>,
 }
 
 impl PhotoPanel {
     pub fn use_database(&mut self, path: PathBuf) {
         self.database = Some(path);
+    }
+
+    pub fn thumbnail(
+        &mut self,
+        ui: &mut egui::Ui,
+        ledger: &Ledger,
+        server: &str,
+        entity: &str,
+        card: &str,
+    ) -> egui::Response {
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(66.0, 52.0), egui::Sense::click());
+        ui.painter()
+            .rect_filled(rect, 9, egui::Color32::from_rgb(49, 53, 72));
+        if self.thumbnails.len() >= 96 {
+            self.thumbnails.clear();
+        }
+        let image = (|| {
+            let root = self.database.as_ref()?.parent()?;
+            let id = ledger.photo_id(server, entity, card).ok().flatten()?;
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.thumbnails.entry(id) {
+                let rgba = photos::read_photo(root, id)
+                    .ok()?
+                    .thumbnail(132, 104)
+                    .into_rgba8();
+                let image = ColorImage::from_rgba_unmultiplied(
+                    [rgba.width() as usize, rgba.height() as usize],
+                    rgba.as_raw(),
+                );
+                entry.insert(
+                    ui.ctx()
+                        .load_texture(id.to_string(), image, TextureOptions::LINEAR),
+                );
+            }
+            self.thumbnails.get(&id).cloned()
+        })();
+        if let Some(image) = image {
+            let size = image.size_vec2();
+            let fit = (rect.width() / size.x).min(rect.height() / size.y);
+            ui.painter().image(
+                image.id(),
+                egui::Rect::from_center_size(rect.center(), size * fit),
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        } else {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Фото",
+                egui::FontId::proportional(12.0),
+                super::theme::MUTED,
+            );
+        }
+        response
     }
 
     pub fn open(&mut self, server: &str, entity: &'static str, id: &str, title: &str) {

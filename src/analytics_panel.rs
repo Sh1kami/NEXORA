@@ -65,7 +65,7 @@ impl Analytics {
         farm: &[FarmSession],
         now: i64,
     ) {
-        ui.heading("Аналитика");
+        super::components::title(ui, "Аналитика", 28.0);
         ui.horizontal_wrapped(|ui| {
             for (period, label) in [
                 (Period::Today, "Сегодня"),
@@ -169,7 +169,9 @@ impl Analytics {
                 ui.colored_label(*color, *name);
             }
         });
-        chart_lines(ui, &self.days, lines);
+        super::components::glass(ui, ui.available_width(), 263.0, false, |ui| {
+            chart_lines(ui, &self.days, lines)
+        });
         if let Some(best) = self
             .days
             .iter()

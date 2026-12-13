@@ -90,12 +90,22 @@ impl Players {
     pub fn show(&mut self, ui: &mut egui::Ui, ranking: bool) {
         self.poll(ui.ctx());
         let mut photo_request = None;
-        ui.heading(if ranking {
-            "Рейтинги"
-        } else {
-            "Игроки"
-        });
-        ui.label("Данные внесены игроками вручную.");
+        super::components::title(
+            ui,
+            if ranking {
+                "Рейтинги"
+            } else {
+                "Игроки"
+            },
+            28.0,
+        );
+        super::components::text(
+            ui,
+            "Данные внесены игроками вручную.",
+            13.0,
+            super::theme::MUTED,
+        );
+        ui.add_space(7.0);
         ui.horizontal_wrapped(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.server).hint_text("Все серверы"));
             if ranking {
@@ -138,7 +148,7 @@ impl Players {
                 ui.label("По выбранным условиям игроков нет.");
             }
             for (index, player) in directory.players.iter().enumerate() {
-                ui.group(|ui| {
+                super::components::glass(ui, ui.available_width(), 82.0, false, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         if ranking {
                             ui.label((self.offset + index + 1).to_string());

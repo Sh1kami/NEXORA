@@ -1,4 +1,4 @@
-use super::{dashboard, App, Mode, Page};
+use super::{components as design, dashboard, theme, App, Mode, Page};
 use eframe::egui;
 use nexora::{Entry, FarmState, Kind};
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ pub struct Helper {
     pub previous_widgets: Option<bool>,
     pub hotkey_error: bool,
     pub quick: bool,
+    pub settings_open: bool,
     pub open_focus: bool,
     notice: Option<(String, Instant)>,
     submit: Option<Mode>,
@@ -42,6 +43,7 @@ impl Helper {
             previous_widgets: None,
             hotkey_error: false,
             quick: false,
+            settings_open: false,
             open_focus: false,
             notice: None,
             submit: None,
@@ -77,56 +79,95 @@ impl Helper {
 
 impl App {
     pub fn game_settings(&mut self, ui: &mut egui::Ui) {
-        ui.collapsing("Игровой помощник Windows", |ui| {
-            ui.label(if self.game.running { "Игровой клиент обнаружен" } else { "Игровой клиент не запущен" });
-            let mut processes = self.game.processes.clone();
-            let changed = ui.add(egui::TextEdit::singleline(&mut processes)
-                .hint_text("Имена EXE через запятую")).changed();
-            let mut shortcut = self.game.shortcut.clone();
-            let changed_key = ui.horizontal(|ui| {
-                ui.label("Горячая клавиша Alt +");
-                ui.add(egui::TextEdit::singleline(&mut shortcut).char_limit(1).desired_width(32.0))
-                    .changed()
-            }).inner;
-            shortcut.make_ascii_uppercase();
-            if changed_key && shortcut.bytes().all(|key| key.is_ascii_uppercase()) {
-                if let Err(error) = self.ledger.set_local_setting("game_hotkey", &shortcut) {
-                    self.status = error.to_string();
-                } else {
-                    self.game.shortcut = shortcut;
-                    self.game.hotkey_error = false;
-                }
-            }
-            if changed && processes.len() <= 4096 {
-                if let Err(error) = self.ledger.set_local_setting("game_processes", &processes) {
-                    self.status = error.to_string();
-                } else {
-                    self.game.processes = processes;
-                }
-            }
-            if (changed || changed_key) && self.game.worker.is_some() {
-                self.game.worker.as_ref().unwrap().reconfigure(self.game.options());
-            }
-            if self.game.hotkey_error {
-                ui.label("Windows не зарегистрировала эту комбинацию. Выберите другую букву.");
-            }
-            if ui.checkbox(&mut self.game.widgets, "Показывать выбранные виджеты при запуске игры").changed() {
-                if let Err(error) = self.ledger.set_local_setting("game_widgets", if self.game.widgets { "1" } else { "0" }) {
-                    self.game.widgets = !self.game.widgets;
-                    self.status = error.to_string();
-                }
-            }
-            if ui.checkbox(&mut self.game.notices, "Уведомлять о запуске и выходе из игры").changed() {
-                if let Err(error) = self.ledger.set_local_setting("game_notices", if self.game.notices { "1" } else { "0" }) {
-                    self.game.notices = !self.game.notices;
-                    self.status = error.to_string();
-                }
-            }
-            if ui.button("Быстрое меню").clicked() {
-                self.game.toggle_quick();
-            }
-            ui.label("В оконном и безрамочном режимах Windows показывает меню поверх игры. Для эксклюзивного полноэкранного режима переключитесь в окно или откройте NEXORA через трей.");
+        if design::action(ui, "Настройки игрового помощника", false, 228.0).clicked()
+        {
+            self.game.settings_open = true;
+        }
+    }
+
+    fn game_settings_body(&mut self, ui: &mut egui::Ui) {
+        design::title(ui, "Игровой помощник", 24.0);
+        ui.label(if self.game.running {
+            "Игровой клиент обнаружен"
+        } else {
+            "Игровой клиент не запущен"
         });
+        let mut processes = self.game.processes.clone();
+        let changed = ui
+            .add(egui::TextEdit::singleline(&mut processes).hint_text("Имена EXE через запятую"))
+            .changed();
+        let mut shortcut = self.game.shortcut.clone();
+        let changed_key = ui
+            .horizontal(|ui| {
+                ui.label("Горячая клавиша Alt +");
+                ui.add(
+                    egui::TextEdit::singleline(&mut shortcut)
+                        .char_limit(1)
+                        .desired_width(32.0),
+                )
+                .changed()
+            })
+            .inner;
+        shortcut.make_ascii_uppercase();
+        if changed_key && shortcut.bytes().all(|key| key.is_ascii_uppercase()) {
+            if let Err(error) = self.ledger.set_local_setting("game_hotkey", &shortcut) {
+                self.status = error.to_string();
+            } else {
+                self.game.shortcut = shortcut;
+                self.game.hotkey_error = false;
+            }
+        }
+        if changed && processes.len() <= 4096 {
+            if let Err(error) = self.ledger.set_local_setting("game_processes", &processes) {
+                self.status = error.to_string();
+            } else {
+                self.game.processes = processes;
+            }
+        }
+        if (changed || changed_key) && self.game.worker.is_some() {
+            self.game
+                .worker
+                .as_ref()
+                .unwrap()
+                .reconfigure(self.game.options());
+        }
+        if self.game.hotkey_error {
+            ui.label("Windows не зарегистрировала эту комбинацию. Выберите другую букву.");
+        }
+        if design::toggle(
+            ui,
+            "Показывать виджеты при запуске игры",
+            &mut self.game.widgets,
+        )
+        .changed()
+        {
+            if let Err(error) = self
+                .ledger
+                .set_local_setting("game_widgets", if self.game.widgets { "1" } else { "0" })
+            {
+                self.game.widgets = !self.game.widgets;
+                self.status = error.to_string();
+            }
+        }
+        if design::toggle(
+            ui,
+            "Уведомлять о запуске и выходе из игры",
+            &mut self.game.notices,
+        )
+        .changed()
+        {
+            if let Err(error) = self
+                .ledger
+                .set_local_setting("game_notices", if self.game.notices { "1" } else { "0" })
+            {
+                self.game.notices = !self.game.notices;
+                self.status = error.to_string();
+            }
+        }
+        if ui.button("Быстрое меню").clicked() {
+            self.game.toggle_quick();
+        }
+        ui.label("В оконном и безрамочном режимах Windows показывает меню поверх игры. Для эксклюзивного полноэкранного режима переключитесь в окно или откройте NEXORA через трей.");
     }
 
     pub fn handle_game_events(&mut self) {
@@ -171,12 +212,38 @@ impl App {
     }
 
     pub fn show_game_windows(&mut self, root: &egui::Context) {
+        if self.game.settings_open && !self.tray_hidden {
+            let response = egui::Modal::new(egui::Id::new("game_settings"))
+                .frame(design::dialog_frame())
+                .show(root, |ui| {
+                    ui.set_width((root.screen_rect().width().min(620.0) - 48.0).max(240.0));
+                    egui::ScrollArea::vertical()
+                        .max_height((root.screen_rect().height() - 110.0).max(110.0))
+                        .show(ui, |ui| {
+                            self.game_settings_body(ui);
+                            self.tray_option(ui);
+                            let done = design::action(ui, "Готово", true, 125.0).clicked();
+                            ui.add_space(5.0);
+                            done
+                        })
+                        .inner
+                });
+            if response.inner || response.should_close() {
+                self.game.settings_open = false;
+            }
+        }
         if self.game.quick {
             let mut action = None;
             let mut cancel = false;
             let viewport = egui::ViewportBuilder::default()
                 .with_title("NEXORA · Быстрое меню")
-                .with_inner_size([405.0, 265.0])
+                .with_inner_size(if self.game.submit.is_some() {
+                    [420.0, 330.0]
+                } else {
+                    [460.0, 390.0]
+                })
+                .with_decorations(false)
+                .with_transparent(true)
                 .with_resizable(false)
                 .with_taskbar(false)
                 .with_always_on_top();
@@ -187,88 +254,124 @@ impl App {
                     cancel = ctx.input(|input| {
                         input.viewport().close_requested() || input.key_pressed(egui::Key::Escape)
                     });
+                    let size = if self.game.submit.is_some() {
+                        egui::vec2(420.0, 330.0)
+                    } else {
+                        egui::vec2(460.0, 390.0)
+                    };
+                    if ctx.input(|input| {
+                        input
+                            .viewport()
+                            .inner_rect
+                            .is_some_and(|rect| (rect.size() - size).length() > 1.0)
+                    }) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                    }
                     if self.game.open_focus {
                         self.game.open_focus = false;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        super::theme::background(ui);
-                        let available: i128 = self
-                            .accounts
-                            .iter()
-                            .filter(|account| account.available)
-                            .map(|account| i128::from(account.balance))
-                            .sum();
-                        ui.heading(dashboard::money(available));
-                        if let Some(mode) = self.game.submit {
-                            ui.label(
-                                self.accounts
-                                    .iter()
-                                    .find(|account| account.id == self.source)
-                                    .map_or("Создайте счёт в NEXORA", |account| {
-                                        &account.name
-                                    }),
-                            );
-                            let amount = ui.add(
-                                egui::TextEdit::singleline(&mut self.game.amount)
-                                    .hint_text("Сумма"),
-                            );
-                            if self.game.amount.is_empty()
-                                && !ctx.memory(|memory| memory.focused().is_some())
-                            {
-                                amount.request_focus();
-                            }
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.game.category)
-                                    .hint_text("Категория"),
-                            );
-                            let mut categories = self
-                                .history
-                                .iter()
-                                .filter(|row| {
-                                    row.kind == if mode == Mode::Income { 2 } else { 3 }
-                                        && !row.category.is_empty()
-                                })
-                                .map(|row| row.category.as_str())
-                                .collect::<Vec<_>>();
-                            categories.sort_unstable();
-                            categories.dedup();
-                            ui.horizontal_wrapped(|ui| {
-                                for category in categories.into_iter().take(6) {
-                                    if ui.small_button(category).clicked() {
-                                        self.game.category = category.to_owned();
-                                    }
-                                }
-                            });
-                            if ui.button("Подтвердить").clicked()
-                                || ctx.input_mut(|input| {
-                                    input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-                                })
-                            {
-                                self.post_quick_operation(mode);
-                            }
-                            if ui.button("Назад").clicked() {
-                                self.game.submit = None;
-                            }
-                        } else {
-                            ui.horizontal_wrapped(|ui| {
-                                for (mode, label) in
-                                    [(Mode::Income, "Доход"), (Mode::Expense, "Расход")]
-                                {
-                                    if ui
-                                        .add_enabled(
-                                            !self.source.is_empty(),
-                                            egui::Button::new(label),
+                    egui::CentralPanel::default()
+                        .frame(overlay_frame())
+                        .show(ctx, |ui| {
+                            ui.horizontal(|ui| {
+                                design::text(ui, "NEXORA", 15.0, theme::ACCENT);
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        cancel |= design::window_button(
+                                            ui,
+                                            design::Icon::Close,
+                                            "Закрыть",
                                         )
-                                        .clicked()
-                                    {
-                                        self.game.submit = Some(mode);
-                                        self.game.operation = Uuid::new_v4();
-                                        self.game.amount.clear();
-                                        self.game.status.clear();
-                                    }
+                                        .clicked();
+                                    },
+                                );
+                            });
+                            if let Some(mode) = self.game.submit {
+                                design::title(
+                                    ui,
+                                    if mode == Mode::Expense {
+                                        "Быстрый расход"
+                                    } else {
+                                        "Быстрый доход"
+                                    },
+                                    23.0,
+                                );
+                            }
+                            let available: i128 = self
+                                .accounts
+                                .iter()
+                                .filter(|account| account.available)
+                                .map(|account| i128::from(account.balance))
+                                .sum();
+                            if self.game.submit.is_none() {
+                                design::text(ui, "Доступно", 13.0, theme::MUTED);
+                                design::title(ui, &dashboard::money(available), 29.0);
+                                ui.add_space(10.0);
+                            }
+                            if let Some(mode) = self.game.submit {
+                                ui.label(
+                                    self.accounts
+                                        .iter()
+                                        .find(|account| account.id == self.source)
+                                        .map_or("Создайте счёт в NEXORA", |account| {
+                                            &account.name
+                                        }),
+                                );
+                                let amount = ui.add(
+                                    egui::TextEdit::singleline(&mut self.game.amount)
+                                        .hint_text("Сумма, $")
+                                        .font(egui::FontId::proportional(23.0))
+                                        .desired_width(ui.available_width()),
+                                );
+                                if self.game.amount.is_empty()
+                                    && !ctx.memory(|memory| memory.focused().is_some())
+                                {
+                                    amount.request_focus();
                                 }
-                                for (label, page, mode, trade) in [
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.game.category)
+                                        .hint_text("Категория"),
+                                );
+                                let mut categories = self
+                                    .history
+                                    .iter()
+                                    .filter(|row| {
+                                        row.kind == if mode == Mode::Income { 2 } else { 3 }
+                                            && !row.category.is_empty()
+                                    })
+                                    .map(|row| row.category.as_str())
+                                    .collect::<Vec<_>>();
+                                categories.sort_unstable();
+                                categories.dedup();
+                                ui.horizontal_wrapped(|ui| {
+                                    for category in categories.into_iter().take(6) {
+                                        if ui.small_button(category).clicked() {
+                                            self.game.category = category.to_owned();
+                                        }
+                                    }
+                                });
+                                if design::action(
+                                    ui,
+                                    "Записать операцию",
+                                    true,
+                                    ui.available_width(),
+                                )
+                                .clicked()
+                                    || ctx.input_mut(|input| {
+                                        input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                                    })
+                                {
+                                    self.post_quick_operation(mode);
+                                }
+                                if ui.button("Назад").clicked() {
+                                    self.game.submit = None;
+                                }
+                            } else {
+                                let actions = [
+                                    ("Доход", Page::Home, Some(Mode::Income), None),
+                                    ("Расход", Page::Home, Some(Mode::Expense), None),
                                     ("Сверка", Page::Home, Some(Mode::Reconciliation), None),
                                     (
                                         "Покупка",
@@ -278,16 +381,50 @@ impl App {
                                     ),
                                     ("Продажа", Page::Trades, None, Some(super::TradeMode::Sale)),
                                     ("Фарм", Page::Farm, None, None),
-                                    ("Открыть NEXORA", self.page, None, None),
-                                ] {
-                                    if ui.button(label).clicked() {
-                                        action = Some((page, mode, trade));
-                                    }
+                                ];
+                                for (index, row) in actions.chunks(2).enumerate() {
+                                    ui.horizontal(|ui| {
+                                        let width = (ui.available_width()
+                                            - ui.spacing().item_spacing.x)
+                                            * 0.5;
+                                        for (label, page, mode, trade) in row {
+                                            let direct =
+                                                matches!(mode, Some(Mode::Income | Mode::Expense));
+                                            if ui
+                                                .add_enabled_ui(
+                                                    !direct || !self.source.is_empty(),
+                                                    |ui| {
+                                                        design::action(
+                                                            ui,
+                                                            *label,
+                                                            index == 0
+                                                                && *mode == Some(Mode::Income),
+                                                            width,
+                                                        )
+                                                    },
+                                                )
+                                                .inner
+                                                .clicked()
+                                            {
+                                                if direct {
+                                                    self.game.submit = *mode;
+                                                    self.game.operation = Uuid::new_v4();
+                                                    self.game.amount.clear();
+                                                    self.game.status.clear();
+                                                } else {
+                                                    action = Some((*page, *mode, *trade));
+                                                }
+                                            }
+                                        }
+                                    });
                                 }
-                            });
-                        }
-                        ui.label(&self.game.status);
-                    });
+                                ui.add_space(14.0);
+                                if ui.link("Открыть приложение →").clicked() {
+                                    action = Some((self.page, None, None));
+                                }
+                            }
+                            ui.label(&self.game.status);
+                        });
                 },
             );
             if let Some((page, mode, trade)) = action {
@@ -297,7 +434,8 @@ impl App {
                     self.quick_entry = true;
                 }
                 if let Some(trade) = trade {
-                    self.trade_mode = trade;
+                    self.stock_panel
+                        .open(trade == super::TradeMode::Sale, None, &self.source);
                 }
                 self.show_root(root, true);
                 cancel = true;
@@ -313,7 +451,9 @@ impl App {
                 root.request_repaint_after(remaining);
                 let viewport = egui::ViewportBuilder::default()
                     .with_title("NEXORA · Игровой помощник")
-                    .with_inner_size([350.0, 120.0])
+                    .with_inner_size([420.0, 174.0])
+                    .with_decorations(false)
+                    .with_transparent(true)
                     .with_active(false)
                     .with_taskbar(false)
                     .with_always_on_top();
@@ -322,11 +462,39 @@ impl App {
                     viewport,
                     |ctx, _| {
                         dismiss = ctx.input(|input| input.viewport().close_requested());
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            super::theme::background(ui);
-                            ui.label(notice);
-                            dismiss |= ui.small_button("Закрыть").clicked();
-                        });
+                        egui::CentralPanel::default()
+                            .frame(overlay_frame())
+                            .show(ctx, |ui| {
+                                design::text(ui, "NEXORA · Игровой помощник", 13.0, theme::ACCENT);
+                                design::title(
+                                    ui,
+                                    if self.game.running {
+                                        "GTA запущена"
+                                    } else {
+                                        "GTA закрыта"
+                                    },
+                                    21.0,
+                                );
+                                design::text(ui, notice, 13.0, theme::MUTED);
+                                ui.horizontal_wrapped(|ui| {
+                                    if self.game.running
+                                        && design::action(ui, "Открыть фарм", true, 146.0).clicked()
+                                    {
+                                        self.page = Page::Farm;
+                                        root.send_viewport_cmd_to(
+                                            egui::ViewportId::ROOT,
+                                            egui::ViewportCommand::Visible(true),
+                                        );
+                                        root.send_viewport_cmd_to(
+                                            egui::ViewportId::ROOT,
+                                            egui::ViewportCommand::Focus,
+                                        );
+                                        self.tray_hidden = false;
+                                        dismiss = true;
+                                    }
+                                    dismiss |= design::action(ui, "Позже", false, 115.0).clicked();
+                                });
+                            });
                     },
                 );
             } else {
@@ -384,4 +552,12 @@ impl App {
             }
         }
     }
+}
+
+fn overlay_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(egui::Color32::from_rgba_unmultiplied(29, 33, 48, 250))
+        .corner_radius(24)
+        .inner_margin(20)
+        .stroke(egui::Stroke::new(1.0_f32, design::GLASS_BORDER))
 }

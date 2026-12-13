@@ -19,6 +19,7 @@ struct Row {
 
 pub struct ReconcilePanel {
     reported: BTreeMap<String, String>,
+    focus_account: Option<String>,
     allocation: Vec<Row>,
     threshold: u64,
     threshold_edit: String,
@@ -39,6 +40,7 @@ impl ReconcilePanel {
             .unwrap_or(200);
         Ok(Self {
             reported: BTreeMap::new(),
+            focus_account: None,
             allocation: Vec::new(),
             threshold,
             threshold_edit: threshold.to_string(),
@@ -50,6 +52,10 @@ impl ReconcilePanel {
         self.allocation.clear();
     }
 
+    pub fn use_account(&mut self, id: &str) {
+        self.focus_account = Some(id.to_owned());
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -58,43 +64,49 @@ impl ReconcilePanel {
         accounts: &[Account],
         status: &mut String,
     ) -> Outcome {
-        ui.heading("Сверка баланса");
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Порог автоматической корректировки");
-            ui.add(egui::TextEdit::singleline(&mut self.threshold_edit).desired_width(85.0));
-            if ui.button("Изменить порог").clicked() {
-                let result = self
-                    .threshold_edit
-                    .trim()
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|value| *value <= i64::MAX as u64);
-                match result {
-                    Some(threshold) => match ledger
-                        .set_local_setting("reconciliation_threshold", &threshold.to_string())
-                    {
-                        Ok(()) => {
-                            self.threshold = threshold;
-                            *status = "Порог сохранён".into();
-                        }
-                        Err(error) => *status = error.to_string(),
-                    },
-                    None => *status = "Порог должен быть целым неотрицательным числом".into(),
+        super::components::title(ui, "Сверить баланс", 24.0);
+        ui.collapsing(
+            "Порог автоматической корректировки",
+            |ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.threshold_edit).desired_width(85.0));
+                if ui.button("Изменить порог").clicked() {
+                    let result = self
+                        .threshold_edit
+                        .trim()
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|value| *value <= i64::MAX as u64);
+                    match result {
+                        Some(threshold) => match ledger
+                            .set_local_setting("reconciliation_threshold", &threshold.to_string())
+                        {
+                            Ok(()) => {
+                                self.threshold = threshold;
+                                *status = "Порог сохранён".into();
+                            }
+                            Err(error) => *status = error.to_string(),
+                        },
+                        None => *status = "Порог должен быть целым неотрицательным числом".into(),
+                    }
                 }
-            }
-        });
+            },
+        );
         let mut reports = Vec::new();
         let mut invalid = false;
+        let focus = self.focus_account.take();
         for account in accounts {
             let input = self.reported.entry(account.id.clone()).or_default();
             ui.horizontal_wrapped(|ui| {
                 ui.strong(&account.name);
                 ui.label(crate::dashboard::money(i128::from(account.balance)));
-                ui.add(
+                let response = ui.add(
                     egui::TextEdit::singleline(input)
                         .hint_text("Фактический баланс")
                         .desired_width(160.0),
                 );
+                if focus.as_deref() == Some(&account.id) {
+                    response.request_focus();
+                }
                 if !input.trim().is_empty() {
                     match input.trim().parse::<i64>() {
                         Ok(actual) => {

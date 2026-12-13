@@ -1,7 +1,7 @@
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Shape, Stroke};
 
 pub const BACKGROUND: Color32 = Color32::from_rgb(19, 23, 34);
-pub const SURFACE: Color32 = Color32::from_rgb(36, 40, 54);
+pub const SURFACE: Color32 = Color32::from_rgb(35, 39, 56);
 pub const MUTED: Color32 = Color32::from_rgb(165, 168, 183);
 pub const ACCENT: Color32 = Color32::from_rgb(201, 191, 252);
 pub const VIOLET: Color32 = Color32::from_rgb(152, 117, 255);
@@ -50,6 +50,24 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BACKGROUND;
+    visuals.extreme_bg_color = Color32::from_rgb(24, 28, 41);
+    visuals.faint_bg_color = Color32::from_rgb(40, 45, 61);
+    visuals.hyperlink_color = ACCENT;
+    visuals.error_fg_color = EXPENSE;
+    visuals.warn_fg_color = Color32::from_rgb(239, 199, 147);
+    visuals.window_stroke = Stroke::new(1.0_f32, Color32::from_rgb(64, 65, 89));
+    visuals.window_shadow = egui::Shadow {
+        offset: [0, 9],
+        blur: 29,
+        spread: 0,
+        color: Color32::from_black_alpha(94),
+    };
+    visuals.popup_shadow = egui::Shadow {
+        offset: [0, 5],
+        blur: 17,
+        spread: 0,
+        color: Color32::from_black_alpha(105),
+    };
     visuals.window_fill = SURFACE;
     visuals.window_corner_radius = CornerRadius::same(24);
     visuals.menu_corner_radius = CornerRadius::same(18);
@@ -68,6 +86,21 @@ pub fn apply(ctx: &egui::Context) {
     visuals.selection.bg_fill = Color32::from_rgb(65, 56, 95);
     visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
     ctx.set_visuals(visuals);
+    ctx.style_mut(|style| {
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Heading, egui::FontId::proportional(27.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Button, egui::FontId::proportional(13.0));
+        style.spacing.interact_size.y = 31.0;
+        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        style.spacing.window_margin = egui::Margin::same(18);
+        style.spacing.menu_margin = egui::Margin::same(8);
+    });
 }
 
 pub fn background(ui: &egui::Ui) {

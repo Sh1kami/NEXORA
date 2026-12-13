@@ -118,7 +118,8 @@ impl RentalPanel {
         accounts: &[Account],
         photos: &mut PhotoPanel,
     ) -> bool {
-        ui.heading("Аренда");
+        super::components::title(ui, "Аренда", 28.0);
+        ui.add_space(8.0);
         let mut changed = false;
         ui.collapsing("Добавить имущество", |ui| {
             field(ui, &mut self.title, "Название имущества");
@@ -168,13 +169,25 @@ impl RentalPanel {
             self.load_contracts(ledger, server);
         }
         if let Some(asset) = self.assets.iter().find(|asset| asset.id == self.asset_id) {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(&asset.title);
-                ui.label(&asset.category);
-                ui.label(dashboard::money(i128::from(asset.value)));
-                if ui.button("Фото имущества").clicked() {
-                    photos.open(server, "rental", &asset.id, &asset.title);
-                }
+            super::components::glass(ui, ui.available_width(), 112.0, false, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if photos
+                        .thumbnail(ui, ledger, server, "rental", &asset.id)
+                        .clicked()
+                    {
+                        photos.open(server, "rental", &asset.id, &asset.title);
+                    }
+                    ui.vertical(|ui| {
+                        super::components::title(ui, &asset.title, 19.0);
+                        super::components::text(ui, &asset.category, 13.0, super::theme::MUTED);
+                        super::components::text(
+                            ui,
+                            dashboard::money(i128::from(asset.value)),
+                            17.0,
+                            super::theme::ACCENT,
+                        );
+                    });
+                });
             });
             let active = self
                 .contracts

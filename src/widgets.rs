@@ -34,10 +34,10 @@ impl WidgetWindow {
             enabled: false,
             pinned: true,
             passthrough: false,
-            framed: true,
+            framed: false,
             opacity: 245,
             zoom: 1.0,
-            size: egui::vec2(310.0, 170.0),
+            size: egui::vec2(340.0, 174.0),
             position: None,
             shown: false,
         }
@@ -84,22 +84,45 @@ impl WidgetWindow {
     }
 
     pub fn options(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.enabled, self.name);
+        use super::components as design;
+        design::glass(ui, ui.available_width(), 72.0, false, |ui| {
+            design::toggle(ui, self.name, &mut self.enabled);
             if self.enabled {
-                ui.checkbox(&mut self.pinned, "Поверх окон");
-                ui.checkbox(&mut self.framed, "Рамка");
-                ui.checkbox(&mut self.passthrough, "Пропускать щелчки");
-                ui.add(egui::Slider::new(&mut self.opacity, 64..=255).text("Непрозрачность"));
-                ui.add(egui::Slider::new(&mut self.zoom, 0.8..=1.6).text("Масштаб"));
+                let width = ui.available_width();
+                if width > 560.0 {
+                    ui.columns(2, |cols| {
+                        design::toggle(&mut cols[0], "Поверх окон", &mut self.pinned);
+                        design::toggle(&mut cols[1], "Пропускать щелчки", &mut self.passthrough);
+                    });
+                } else {
+                    design::toggle(ui, "Поверх окон", &mut self.pinned);
+                    design::toggle(ui, "Пропускать щелчки", &mut self.passthrough);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut self.framed, "Системная рамка");
+                    ui.add(egui::Slider::new(&mut self.opacity, 64..=255).text("Непрозрачность"));
+                    ui.add(egui::Slider::new(&mut self.zoom, 0.8..=1.6).text("Масштаб"));
+                });
             }
         });
     }
 
     pub fn show(&mut self, root: &egui::Context, lines: &[String]) {
         self.show_content(root, |ui, zoom| {
-            for line in lines {
-                ui.label(RichText::new(line).size(14.0 * zoom));
+            if lines.is_empty() {
+                super::components::text(
+                    ui,
+                    "Здесь появятся данные",
+                    13.0 * zoom,
+                    super::theme::MUTED,
+                );
+            }
+            for (index, line) in lines.iter().enumerate() {
+                let size = if index == 0 { 16.0 } else { 13.0 };
+                super::components::text(ui, line, size * zoom, super::theme::TEXT);
+                if index + 1 < lines.len() {
+                    ui.separator();
+                }
             }
         });
     }
@@ -147,22 +170,60 @@ impl WidgetWindow {
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()
-                        .fill(Color32::from_rgba_unmultiplied(36, 40, 54, self.opacity))
-                        .corner_radius(20)
-                        .inner_margin(14),
+                        .fill(Color32::from_rgba_unmultiplied(32, 37, 55, self.opacity))
+                        .stroke(egui::Stroke::new(1.0_f32, super::components::GLASS_BORDER))
+                        .corner_radius(24)
+                        .inner_margin(17),
                 )
                 .show(ctx, |ui| {
-                    let title = ui.add(
-                        egui::Label::new(
-                            RichText::new(self.name)
-                                .size(19.0 * self.zoom)
-                                .color(crate::theme::ACCENT),
-                        )
-                        .sense(egui::Sense::click_and_drag()),
+                    let painter = ui.painter();
+                    let rect = ui.max_rect();
+                    painter.line_segment(
+                        [
+                            egui::pos2(rect.left() + 12.0, rect.top() - 16.0),
+                            egui::pos2(rect.right() - 12.0, rect.top() - 16.0),
+                        ],
+                        egui::Stroke::new(1.0_f32, super::theme::ACCENT.gamma_multiply(0.3)),
                     );
-                    if !self.framed && title.drag_started() {
-                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                    }
+                    ui.horizontal(|ui| {
+                        let icon = match self.name {
+                            "Цель" | "Цели" => super::components::Icon::Goal,
+                            "Фарм" | "Заработок в час" => {
+                                super::components::Icon::Timer
+                            }
+                            "Счета" => super::components::Icon::Wallet,
+                            "Перекуп" => super::components::Icon::Box,
+                            _ => super::components::Icon::Grid,
+                        };
+                        super::components::icon(ui, icon, 15.0, super::theme::ACCENT);
+                        let title = ui.add(
+                            egui::Label::new(
+                                RichText::new(self.name)
+                                    .size(13.0 * self.zoom)
+                                    .color(super::theme::ACCENT),
+                            )
+                            .sense(egui::Sense::click_and_drag()),
+                        );
+                        if !self.framed && title.drag_started() {
+                            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                        }
+                        if !self.framed && !self.passthrough {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if super::components::window_button(
+                                        ui,
+                                        super::components::Icon::Close,
+                                        "Закрыть виджет",
+                                    )
+                                    .clicked()
+                                    {
+                                        close = true;
+                                    }
+                                },
+                            );
+                        }
+                    });
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         content(ui, self.zoom);
                     });
