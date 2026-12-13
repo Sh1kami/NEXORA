@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const folder = resolve(process.argv[2] ?? 'dist');
-const version = JSON.parse(readFileSync(new URL('../ui/package.json', import.meta.url))).version;
+const flag = process.argv.indexOf('--version');
+const version = flag >= 0 ? process.argv[flag + 1] : JSON.parse(readFileSync(new URL('../ui/package.json', import.meta.url))).version;
+assert.match(version, /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/);
 const rawKey = Buffer.from(process.env.NEXORA_UPDATE_PUBLIC_KEY ?? '', 'base64');
 assert.equal(rawKey.length, 32);
 const key = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: rawKey.toString('base64url') }, format: 'jwk' });

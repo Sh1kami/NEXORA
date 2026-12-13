@@ -1,0 +1,67 @@
+name: Verify production upgrade
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-production-upgrade.yml']
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
+
+jobs:
+  publish-stable:
+    runs-on: windows-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-release
+          github-token: ${{ github.token }}
+          run-id: 49169252241
+          path: signed
+      - name: Verify and publish the original signed 0.5.0 artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node packaging/verify-release.mjs signed --version 0.5.0 --runtime
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node packaging/publish-release.mjs v0.5.0 signed
+
+  live-update:
+    needs: publish-stable
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm --prefix ui ci --no-audit --no-fund
+      - name: Install the public preview from the stable desktop client
+        run: python packaging/live_update_windows.py 0.5.0 0.5.1-rc.1 proof
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: production-upgrade-proof
+          path: |
+            proof/result.json
+            proof/updater.log
+            proof/*.png
+            proof/installation/.nexora-update/history.json
+          include-hidden-files: true

@@ -80,14 +80,4 @@ jobs:
         run: |
           node packaging/verify-release.mjs dist
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $tag = $env:GITHUB_REF_NAME
-          $preview = $tag.Contains('-')
-          $flags = if ($preview) { @('--prerelease', '--latest=false') } else { @('--latest=true') }
-          $assets = @(Get-ChildItem dist -File | ForEach-Object FullName)
-          gh release create $tag --draft --verify-tag --generate-notes @flags @assets
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          gh release download $tag --dir staging --pattern '*'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node packaging/verify-release.mjs staging
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          gh release edit $tag --draft=false @flags
+          node packaging/publish-release.mjs $env:GITHUB_REF_NAME dist
