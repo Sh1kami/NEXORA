@@ -151,7 +151,7 @@ class Child:
         ) / 10_000_000
 
 
-def run_app(desktop, exe, widget_titles=(), click_through=None, environment=None):
+def run_app(desktop, exe, widget_titles=(), click_through=None, environment=None, measure=True):
     started = time.perf_counter()
     with desktop.start(exe, environment=environment) as child:
         expected = {"NEXORA", *widget_titles}
@@ -165,13 +165,19 @@ def run_app(desktop, exe, widget_titles=(), click_through=None, environment=None
             time.sleep(0.03)
         first_window = time.perf_counter() - started
         if click_through:
-            assert window_style(windows[click_through], -20) & 0x0020  # WS_EX_TRANSPARENT
-        time.sleep(2)
-        sample_started = time.perf_counter()
-        _, cpu_before = child.sample()
-        time.sleep(5)
-        working_set, cpu_after = child.sample()
-        elapsed = time.perf_counter() - sample_started
+            extended = window_style(windows[click_through], -20)
+            assert extended & 0x0020  # WS_EX_TRANSPARENT
+            assert extended & 0x0008  # WS_EX_TOPMOST
+        if measure:
+            time.sleep(2)
+            sample_started = time.perf_counter()
+            _, cpu_before = child.sample()
+            time.sleep(5)
+            working_set, cpu_after = child.sample()
+            elapsed = time.perf_counter() - sample_started
+        else:
+            working_set, _ = child.sample()
+            cpu_before, cpu_after, elapsed = 0, 0, 1
         check(post_message(windows["NEXORA"], 0x0010, 0, 0))  # WM_CLOSE, private desktop only
         child.wait(5000)
     cpu_core_percent = (cpu_after - cpu_before) / elapsed * 100
@@ -188,7 +194,7 @@ def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def verify_installer(desktop, dist, temp):
+def verify_installer(desktop, dist, temp, previous=None):
     key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\NEXORA.Desktop_is1"
     for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         for view in (winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
@@ -199,15 +205,25 @@ def verify_installer(desktop, dist, temp):
                 pass
     installed = temp / "installed"
     silent = ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
-    with desktop.start(dist / "Nexora-Setup.exe", *silent, "/SP-", "/NOICONS",
-                       f"/DIR={installed}") as child:
-        child.wait(45000)
+    def install(setup):
+        with desktop.start(setup, *silent, "/SP-", "/NOICONS", f"/DIR={installed}") as child:
+            child.wait(45000)
+
+    profile = temp / "installed-localappdata"
+    database = profile / "Nexora" / "ledger.sqlite3"
+    environment = {"LOCALAPPDATA": str(profile)}
+    install((previous or dist) / "Nexora-Setup.exe")
     try:
+        if previous:
+            assert sha256(installed / "Nexora.exe") == sha256(previous / "Nexora.exe")
+            run_app(desktop, installed / "Nexora.exe", environment=environment, measure=False)
+            baseline = seed_upgrade_state(database)
+            install(dist / "Nexora-Setup.exe")
         assert (installed / "nexora-installed").exists()
         assert sha256(installed / "Nexora.exe") == sha256(dist / "Nexora.exe")
-        profile = temp / "installed-localappdata"
-        run_app(desktop, installed / "Nexora.exe", environment={"LOCALAPPDATA": str(profile)})
-        database = profile / "Nexora" / "ledger.sqlite3"
+        run_app(desktop, installed / "Nexora.exe", environment=environment, measure=False)
+        if previous:
+            verify_upgrade_state(database, baseline)
         digest = sha256(database)
     finally:
         with desktop.start(installed / "unins000.exe", *silent) as child:
@@ -215,6 +231,71 @@ def verify_installer(desktop, dist, temp):
     assert sha256(database) == digest
     assert not (installed / "Nexora.exe").exists()
     assert not (installed / "nexora-installed").exists()
+
+
+def seed_upgrade_state(database):
+    account = str(uuid.uuid4())
+    with closing(sqlite3.connect(database)) as db, db:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        db.executemany("INSERT OR REPLACE INTO local_settings(key,value) VALUES(?,?)", [
+            ("active_server", "QA upgrade"), ("profile_nickname", "Upgrade profile"),
+            ("ui_advanced", "1"), ("game_hotkey", ""),
+        ])
+        db.execute("INSERT INTO accounts(id,server,name,available,balance) VALUES(?, ?, ?, 1, 500)",
+                   (account, "QA upgrade", "Bank"))
+        db.execute("INSERT INTO entries(id,server,kind,amount,credit,date,category,comment) "
+                   "VALUES(?, ?, 1, 500, ?, 0, '', '')", (str(uuid.uuid4()), "QA upgrade", account))
+    return account, version
+
+
+def verify_upgrade_state(database, baseline):
+    account, previous_schema = baseline
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert db.execute("PRAGMA user_version").fetchone()[0] > previous_schema
+        assert db.execute("SELECT balance FROM accounts WHERE id=?", (account,)).fetchone() == (500,)
+        assert db.execute("SELECT COUNT(*) FROM entries").fetchone() == (1,)
+        assert db.execute("SELECT value FROM local_settings WHERE key='profile_nickname'").fetchone() == ("Upgrade profile",)
+        assert db.execute("SELECT value FROM local_settings WHERE key='ui_advanced'").fetchone() == ("1",)
+    backup, = database.parent.glob(f"backups/before-v{previous_schema}-*.sqlite3")
+    with closing(sqlite3.connect(backup)) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (previous_schema,)
+        assert db.execute("SELECT balance FROM accounts WHERE id=?", (account,)).fetchone() == (500,)
+
+
+def verify_portable_upgrade(desktop, previous, dist, temp):
+    directory = temp / "portable-upgrade"
+    directory.mkdir()
+    exe = Path(shutil.copy2(previous / "Nexora.exe", directory))
+    run_app(desktop, exe, measure=False)
+    database = directory / "nexora-data" / "ledger.sqlite3"
+    baseline = seed_upgrade_state(database)
+    shutil.copy2(dist / "Nexora.exe", exe)
+    run_app(desktop, exe, measure=False)
+    verify_upgrade_state(database, baseline)
+
+
+def verify_corrupt_startup(desktop, dist, temp):
+    directory = temp / "corrupt"
+    storage = directory / "nexora-data"
+    storage.mkdir(parents=True)
+    database = storage / "ledger.sqlite3"
+    original = b"Damaged SQLite smoke-test fixture"
+    database.write_bytes(original)
+    app = Path(shutil.copy2(dist / "Nexora.exe", directory))
+    with desktop.start(app, "--tray") as child:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            windows = child.windows()
+            if "NEXORA" in windows:
+                break
+            time.sleep(0.05)
+        else:
+            raise RuntimeError("The recovery dialog did not open")
+        assert database.read_bytes() == original
+        check(post_message(windows["NEXORA"], 0x0010, 0, 0))
+        child.wait(5000)
+    assert database.read_bytes() == original
 
 
 def verify_migration(desktop, dist, temp, schema):
@@ -233,7 +314,7 @@ def verify_migration(desktop, dist, temp, schema):
         db.execute("INSERT INTO entries(id,server,kind,amount,credit,date,category,comment) "
                    "VALUES(?, 'QA', 1, 500, ?, 0, '', '')", (str(uuid.uuid4()), account))
     exe = Path(shutil.copy2(dist / "Nexora.exe", prior))
-    run_app(desktop, exe)
+    run_app(desktop, exe, measure=False)
     backup, = storage.rglob("before-v13-*.sqlite3")
     for file, expected_version in ((database, schema), (backup, 13)):
         with closing(sqlite3.connect(file)) as db:
@@ -253,6 +334,15 @@ def verify_game_mode(desktop, exe, database):
     with desktop.start(exe, "--tray") as app:
         time.sleep(2)
         assert "NEXORA" not in app.windows(), "main window is visible at tray startup"
+        before = time.perf_counter()
+        _, cpu_before = app.sample()
+        time.sleep(5)
+        working, cpu_after = app.sample()
+        elapsed = time.perf_counter() - before
+        background = {
+            "working_set_mib": round(working, 2),
+            "idle_cpu_total_percent": round((cpu_after - cpu_before) * 100 / elapsed / (os.cpu_count() or 1), 3),
+        }
         with desktop.start(probe, "-n", "20", "127.0.0.1"):
             deadline = time.monotonic() + 12
             while time.monotonic() < deadline:
@@ -267,12 +357,17 @@ def verify_game_mode(desktop, exe, database):
         while time.monotonic() < deadline:
             windows = app.windows()
             if "NEXORA · Баланс" not in windows and "NEXORA" not in windows:
-                return
+                return background
             time.sleep(0.1)
         raise RuntimeError(f"Game exit did not restore widget visibility: {list(windows)}")
 
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--previous", type=Path, help="Directory with the preceding Nexora.exe and Nexora-Setup.exe")
+    arguments = parser.parse_args()
+    previous = arguments.previous.resolve() if arguments.previous else None
     dist = Path(__file__).resolve().parent.parent / "dist"
     with Desktop() as desktop, tempfile.TemporaryDirectory(prefix="nexora-smoke-") as folder:
         temp = Path(folder)
@@ -290,11 +385,18 @@ def main():
                        (json.dumps(layout),))
         widgets = run_app(desktop, exe, ("NEXORA · Баланс", "NEXORA · Цели"),
                           click_through="NEXORA · Баланс")
-        verify_game_mode(desktop, exe, database)
-        verify_installer(desktop, dist, temp)
+        background = verify_game_mode(desktop, exe, database)
+        repeat = run_app(desktop, exe, ("NEXORA · Баланс", "NEXORA · Цели"))
+        verify_installer(desktop, dist, temp, previous)
+        if previous:
+            verify_portable_upgrade(desktop, previous, dist, temp)
+        verify_corrupt_startup(desktop, dist, temp)
         verify_migration(desktop, dist, temp, schema)
         print(json.dumps({
-            "single_window": main_window, "with_widgets": widgets,
+            "single_window": main_window, "tray_background": background, "with_widgets": widgets, "repeat_with_widgets": repeat,
+            "portable_upgrade": "passed" if previous else "not requested",
+            "installed_upgrade": "passed" if previous else "not requested",
+            "corrupt_database_unmodified_on_startup": "passed",
             "sqlite_schema": schema, "isolated_install_uninstall": "passed",
             "tray_game_start_exit": "passed",
             "legacy_migration_and_backup": "passed",

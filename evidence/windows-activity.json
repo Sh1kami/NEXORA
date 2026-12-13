@@ -1,0 +1,34 @@
+{
+  "workload": "Synthetic Win32 client messages sent only to the isolated NEXORA window",
+  "seconds": 6.01,
+  "mouse_messages": 304,
+  "working_set_mib": 106.13,
+  "cpu_total_percent": 2.68,
+  "gpu_engine_samples": [
+    {
+      "seen": 31,
+      "max": 6.0
+    },
+    {
+      "seen": 31,
+      "max": 5.0
+    },
+    {
+      "seen": 31,
+      "max": 8.0
+    },
+    {
+      "seen": 31,
+      "max": 5.0
+    }
+  ],
+  "gpu_query_return": 0,
+  "hotkey_before_process": [
+    "available",
+    0
+  ],
+  "hotkey_during_process": [
+    "occupied",
+    1409
+  ]
+}

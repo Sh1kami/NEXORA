@@ -1,0 +1,49 @@
+running 34 tests
+test cloud::tests::live_health ... ignored, set NEXORA_TEST_API_URL to a real Apps Script deployment
+test export::tests::quotes_fields_and_disables_formulas ... ok
+test cloud::tests::only_accepts_script_execution_urls ... ok
+test finance::tests::required_hourly_rate ... ok
+test finance::tests::required_trade_profit ... ok
+test inventory::tests::agreed_commission_example ... ok
+test inventory::tests::progresses_across_lots_without_losing_rounding_remainders ... ok
+test cloud_sync::tests::acknowledge_preserves_concurrent_local_edit ... ok
+test cloud_profile::tests::registration_retry_keeps_the_same_sealed_key ... ok
+test farm::tests::closing_balance_allocates_only_the_unrecorded_difference ... ok
+test goals::tests::purchase_goal_once ... ok
+test photos::tests::import_checks_the_format_and_overwrites_only_the_selected_card ... ok
+test achievements::tests::correcting_a_financial_record_recalculates_an_achievement ... ok
+test analytics::tests::opening_transfer_and_adjustment_are_not_income ... ok
+test reconcile::tests::parallel_correction_checks_snapshot_and_creates_one_transfer ... ok
+test farm::tests::independent_timers_and_unique_income_attribution ... ok
+test cloud_sync::tests::restored_journal_reapplies_delta_instead_of_crediting_twice ... ok
+test deposits::tests::forecast_does_not_post_interest ... ok
+test inventory::tests::stock_sale_balances_survive_replay_and_reject_overselling ... ok
+test tests::reconciliation_preserves_exact_difference ... ok
+test vault::tests::dpapi_round_trip_and_tamper_rejection ... ok
+test cloud_sync::restoration_tests::restore_financial_relations_in_one_batch ... ok
+test tests::transfer_and_replay ... ok
+test trade_edit::tests::edit_remove_restore_trade_recalculates_the_two_legs ... ok
+test backups::tests::consistent_backup_does_not_overwrite_existing_file ... ok
+test reconcile::tests::records_zero_difference_without_posting_to_the_ledger ... ok
+test rentals::tests::rent_expected_only_until_payment_and_retries_are_idempotent ... ok
+test cloud_sync::tests::concurrent_stock_sales_preserve_the_loser_and_reconcile_without_double_credit ... ok
+test revisions::tests::revision_compare_and_swap_and_logical_deletion ... ok
+test trade_projection::tests::combines_legacy_and_partial_fifo_sales_once ... ok
+test trades::tests::trade_journal_and_realized_profit ... ok
+test tests::overflow_rolls_back_both_accounts ... ok
+test backups::tests::corrupt_database_recovery_keeps_the_original_and_restores_the_balance ... ok
+test recovery::tests::recovery_requires_correct_code_and_authentic_file ... ok
+
+test result: ok. 33 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 10.39s
+
+
+running 7 tests
+test stock_panel::tests::percentage_accepts_decimal_comma_and_preserves_minor_units ... ok
+test theme::tests::bundled_font_covers_financial_symbols_and_cyrillic ... ok
+test updates::tests::validates_repository_path_and_compares_numeric_versions ... ok
+test game_monitor::tests::executable_matching_reads_the_system_snapshot ... ok
+test tests::dashboard_renders_without_using_the_desktop ... ok
+test listing::tests::exports_cyrillic_listing_with_opt_in_photo_and_contact ... ok
+test tests::all_routes_tessellate_at_common_window_sizes ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s

@@ -1,6 +1,6 @@
 [package]
 name = "nexora"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 [dependencies]
@@ -19,7 +19,6 @@ chacha20poly1305 = { version = "0.10", features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 arboard = "3.7"
 ab_glyph = "0.2"
-epaint_default_fonts = "0.31"
 base64 = "0.22"
 time = { version = "0.3.55", features = ["parsing", "macros"] }
 

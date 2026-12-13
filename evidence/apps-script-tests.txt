@@ -1,0 +1,18 @@
+✔ an interrupted commit can be retried without posting twice (16.1061ms)
+✔ lock contention does not write, and authenticated rate limits are scoped to an owner (6.0835ms)
+✔ public goals reveal only selected data and require consent for the specific photo (18.6979ms)
+✔ case-insensitive nickname and retry with the same key (2.1419ms)
+✔ private rows remain scoped to the authenticated account (2.1407ms)
+✔ retry keeps the revision and conflicting versions are returned (3.106ms)
+✔ directory and rankings apply opt-in privacy and exclude opening balances from earnings (3.8564ms)
+✔ private image upload is idempotent and cannot be read by another account (2.3504ms)
+✔ changing the key revokes the old credential and preserves ownership (2.4496ms)
+✔ stock accepts FIFO partial sales and rejects a competing sale atomically (3.3566ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 241.7852
