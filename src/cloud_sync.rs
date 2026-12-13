@@ -155,7 +155,22 @@ impl Ledger {
             }
         }
 
-        let mut cursor = profile.cursor;
+        let mut cursor = if identity.rental_sync
+            && self.local_setting("cloud_rental_replay")?.as_deref() != Some("1")
+        {
+            // A legacy client could advance past rental-only rows. Preserve per-entity heads.
+            let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute("UPDATE cloud_identity SET cursor=0 WHERE singleton=1", [])?;
+            tx.execute(
+                "INSERT INTO local_settings(key,value) VALUES ('cloud_rental_replay','1')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )?;
+            tx.commit()?;
+            0
+        } else {
+            profile.cursor
+        };
         for _ in 0..4 {
             let page = api.pull(nick, &auth.secret, cursor)?;
             if page.cursor < cursor || (page.more && page.cursor == cursor) {
@@ -164,6 +179,9 @@ impl Ledger {
             for batch in &page.batches {
                 for change in &batch.changes {
                     if let Some(photo) = photo_ref(change)? {
+                        if batch.revision <= head(&self.db, &change.entity, &change.id.to_string())? {
+                            continue;
+                        }
                         let root = self.root.as_ref().ok_or(CloudError::InvalidResponse)?;
                         let id = photo.media_id.ok_or(CloudError::InvalidResponse)?;
                         if !photos::downloaded(root, id) {
@@ -590,7 +608,7 @@ fn snapshot(tx: &Connection, entity: &str, id: &str) -> Result<(bool, serde_json
     Ok((deleted, data.map_err(|_| CloudError::InvalidResponse)?))
 }
 
-fn head(tx: &Transaction<'_>, entity: &str, id: &str) -> Result<u64> {
+fn head(tx: &Connection, entity: &str, id: &str) -> Result<u64> {
     Ok(tx
         .query_row(
             "SELECT revision FROM sync_heads WHERE entity=?1 AND id=?2",

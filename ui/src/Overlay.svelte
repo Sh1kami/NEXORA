@@ -3,6 +3,7 @@
   import { ArrowDownLeft, ArrowRight, ArrowUpRight, Clock3, Gamepad2, X } from 'lucide-svelte';
   import { api, amount, duration, message, money, net, progress, signed, type Workspace } from './api';
   import Chart from './Chart.svelte';
+  import PhotoPreview from './PhotoPreview.svelte';
   let {view,widget,w,refresh}:{view:string;widget:string;w:Workspace;refresh:()=>Promise<void>}=$props();
   let quick=$state<'income'|'expense'|null>(null);
   let value=$state('');
@@ -93,7 +94,7 @@
       {:else if widget==='goal'}
         {#if goal}
           {@const pct=progress(w.available,goal.price)}
-          <h2>{goal.name}</h2><strong class="overlay-money accent">{pct}%</strong><p class="muted">Осталось {money(amount(goal.price)>amount(w.available)?amount(goal.price)-amount(w.available):0n)}</p>
+          <div class="between"><h2>{goal.name}</h2><PhotoPreview entity="goal" id={goal.id} category={goal.category}/></div><strong class="overlay-money accent">{pct}%</strong><p class="muted">Осталось {money(amount(goal.price)>amount(w.available)?amount(goal.price)-amount(w.available):0n)}</p>
           <progress max="100" value={pct} aria-label="Накоплено"></progress>
         {:else}<p class="muted">Выберите основную цель</p>{/if}
       {:else if widget==='goals'}

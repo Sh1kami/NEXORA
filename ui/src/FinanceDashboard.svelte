@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { ArrowRight, Boxes, Clock3, Target, Wallet } from 'lucide-svelte';
-  import { api, amount, date, duration, kinds, money, net, progress, signed, type Day, type Row, type Workspace } from './api';
+  import { ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, Banknote, Boxes, Clock3, Landmark, PackagePlus, PiggyBank, Shield, Tag, Target, Wallet } from 'lucide-svelte';
+  import { api, amount, duration, kinds, message, money, net, progress, signed, type Day, type Row, type Workspace } from './api';
   import type { FormSpec } from './forms';
   import Chart from './Chart.svelte';
   import QuickActions from './QuickActions.svelte';
+  import PhotoPreview from './PhotoPreview.svelte';
+  import { parseChartDay, utcToday, type ChartMetric, type ChartPeriod } from './chart';
 
   let { w, open, go }: {
     w: Workspace;
@@ -16,32 +18,73 @@
     { id: 'income', label: 'Доходы' },
     { id: 'expense', label: 'Расходы' },
     { id: 'realized_trade', label: 'Перекуп' },
+    { id: 'profit', label: 'Чистая прибыль' },
   ] as const;
-  let metric = $state<typeof metrics[number]['id']>('capital');
-  let period = $state(7);
+  const periods: { id:ChartPeriod; label:string }[] = [
+    { id:'today', label:'Сегодня' }, { id:'7', label:'7 дн.' }, { id:'14', label:'14 дн.' },
+    { id:'30', label:'30 дн.' }, { id:'all', label:'Всё время' }, { id:'custom', label:'Свой' },
+  ];
+  let metric = $state<ChartMetric>('capital');
+  let period = $state<ChartPeriod>('7');
+  let from = $state('');
+  let to = $state('');
+  let rangeDays = $state<Day[]>([]);
+  let rangeError = $state('');
+  let loading = $state(false);
   let rows = $state<Row[] | null>(null);
   let rowsError = $state(false);
+  let operation=$state<Row|null>(null);
+  let operationDialog=$state<HTMLDialogElement>();
   let timeline = $derived(w.days);
-  let days = $derived(timeline.slice(-period));
-  let totals = $derived(days.reduce((sum, day) => ({
+  let count = $derived(period==='today'?1:Number(period));
+  let days = $derived(period==='all'||period==='custom'?rangeDays:
+    period==='30'&&rangeDays.length>=30?rangeDays.slice(-30):timeline.slice(-count));
+  const sumDays = (items:Day[]) => items.reduce((sum, day) => ({
     income: sum.income + amount(day.income),
     expense: sum.expense + amount(day.expense),
     profit: sum.profit + net(day),
-  }), { income: 0n, expense: 0n, profit: 0n }));
+  }), { income:0n, expense:0n, profit:0n });
+  let totals = $derived(sumDays(days));
+  let previous = $derived.by(()=>{
+    if(!Number.isFinite(count))return null;
+    const source=period==='30'?rangeDays:timeline;
+    const last=source.slice(-count*2,-count);
+    return last.length===count&&last.some(day=>amount(day.income)!==0n||amount(day.expense)!==0n||net(day)!==0n)
+      ?sumDays(last):null;
+  });
 
   let goals = $derived(w.goals.filter(goal => !goal.archived && !goal.completed).slice(0, 3));
   let farm = $derived(w.farm.find(item => item.state === 'Running')
     ?? w.farm.find(item => item.state === 'Paused') ?? w.farm.find(item => item.state === 'Finished'));
-  let startDay = $derived(days.at(0));
-  let finishDay = $derived(days.at(-1));
-  const dayLabel = (day: Day) => new Intl.DateTimeFormat('ru-RU', {
-    day: 'numeric', month: 'short', timeZone: 'UTC',
-  }).format(day.unix_day * 86_400_000);
+  let realizedCost=$derived(amount(w.trade.revenue)-amount(w.trade.commission)-amount(w.trade.profit));
+  let roi=$derived(realizedCost>0n?Number(amount(w.trade.profit)*1000n/realizedCost)/10:null);
+  const rowDate = new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+  const movementIcon = (row:Row) => row.kind===2?ArrowDownLeft:row.kind===3?ArrowUpRight:row.kind===4?PackagePlus:row.kind===5?Tag:ArrowLeftRight;
+  const direction = (row:Row) => [3,4,11].includes(row.kind)?-1:[2,5,9].includes(row.kind)?1:0;
+  const accountIcon = (id:string,name:string,available:boolean) =>
+    w.deposits.some(item=>item.account===id)?PiggyBank:!available?Shield:/налич/i.test(name)?Banknote:/банк/i.test(name)?Landmark:Wallet;
 
   function movement(row: Row) {
-    const direction = [3, 4, 11].includes(row.kind) ? -1n : [2, 5, 9].includes(row.kind) ? 1n : 0n;
-    return direction ? signed(amount(row.amount) * direction) : money(row.amount);
+    const sign = direction(row);
+    return sign ? signed(amount(row.amount) * BigInt(sign)) : money(row.amount);
   }
+
+  $effect(()=>{
+    if(!timeline.length || !['all','custom','30'].includes(period))return;
+    const first=period==='custom'?parseChartDay(from):period==='all'?0:utcToday()-59;
+    const last=period==='custom'?parseChartDay(to):utcToday();
+    rangeDays=[];
+    rangeError='';
+    if(!Number.isFinite(first)||!Number.isFinite(last)||first<0)return;
+    if(first>last||last>utcToday()||last-first>36525&&first!==0){rangeError='Проверьте даты выбранного периода.';return;}
+    let current=true;
+    loading=true;
+    void api.action<{days:Day[]}>('analytics',{from:first,to:last})
+      .then(result=>{if(current)rangeDays=result.days})
+      .catch(cause=>{if(current)rangeError=message(cause)})
+      .finally(()=>{if(current)loading=false});
+    return ()=>{current=false;loading=false;};
+  });
 
   $effect(() => {
     // Days refresh after local writes and cloud sync. The live farm timer keeps the same array.
@@ -63,11 +106,11 @@
   </header>
 
   <dl class="glass finance-metrics" aria-label="Финансовые показатели">
-    <div><dt>Общий капитал</dt><dd>{money(w.capital)}</dd></div>
-    <div><dt>Доступно</dt><dd>{money(w.available)}</dd></div>
-    <div><dt>Доходы за период</dt><dd class="positive">{money(totals.income)}</dd></div>
-    <div><dt>Расходы за период</dt><dd>{money(totals.expense)}</dd></div>
-    <div><dt>Чистая прибыль</dt><dd class:positive={totals.profit > 0n} class:negative={totals.profit < 0n}>{signed(totals.profit)}</dd></div>
+    <div title="Остатки по всем активным счетам"><dt>Общий капитал</dt><dd>{money(w.capital)}</dd></div>
+    <div title="Остатки по счетам, доступным для покупок"><dt>Доступно</dt><dd>{money(w.available)}</dd></div>
+    <div title="Проводки дохода за выбранный период"><dt>Доходы за период</dt><dd class="positive">{money(totals.income)}</dd>{@render delta(totals.income,previous?.income)}</div>
+    <div title="Обычные расходы и покупки целей. Расходы сделок учтены в их результате."><dt>Расходы за период</dt><dd>{money(totals.expense)}</dd>{@render delta(totals.expense,previous?.expense,true)}</div>
+    <div title="Доходы минус расходы, плюс проценты и чистый результат перекупа"><dt>Чистая прибыль</dt><dd class:positive={totals.profit > 0n} class:negative={totals.profit < 0n}>{signed(totals.profit)}</dd>{@render delta(totals.profit,previous?.profit)}</div>
   </dl>
 
   <div class="finance-analysis">
@@ -75,8 +118,8 @@
       <div class="between chart-heading">
         <h2>Динамика финансов</h2>
         <div class="segment" role="group" aria-label="Период графика">
-          {#each [7, 14, 30] as daysCount}
-            <button class:active={period === daysCount} aria-pressed={period === daysCount} onclick={() => period = daysCount}>{daysCount} дн.</button>
+          {#each periods as option (option.id)}
+            <button class:active={period === option.id} aria-pressed={period === option.id} onclick={() => period = option.id}>{option.label}</button>
           {/each}
         </div>
       </div>
@@ -85,23 +128,24 @@
           <button class:active={metric === option.id} aria-pressed={metric === option.id} onclick={() => metric = option.id}>{option.label}</button>
         {/each}
       </div>
-      <Chart {days} {metric}/>
-      {#if startDay && finishDay}
-        <div class="chart-range muted">
-          <span>{dayLabel(startDay)}</span>
-          <strong class="accent" aria-live="polite">{money(finishDay[metric])}</strong>
-          <span>{dayLabel(finishDay)}</span>
-        </div>
+      {#if period==='custom'}
+        <div class="chart-dates"><label>С <input type="date" bind:value={from}/></label><label>По <input type="date" bind:value={to}/></label></div>
       {/if}
+      {#if rangeError&&['all','custom','30'].includes(period)}<p class="notice error" role="alert">{rangeError}</p>
+      {:else if loading&&!days.length}<p class="chart-empty muted" role="status">Загружаем операции…</p>
+      {:else if period==='custom'&&(!from||!to)}<p class="chart-empty muted">Выбери начало и конец периода.</p>
+      {:else}<Chart {days} {metric} interactive/>{/if}
     </section>
 
     <div class="finance-insights">
       <section class="glass finance-panel">
-        <div class="between"><h2><Boxes size={17}/> Перекуп и склад</h2><button class="text-button" aria-label="Открыть склад" onclick={() => go('stock')}><ArrowRight size={17}/></button></div>
+        <div class="between"><h2><Boxes size={17}/> Перекуп и склад</h2><button class="text-button" title="Открыть перекуп" aria-label="Открыть перекуп" onclick={() => go('trade')}><ArrowRight size={17}/></button></div>
         <dl class="finance-pairs">
           <div><dt>В товаре</dt><dd>{money(w.trade.in_stock)}</dd></div>
           <div><dt>На складе позиций</dt><dd>{w.stock.length}</dd></div>
           <div><dt>Прибыль от продаж</dt><dd class:positive={amount(w.trade.profit) > 0n} class:negative={amount(w.trade.profit) < 0n}>{signed(w.trade.profit)}</dd></div>
+          <div><dt>Убытки</dt><dd class:negative={amount(w.trade.losses)>0n}>{money(w.trade.losses)}</dd></div>
+          {#if roi!==null}<div title="Чистая прибыль относительно себестоимости проданных товаров"><dt>Рентабельность</dt><dd>{roi.toLocaleString('ru-RU',{maximumFractionDigits:1})}%</dd></div>{/if}
         </dl>
       </section>
       <section class="glass finance-panel">
@@ -109,7 +153,8 @@
         {#if farm}
           <p class="finance-farm-title"><span class="muted">{farm.state === 'Finished' ? 'Последняя сессия' : farm.state === 'Paused' ? 'На паузе' : 'Активная сессия'}</span> · {farm.title}</p>
           <dl class="finance-pairs">
-            <div><dt>Время · заработок</dt><dd>{duration(farm.active_seconds)} · {signed(farm.net)}</dd></div>
+            <div><dt>Время · чистый итог</dt><dd>{duration(farm.active_seconds)} · {signed(farm.net)}</dd></div>
+            {#if amount(farm.expense)>0n}<div><dt>Доходы · расходы</dt><dd>{money(farm.income)} · {money(farm.expense)}</dd></div>{/if}
             <div><dt>Заработок в час</dt><dd class="accent">{farm.hourly === null ? '—' : money(farm.hourly) + '/ч'}</dd></div>
           </dl>
         {:else}
@@ -124,7 +169,8 @@
       <div class="between"><h2><Wallet size={17}/> Счета</h2><button class="text-button" aria-label="Все счета" onclick={() => go('accounts')}><ArrowRight size={17}/></button></div>
       <ul class="finance-list">
         {#each w.accounts.slice(0, 4) as account (account.id)}
-          <li><span>{account.name}<small>{account.available ? 'Доступно' : 'В капитале'}</small></span><strong>{money(account.balance)}</strong></li>
+          {@const Icon=accountIcon(account.id,account.name,account.available)}
+          <li><span class="finance-row-label"><Icon size={15}/><span>{account.name}<small>{account.available ? 'Доступно' : 'В капитале'}</small></span></span><strong>{money(account.balance)}</strong></li>
         {:else}<li class="muted">Счетов пока нет.</li>{/each}
       </ul>
     </section>
@@ -133,8 +179,10 @@
       <ul class="finance-goals">
         {#each goals as goal (goal.id)}
           {@const percentage = progress(w.available, goal.price)}
-          <li><div class="between"><span>{goal.name}</span><strong class="accent">{String(percentage).replace('.', ',')}%</strong></div>
-            <progress value={percentage} max="100" aria-label={'Накоплено · ' + goal.name}></progress></li>
+          <li class="finance-goal"><PhotoPreview entity="goal" id={goal.id}/>
+            <div><div class="between"><span>{goal.name}</span><strong class="accent">{String(percentage).replace('.', ',')}%</strong></div>
+            <progress value={percentage} max="100" aria-label={'Накоплено · ' + goal.name}></progress>
+            <small class="muted">Осталось {money(amount(goal.price)>amount(w.available)?amount(goal.price)-amount(w.available):0n)}</small></div></li>
         {:else}<li class="muted finance-empty">Активных целей пока нет.</li>{/each}
       </ul>
     </section>
@@ -145,10 +193,36 @@
       {:else}
         <ul class="finance-list">
           {#each rows as row (row.id)}
-            <li><span>{row.category || kinds[row.kind]}<small>{kinds[row.kind]} · {date(row.date)}</small></span><strong>{movement(row)}</strong></li>
+            {@const Icon=movementIcon(row)}
+            <li><button class="finance-entry" onclick={()=>{operation=row;operationDialog?.showModal();}}>
+              <span class="finance-row-label"><Icon size={15}/><span>{row.category || kinds[row.kind]}<small>{row.credit??row.debit??kinds[row.kind]} · {rowDate.format(row.date*1000)}</small></span></span>
+              <strong class:positive={direction(row)>0} class:negative={direction(row)<0}>{movement(row)}</strong>
+            </button></li>
           {:else}<li class="muted">Операций пока нет.</li>{/each}
         </ul>
       {/if}
     </section>
   </div>
 </div>
+
+<dialog class="dialog glass" bind:this={operationDialog} aria-label="Подробности операции">
+  {#if operation}
+    <header class="dialog-header"><h2>{operation.category||kinds[operation.kind]}</h2>
+      <button class="text-button" onclick={()=>operationDialog?.close()}>Закрыть</button></header>
+    <dl class="finance-pairs">
+      <div><dt>{kinds[operation.kind]}</dt><dd>{movement(operation)}</dd></div>
+      <div><dt>Дата и время</dt><dd>{rowDate.format(operation.date*1000)}</dd></div>
+      {#if operation.debit}<div><dt>Списание</dt><dd>{operation.debit}</dd></div>{/if}
+      {#if operation.credit}<div><dt>Зачисление</dt><dd>{operation.credit}</dd></div>{/if}
+    </dl>
+    {#if operation.comment}<p class="muted row-detail">{operation.comment}</p>{/if}
+    <footer class="dialog-actions"><button class="secondary" onclick={()=>{operationDialog?.close();go('history');}}>Открыть журнал</button></footer>
+  {/if}
+</dialog>
+
+{#snippet delta(value:bigint, previous?:bigint, expense=false)}
+  {#if previous!==undefined&&value!==previous}
+    {@const change=value-previous}
+    <small class:positive={expense?change<0n:change>0n} class:negative={expense?change>0n:change<0n} title="Изменение относительно предыдущего периода">{signed(change)} к пред. периоду</small>
+  {/if}
+{/snippet}

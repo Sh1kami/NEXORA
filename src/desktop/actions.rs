@@ -167,6 +167,8 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                 "close_to_tray",
                 "ui_zoom",
                 "ui_reduced_motion",
+                "ui_effects",
+                "ui_sidebar_collapsed",
                 "widget_goal",
                 "widgets_layout",
                 "reconciliation_threshold",

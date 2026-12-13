@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { CircleAlert, X } from 'lucide-svelte';
+  import { CircleAlert, ImagePlus, X } from 'lucide-svelte';
   import { api, money, message, type Workspace, type Payload, type Money } from './api';
   import type { Field, FormSpec } from './forms';
   let { spec, workspace, onClose, onSaved, onMulti }: {spec:FormSpec;workspace:Workspace;onClose:()=>void;onSaved:()=>Promise<void>;onMulti:()=>void}=$props();
@@ -11,6 +11,8 @@
   let error=$state('');
   let quoted=$state<{cost:Money;proceeds:Money;commission:Money;profit:Money;gross:Money}|null>(null);
   let impacts=$state<{name:string;before:Money;after:Money}[]|null>(null);
+  let photoFile=$state<File|null>(null);
+  let savedProduct=$state<string|null>(null);
   const id=crypto.randomUUID();
   function initial(field:Field) {return spec.values?.[field.key] ?? field.value ?? (field.type==='check'?false:'')}
   onMount(()=> {
@@ -19,8 +21,29 @@
     queueMicrotask(()=>dialog.querySelector<HTMLElement>("input:not([type=checkbox]),select,textarea")?.focus());
   });
   function change() {quoted=null;impacts=null;error=''}
+  function choosePhoto(file?:File){
+    if(!file){photoFile=null;return;}
+    if(file.size>16*1024*1024||!['image/jpeg','image/png','image/webp'].includes(file.type)){
+      photoFile=null;error='Выбери PNG, JPEG или WebP до 16 МБ.';return;
+    }
+    error='';photoFile=file;
+  }
+  function imageBytes(file:File):Promise<string>{
+    return new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(String(reader.result).split(',')[1]);
+      reader.onerror=()=>reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+  }
+  const grouped = new Intl.NumberFormat('ru-RU');
+  function groupMoney(field:Field){
+    if(field.type!=='number'||!field.label.includes('$'))return;
+    const number=String(values[field.key]??'').replace(/[\s\u202f\u00a0]/g,'');
+    if(/^-?\d+$/.test(number))values[field.key]=grouped.format(BigInt(number));
+  }
   async function submit(event:SubmitEvent) {
-    event.preventDefault();busy=true;error='';
+    event.preventDefault();if(busy)return;busy=true;error='';
     try {
       const payload:Payload={requestId:id,...spec.values,...values};
       if(spec.name==='reconcile') {
@@ -31,10 +54,16 @@
         payload.quotedCost=quoted.cost;
       }
       if(spec.name==='trade-edit' && !impacts) {impacts=await api.action('trade-impact',payload);return;}
-      await api.action(spec.name,payload);
+      if(spec.name==='stock-buy'&&photoFile){
+        if(!savedProduct){savedProduct=await api.action<string>(spec.name,payload);await onSaved();}
+        await api.photo('put','trade',savedProduct,await imageBytes(photoFile));
+        onClose();
+        return;
+      }
+      if(!savedProduct)await api.action(spec.name,payload);
       onClose();
       await onSaved();
-    } catch(cause){error=message(cause)}
+    } catch(cause){error=(savedProduct?'Покупка записана. Фото можно прикрепить повторно. ':'')+message(cause)}
     finally{busy=false}
   }
 </script>
@@ -44,15 +73,22 @@
     <header class="dialog-header"><div><h2>{spec.title}</h2>{#if spec.description}<p>{spec.description}</p>{/if}</div>
       <button type="button" class="icon-button" aria-label="Закрыть" disabled={busy} onclick={onClose}><X size={20}/></button>
     </header>
-    <div class="form-grid">
+    {#if !savedProduct}<div class="form-grid">
       {#each spec.fields as field,index (field.key)}
         {@render renderField(field,index===0)}
       {/each}
-    </div>
-    {#if spec.extra?.length}
+    </div>{/if}
+    {#if spec.extra?.length&&!savedProduct}
       <details class="disclosure"><summary>Дополнительные параметры</summary><div class="form-grid">
         {#each spec.extra as field (field.key)}{@render renderField(field,false)}{/each}
       </div></details>
+    {/if}
+    {#if spec.name==='stock-buy'}
+      <label class="purchase-photo" ondragover={(event)=>event.preventDefault()} ondrop={(event)=>{event.preventDefault();if(!busy)choosePhoto(event.dataTransfer?.files[0]);}}>
+        <ImagePlus size={19}/><span>{photoFile?.name??'Добавить фото товара'}</span>
+        <input aria-label="Добавить фото товара" type="file" accept="image/png,image/jpeg,image/webp" disabled={busy}
+          onchange={(event)=>choosePhoto(event.currentTarget.files?.[0])}/>
+      </label>
     {/if}
     {#if quoted}<section class="quote">
       <div>Себестоимость <strong>{money(quoted.cost)}</strong></div>
@@ -69,7 +105,7 @@
     <footer class="dialog-actions">
       <button type="button" class="secondary" onclick={onClose} disabled={busy}>Отмена</button>
       <button type="submit" class:danger={spec.danger} class="primary" disabled={busy}>
-        {busy?'Сохраняем…':spec.name==='stock-sell'&&!quoted?'Проверить расчёт':spec.name==='trade-edit'&&!impacts?'Проверить остатки':spec.submit??'Сохранить'}
+        {busy?'Сохраняем…':savedProduct?'Сохранить фото':spec.name==='stock-sell'&&!quoted?'Проверить расчёт':spec.name==='trade-edit'&&!impacts?'Проверить остатки':spec.submit??'Сохранить'}
       </button>
     </footer>
   </form>
@@ -94,7 +130,7 @@
       {:else}
         <input id={fieldId} type={field.type==='date'?'date':'text'} inputmode={field.type==='number'?'numeric':undefined}
           value={String(values[field.key]??'')} placeholder={field.placeholder??''} required={field.required!==false}
-          oninput={(event)=>{values[field.key]=event.currentTarget.value;change()}} />
+          onblur={()=>groupMoney(field)} oninput={(event)=>{values[field.key]=event.currentTarget.value;change()}} />
       {/if}
     {/if}
   </div>

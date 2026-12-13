@@ -98,6 +98,10 @@
       <button class="secondary" disabled={server===w.server||busy} onclick={()=>run(async()=>{await api.action('server',{server});await refresh()})}>Переключить</button></div>
     <label class="switch-row"><span>Сворачивать в трей при закрытии</span><input type="checkbox" role="switch" checked={prefs.close_to_tray==='1'} onchange={(event)=>set('close_to_tray',event.currentTarget.checked)}/></label>
     <label class="switch-row"><span>Уменьшить анимацию</span><input type="checkbox" role="switch" checked={prefs.ui_reduced_motion==='1'} onchange={(event)=>{document.documentElement.classList.toggle('reduce-motion',event.currentTarget.checked);void set('ui_reduced_motion',event.currentTarget.checked)}}/></label>
+    <div class="field-line"><label for="effects-quality">Качество эффектов</label><select id="effects-quality" value={String(prefs.ui_effects??'balanced')}
+      onchange={(event)=>{document.documentElement.dataset.effects=event.currentTarget.value;void set('ui_effects',event.currentTarget.value)}}>
+      <option value="high">Высокое</option><option value="balanced">Сбалансированное</option><option value="minimal">Минимальное</option>
+    </select></div>
     <div class="field-line"><label for="scale">Масштаб интерфейса</label><select id="scale" value={String(prefs.ui_zoom??'1')} onchange={(event)=>{document.documentElement.style.setProperty('--ui-scale',event.currentTarget.value);void set('ui_zoom',event.currentTarget.value)}}>
       {#each ['0.85','1','1.15','1.3','1.5'] as scale}<option value={scale}>{Number(scale)*100}%</option>{/each}</select></div>
     <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(async()=>{update=await api.storage("updates");return update?"Найдена версия "+update.version:"Проверка завершена. Нового релиза нет."})}>Проверить обновления</button><button class="secondary" onclick={()=>helper?.showModal()}><Gamepad2 size={17}/> Игровой помощник</button></div>

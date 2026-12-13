@@ -4,6 +4,7 @@
   import * as forms from './forms';
   import type { FormSpec } from './forms';
   import Chart from './Chart.svelte';
+  import { type ChartMetric } from './chart';
   import Photo from './Photo.svelte';
   import Listing from './Listing.svelte';
   let listing=$state<{card:string;title:string}|null>(null);
@@ -12,12 +13,13 @@
   let search=$state('');
   let sort=$state('newest');
   let stockSort=$state('name');
+  let stockFilter=$state('all');
   let offset=$state(0);
   let rows=$state<Row[]>([]);
   let error=$state('');
   let archive=$state(false);
   let legacy=$state(false);
-  let metrics=$state<'capital'|'income'|'expense'|'realized_trade'>('capital');
+  let metrics=$state<ChartMetric>('capital');
   let days=$state<Day[]|null>(null);
   let categories=$state<[string,Money,Money][]>([]);
   let period=$state('30');
@@ -44,7 +46,9 @@
   let loading=$state(false);
   const statNames:Record<string,string>={capital:'Капитал',earnings:'Заработок',trade:'Прибыль перекупа',goals:'Цели',achievements:'Достижения',farmSeconds:'Фарм'};
   let kind=$derived(page==='income'?2:page==='expense'?3:0);
-  let products=$derived(w.stock.filter(item=>item.name.toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru'))).sort((a,b)=>{
+  let products=$derived(w.stock.filter(item=>
+    (stockFilter==='all'||(stockFilter==='available'?item.units>0:item.units===0))
+    &&item.name.toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru'))).sort((a,b)=>{
     if(stockSort==='units')return b.units-a.units;
     if(stockSort==='cost')return amount(a.cost)===amount(b.cost)?0:amount(a.cost)>amount(b.cost)?-1:1;
     return a.name.localeCompare(b.name,'ru');
@@ -128,7 +132,13 @@
   {/if}
   {#if page==='stock'||!legacy}
     <div class="toolbar"><label class="input-wrap search"><Search size={17}/><input aria-label="Поиск товара" placeholder="Поиск товара" bind:value={search}/></label>
+      <select aria-label="Остаток товаров" bind:value={stockFilter}><option value="all">Все товары</option><option value="available">В наличии</option><option value="sold">Проданные</option></select>
       <select aria-label="Сортировка товаров" bind:value={stockSort}><option value="name">По названию</option><option value="cost">По стоимости</option><option value="units">По количеству</option></select></div>
+    {#if w.stock.length&&page==='stock'}
+      <div class="stock-totals" aria-label="Итоги отфильтрованного склада"><span>{products.length} поз.</span>
+        <span>{products.reduce((total,item)=>total+item.units,0)} шт.</span>
+        <strong>{money(products.reduce((total,item)=>total+amount(item.cost),0n))}</strong></div>
+    {/if}
     <div class="stack">
       {#each products as item (item.id)}
         <article class="glass list-row tall">
@@ -139,7 +149,10 @@
             <button class="primary" disabled={item.units<=0} onclick={()=>open(forms.stock(w,true,item))}>Продать</button>
             <button class="secondary" disabled={item.units<=0} onclick={()=>listing={card:item.id,title:item.name}}>Объявление</button></div>
         </article>
-      {:else}{@render empty(Boxes,search?'Товар не найден':'Склад пока пуст',search?'Попробуй другое название.':'Добавь первую партию через «Покупка».')}{/each}
+      {:else}{@render empty(Boxes,search||stockFilter!=='all'?'Товары не найдены':'Склад пока пуст',
+        search||stockFilter!=='all'?'Проверь название и остаток.':'Добавь первую партию.',
+        search||stockFilter!=='all'?'Сбросить фильтры':'Записать покупку',
+        ()=>{if(search||stockFilter!=='all'){search='';stockFilter='all';}else open(forms.stock(w,false));})}{/each}
     </div>
   {:else}
     <div class="actions"><button class="secondary" onclick={()=>open(forms.legacyTrade(w,'add'))}><Plus size={17}/> Индивидуальная покупка</button></div>
@@ -251,15 +264,15 @@
   {#if offset>0||rows.length>50}<div class="actions"><button class="secondary" disabled={!offset} onclick={()=>offset=Math.max(0,offset-50)}><ChevronLeft size={16}/> Назад</button><button class="secondary" disabled={rows.length<=50} onclick={()=>offset+=50}>Далее <ChevronRight size={16}/></button></div>{/if}
 {:else if page==='analytics'}
   {@render heading('Аналитика','Динамика капитала и источники заработка.')}
-  <div class="toolbar"><select aria-label="Период" bind:value={period}><option value="1">Сегодня</option><option value="7">7 дней</option><option value="30">30 дней</option><option value="365">Год</option><option value="all">Всё время</option><option value="custom">Свой период</option></select>
+  <div class="toolbar"><select aria-label="Период" bind:value={period}><option value="1">Сегодня</option><option value="7">7 дней</option><option value="14">14 дней</option><option value="30">30 дней</option><option value="365">Год</option><option value="all">Всё время</option><option value="custom">Свой период</option></select>
     {#if period==='custom'}<input type="date" aria-label="С" bind:value={from}/><input type="date" aria-label="По" bind:value={to}/>{/if}
-    <select aria-label="Показатель" bind:value={metrics}><option value="capital">Капитал</option><option value="income">Доходы</option><option value="expense">Расходы</option><option value="realized_trade">Перекуп</option></select></div>
+    <select aria-label="Показатель" bind:value={metrics}><option value="capital">Капитал</option><option value="income">Доходы</option><option value="expense">Расходы</option><option value="realized_trade">Перекуп</option><option value="profit">Чистая прибыль</option></select></div>
   <section class="glass metrics">
     {@render metric('Доходы',(days??w.days).reduce((sum,item)=>sum+amount(item.income),0n).toString(),'positive')}
     {@render metric('Расходы',(days??w.days).reduce((sum,item)=>sum+amount(item.expense),0n).toString(),'negative')}
     {@render metric('Результат',(days??w.days).reduce((sum,item)=>sum+net(item),0n).toString(),'accent')}
   </section>
-  <section class="glass card"><Chart days={days??w.days} metric={metrics}/></section>
+  <section class="glass card"><Chart days={days??w.days} metric={metrics} interactive/></section>
   {#if categories.length}<h2 class="section-title">По категориям</h2>
     {#each categories as [category,income,expense]}<article class="glass list-row"><strong class="item-body">{category||'Без категории'}</strong><span class="positive">{money(income)}</span><span class="negative">{money(expense)}</span></article>{/each}
   {/if}
@@ -287,7 +300,7 @@
         </article>
       {/each}
     </section>
-  {:else}{@render empty(Boxes,'Имущества пока нет','Добавь имущество, чтобы оформить первый договор.')}{/each}
+  {:else}{@render empty(Boxes,'Имущества пока нет','Добавь имущество, чтобы оформить первый договор.','Добавить имущество',()=>open(forms.rentalAsset()))}{/each}
 {:else if page==='achievements'}
   {@render heading('Достижения','Вехи твоего финансового пути.')}
   <div class="achievement-grid">
@@ -322,5 +335,9 @@
 {#if error}<p class="notice error" role="alert">{error}</p>{/if}
 
 {#snippet heading(title:string,subtitle:string)}<header class="page-heading"><h1>{title}</h1><p>{subtitle}</p></header>{/snippet}
-{#snippet empty(Icon:typeof Target,title:string,body:string)}<div class="empty glass"><Icon size={27}/><h3>{title}</h3><p>{body}</p></div>{/snippet}
+{#snippet empty(Icon:typeof Target,title:string,body:string,label?:string,action?:()=>void)}
+  <div class="empty glass"><span class="entry-icon"><Icon size={22}/></span><h3>{title}</h3><p>{body}</p>
+    {#if label&&action}<button class="secondary" onclick={action}>{label}</button>{/if}
+  </div>
+{/snippet}
 {#snippet metric(label:string,value:Money,color:string)}<div><p class="muted">{label}</p><strong class={color}>{money(value)}</strong></div>{/snippet}

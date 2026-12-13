@@ -56,6 +56,14 @@ fn acrylic() -> tauri::utils::config::WindowEffectsConfig {
         .build()
 }
 
+#[cfg(windows)]
+fn acrylic_enabled(state: &State) -> bool {
+    open(&state.path)
+        .ok()
+        .and_then(|db| setting(&db, "ui_effects").ok().flatten())
+        .as_deref() != Some("minimal")
+}
+
 fn layouts(state: &State) -> Vec<WidgetLayout> {
     open(&state.path)
         .ok()
@@ -106,6 +114,8 @@ pub fn apply_widgets(app: &AppHandle, state: &State, show: bool) {
         remember_widgets(app, state, None);
     }
     let config = layouts(state);
+    #[cfg(windows)]
+    let use_acrylic = acrylic_enabled(state);
     for (index, name) in WIDGETS.iter().enumerate() {
         let label = format!("widget-{name}");
         let layout = config.get(index).cloned().unwrap_or_default();
@@ -148,7 +158,7 @@ pub fn apply_widgets(app: &AppHandle, state: &State, show: bool) {
                     }
                 }
                 #[cfg(windows)]
-                if !layout.framed {
+                if !layout.framed && use_acrylic {
                     builder = builder.effects(acrylic());
                 }
                 builder.build().ok()
@@ -196,7 +206,7 @@ fn overlay(app: &AppHandle, name: &str, width: f64, height: f64) -> Result<()> {
         .always_on_top(true)
         .focused(name != "notice");
     #[cfg(windows)]
-    let builder = builder.effects(acrylic());
+    let builder = if acrylic_enabled(&app.state::<State>()) { builder.effects(acrylic()) } else { builder };
     builder.build().map_err(err)?;
     Ok(())
 }
@@ -280,6 +290,7 @@ pub fn setup(
                 tauri::async_runtime::spawn(async move {
                     let _ = blocking(move || super::media::sync(&state)).await;
                     let _ = app.emit("nexora-refresh", ());
+                    let _ = app.emit("nexora-photo-refresh", ());
                 });
             }
             "exit" => {
@@ -398,6 +409,7 @@ fn monitor(app: AppHandle, state: State, tray_start: bool) {
                 if let Ok(status) = super::media::sync(&state) {
                     if status["refreshed"].as_bool() == Some(true) {
                         let _ = app.emit("nexora-refresh", ());
+                        let _ = app.emit("nexora-photo-refresh", ());
                     }
                 }
             });

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { ArrowRight, Minus, Square, X } from 'lucide-svelte';
+  import { ArrowRight, Check, CircleAlert, Minus, PanelLeftClose, PanelLeftOpen, Square, X } from 'lucide-svelte';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { api, message, type Boot, type Workspace } from './api';
   import { entry, reconcile, startFarm, stock, type FormSpec } from './forms';
@@ -24,6 +24,7 @@
   let multiReconcile=$state(false);
   let revision=$state(0);
   let changingMode=$state(false);
+  let sidebarCollapsed=$state(false);
   let selectedMode: boolean | undefined;
   let error=$state('');
   let toast=$state('');
@@ -53,9 +54,11 @@
   async function showPreferences(){
     if(!boot?.server||boot.recovery)return;
     const options=await api.preferences();
+    document.documentElement.dataset.effects=String(options.ui_effects??'balanced');
+    document.documentElement.classList.toggle('reduce-motion',options.ui_reduced_motion==='1');
     if(view==='main'){
       document.documentElement.style.setProperty('--ui-scale',String(options.ui_zoom??'1'));
-      document.documentElement.classList.toggle('reduce-motion',options.ui_reduced_motion==='1');
+      sidebarCollapsed=options.ui_sidebar_collapsed==='1';
     }
   }
   onMount(()=>{
@@ -80,6 +83,13 @@
     clearTimeout(toastTimer);toast=text;toastTimer=setTimeout(()=>toast='',2800);
   }
   function go(next:string){page=next;error='';form=null;document.querySelector('.workspace')?.scrollTo(0,0)}
+  async function toggleSidebar(){
+    const collapsed=!sidebarCollapsed;
+    try{
+      await api.action('preference',{key:'ui_sidebar_collapsed',value:collapsed?'1':'0'});
+      sidebarCollapsed=collapsed;
+    }catch(cause){error=message(cause)}
+  }
   async function changeMode(enabled:boolean){
     if(!w||w.advanced===enabled||changingMode)return;
     changingMode=true;
@@ -125,7 +135,7 @@
 {:else}
   <header class="titlebar">
     <div class="title-drag" role="presentation" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}
-      ondblclick={()=>api.native('maximize')}><span>NEXORA</span></div>
+      ondblclick={()=>api.native('maximize')}><Logo size={21}/><span>NEXORA</span></div>
     {#if w&&!boot?.recovery}
       <div class="segment mode-switch" role="group" aria-label="Режим интерфейса">
         <button class:active={!w.advanced} aria-pressed={!w.advanced} onclick={()=>void changeMode(false)}>Простой</button>
@@ -153,10 +163,13 @@
   {:else if boot&&!boot.server}
     <Onboarding {boot} onDone={initialize}/>
   {:else if w}
-    <div class="shell" class:simple-shell={!w.advanced}>
+    <div class="shell" class:simple-shell={!w.advanced} class:sidebar-collapsed={w.advanced&&sidebarCollapsed}>
       {#if w.advanced}
       <aside class="sidebar glass">
         <div class="sidebar-brand"><Logo size={32}/><div><strong>NEXORA</strong><small>Финансовый центр</small></div></div>
+        <button class="icon-button collapse-sidebar" title={sidebarCollapsed?'Развернуть панель':'Свернуть панель'}
+          aria-label={sidebarCollapsed?'Развернуть панель':'Свернуть панель'} aria-expanded={!sidebarCollapsed}
+          onclick={()=>void toggleSidebar()}>{#if sidebarCollapsed}<PanelLeftOpen size={17}/>{:else}<PanelLeftClose size={17}/>{/if}</button>
         <nav aria-label="Разделы NEXORA">
           {#each routeGroups as group (group.title)}
             <div class="nav-group" role="group" aria-label={group.title}>
@@ -173,7 +186,7 @@
       </aside>
       {/if}
       <main class="workspace" aria-label={page==='more'?'Ещё':routes.find(route=>route.id===page)?.title??'NEXORA'}>
-        <div class="workspace-content" class:finance-home={w.advanced&&page==='home'}>
+        <div class="workspace-content" class:finance-home={w.advanced&&page==='home'} class:simple-home={!w.advanced&&page==='home'}>
           {#if page==='home'}
             {#if w.advanced}<FinanceDashboard {w} open={(spec)=>form=spec} {go}/>
             {:else}<Dashboard {w} open={(spec)=>form=spec} {go} {run}/>{/if}
@@ -192,12 +205,12 @@
               {/each}
             </div>
             <button class="text-button dashboard-shortcut" onclick={()=>api.native('quick')}><kbd>Alt + N</kbd> Быстрое меню поверх игры</button>
-          {:else if page==='settings'||page==='widgets'}{#key page}<Settings {page} {w} {refresh}/>{/key}
-          {:else}{#key page}<Pages {page} {w} open={(spec)=>form=spec} {run} {revision}/>{/key}{/if}
+          {:else if page==='settings'||page==='widgets'}{#key page}<div class="page-enter"><Settings {page} {w} {refresh}/></div>{/key}
+          {:else}{#key page}<div class="page-enter"><Pages {page} {w} open={(spec)=>form=spec} {run} {revision}/></div>{/key}{/if}
         </div>
       </main>
       {#if !w.advanced}
-        <nav class="bottom-nav" aria-label="Разделы NEXORA">
+        <nav class="bottom-nav glass" aria-label="Разделы NEXORA" style:--tab={Math.max(0,simpleRoutes.findIndex(item=>item.id===page||item.id==='more'&&!simpleRoutes.some(route=>route.id===page)))}>
           {#each simpleRoutes as route (route.id)}
             {@const selected=route.id===page||(route.id==='more'&&!simpleRoutes.some(item=>item.id===page))}
             <button class:active={selected} aria-current={route.id===page?'page':undefined} onclick={()=>go(route.id)}>
@@ -210,8 +223,8 @@
     {#if form}<Operation spec={form} workspace={w} onClose={()=>form=null} onSaved={saved}
       onMulti={()=>{form=null;multiReconcile=true}}/>{/if}
     {#if multiReconcile}<Reconcile {w} close={()=>multiReconcile=false} {saved}/>{/if}
-    {#if error}<div class="toast error" role="alert"><span>{error}</span><button class="icon-button" aria-label="Закрыть предупреждение" onclick={()=>error=''}><X size={18}/></button></div>
-    {:else if toast}<div class="toast" role="status">{toast}</div>{/if}
+    {#if error}<div class="toast glass error" role="alert"><CircleAlert size={17}/><span>{error}</span><button class="icon-button" aria-label="Закрыть предупреждение" onclick={()=>error=''}><X size={18}/></button></div>
+    {:else if toast}<div class="toast glass" role="status"><Check size={17}/>{toast}<button class="icon-button" aria-label="Закрыть уведомление" onclick={()=>toast=''}><X size={17}/></button></div>{/if}
   {:else}
     <main class="welcome"><section class="welcome-shell loading"><Logo/><h1>NEXORA</h1><p>{error||'Загружаем рабочее пространство…'}</p>
       {#if error}<button class="secondary" onclick={()=>void initialize()}>Повторить</button>{/if}

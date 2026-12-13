@@ -44,7 +44,10 @@ pub async fn cloud(
     blocking(move || {
         if name=="sync" {
             let status=sync(&state)?;
-            if status["refreshed"].as_bool()==Some(true) { let _=app.emit("nexora-refresh",()); }
+            if status["refreshed"].as_bool()==Some(true) {
+                let _=app.emit("nexora-refresh",());
+                let _=app.emit("nexora-photo-refresh",());
+            }
             return Ok(status);
         }
         let _guard=state.cloud.lock().map_err(err)?;
@@ -237,6 +240,7 @@ pub async fn storage(state: tauri::State<'_, State>, name: String, data: Value) 
 
 #[tauri::command]
 pub async fn photo(
+    app: AppHandle,
     state: tauri::State<'_, State>,
     name: String,
     entity: String,
@@ -244,7 +248,8 @@ pub async fn photo(
     bytes: Option<String>,
 ) -> Result<Value> {
     let path = state.path.clone();
-    blocking(move || {
+    let changed = matches!(name.as_str(), "put" | "paste" | "remove");
+    let result = blocking(move || {
         let mut ledger = open(&path)?;
         let server = ledger
             .active_server()
@@ -263,7 +268,7 @@ pub async fn photo(
             return Ok(Value::Null);
         }
         let image = match name.as_str() {
-            "get" => None,
+            "get" | "thumb" | "full" => None,
             "paste" => Some(nexora::photos::paste().map_err(err)?),
             "put" => {
                 let bytes = bytes
@@ -282,12 +287,17 @@ pub async fn photo(
         } else {
             ledger.photo_id(&server, &entity, &id).map_err(err)?
         };
+        let resolution = match name.as_str() { "thumb" => 224, "full" => 1280, _ => 720 };
         media
-            .map(|media| image_url(nexora::photos::read_photo(root, media).map_err(err)?, 720))
+            .map(|media| image_url(nexora::photos::read_photo(root, media).map_err(err)?, resolution))
             .transpose()
             .map(|v| v.unwrap_or(Value::Null))
     })
-    .await
+    .await;
+    if changed && result.is_ok() {
+        let _ = app.emit("nexora-photo-refresh", ());
+    }
+    result
 }
 
 fn image_url(image: image::DynamicImage, max: u32) -> Result<Value> {
@@ -316,6 +326,8 @@ pub async fn preferences(state: tauri::State<'_, State>) -> Result<Value> {
             "close_to_tray",
             "ui_zoom",
             "ui_reduced_motion",
+            "ui_effects",
+            "ui_sidebar_collapsed",
             "widget_goal",
             "widgets_layout",
             "reconciliation_threshold",

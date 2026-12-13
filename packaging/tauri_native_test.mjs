@@ -1,10 +1,11 @@
 import {createRequire} from 'node:module';
 const {chromium}=createRequire(new URL('../ui/package.json',import.meta.url))('playwright-core');
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
-import {mkdirSync} from 'node:fs';
+import {execFile,execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {mkdirSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
-const [, , port,mode,output,database]=process.argv;
+const [, , port,mode,output,database,appPid]=process.argv;
 const browser=await chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout:15000});
 const context=browser.contexts()[0];
 let page;
@@ -19,6 +20,51 @@ const errors=[];
 page.on('pageerror',error=>errors.push(error.message));
 mkdirSync(output,{recursive:true});
 const screenshot=name=>page.screenshot({path:resolve(output,name+'.png'),animations:'disabled'});
+const premium=mode==='premium';
+function captureProcessTree(){
+  const script=fileURLToPath(new URL('./premium_measure.ps1',import.meta.url));
+  let announce;
+  const ready=new Promise(resolve=>announce=resolve);
+  const result=new Promise((resolve,reject)=>{
+    const child=execFile('pwsh',['-NoProfile','-File',script,'-RootPid',appPid],{windowsHide:true},(error,stdout)=>{
+      announce();
+      if(error)reject(error);
+      else {
+        try{resolve(JSON.parse(stdout.trim().split(/\r?\n/).at(-1)));}
+        catch(cause){reject(cause);}
+      }
+    });
+    child.stdout?.on('data',chunk=>{if(String(chunk).includes('READY'))announce();});
+  });
+  return {ready,result};
+}
+async function captureTransition(){
+  if(process.env.NEXORA_CAPTURE_MOTION!=='1')return;
+  const session=await context.newCDPSession(page);
+  const frames=[];
+  session.on('Page.screencastFrame',event=>{
+    frames.push(event.data);
+    void session.send('Page.screencastFrameAck',{sessionId:event.sessionId}).catch(()=>{});
+  });
+  try{
+    await session.send('Page.startScreencast',{format:'jpeg',quality:82,maxWidth:1280,maxHeight:800,everyNthFrame:1});
+    await page.getByRole('button',{name:'Простой',exact:true}).click();
+    await page.getByRole('heading',{name:'BMW M5 F90'}).waitFor();
+    await page.waitForTimeout(230);
+    await page.getByRole('button',{name:'Расширенный',exact:true}).click();
+    await page.locator('.finance-dashboard').waitFor();
+    await page.waitForTimeout(230);
+    await session.send('Page.stopScreencast');
+  }finally{
+    await session.detach();
+  }
+  if(frames.length>1){
+    const folder=resolve(output,'motion-frames');
+    mkdirSync(folder,{recursive:true});
+    frames.forEach((data,index)=>writeFileSync(resolve(folder,`frame-${String(index).padStart(3,'0')}.jpg`),Buffer.from(data,'base64')));
+    console.log(JSON.stringify({transitionFrames:frames.length}));
+  }
+}
 async function navigate(name){
   const main=page.getByRole('main');
   const nav=page.getByRole('navigation',{name:'Разделы NEXORA'});
@@ -40,6 +86,11 @@ async function form(title,submit,fields){
 }
 const command=(name,args={})=>page.evaluate(([command,args])=>window.__TAURI_INTERNALS__.invoke(command,args),[name,args]);
 const action=(name,data)=>command('action',{name,data});
+const testImage=(fill='#9175de')=>page.evaluate((fill)=>{
+  const canvas=document.createElement('canvas');canvas.width=48;canvas.height=32;
+  const drawing=canvas.getContext('2d');drawing.fillStyle=fill;drawing.fillRect(0,0,48,32);
+  return canvas.toDataURL('image/png').split(',')[1];
+},fill);
 async function onboard(nickname, cloud=false){
   await page.getByRole('heading',{name:'Добро пожаловать',exact:true}).waitFor();
   await page.getByLabel('Игровой сервер').selectOption('Phoenix');
@@ -93,9 +144,34 @@ try{
     assert.equal(status.staged,true);
     assert.ok(status.status.pending>0);
     await assert.rejects(command('cloud',{name:'sync',data:{}}));
-  }else if(mode==='modes'){
+    const account=(await command('workspace')).accounts[0].id;
+    const goal=await action('goal-add',{title:'Цель без сети',amount:1500,enabled:true});
+    const trade=await action('stock-buy',{title:'Товар без сети',account,amount:50,units:1});
+    await action('rental-asset',{title:'Имущество без сети',category:'Гараж',amount:500});
+    const rental=(await command('workspace')).assets[0].asset.id;
+    const first=await testImage('#a361ba'),replacement=await testImage('#3074ab');
+    for(const [entity,id] of Object.entries({goal,trade,rental})){
+      const media=(name,bytes)=>command('photo',{name,entity,id,bytes});
+      assert.match(await media('put',first),/^data:image\/webp/);
+      const old=await media('thumb');
+      await media('put',replacement);
+      assert.notEqual(await media('thumb'),old);
+      assert.match(await media('full'),/^data:image\/webp/);
+      await media('remove');
+      assert.equal(await media('thumb'),null);
+    }
+    const photosQueued=await command('cloud',{name:'status',data:{}});
+    assert.ok(photosQueued.status.pending>=status.status.pending+3);
+    console.log(JSON.stringify({offlinePhotos:['goal','trade','rental']}));
+  }else if(mode==='modes'||premium){
     await page.setViewportSize({width:1280,height:800});
     await onboard('Shikami QA');
+    if(premium){
+      await screenshot('00-simple-empty');
+      await navigate('Склад');
+      await screenshot('01-stock-empty');
+      await navigate('Сегодня');
+    }
     await fillModes();
     await page.getByRole('heading',{name:'BMW M5 F90'}).waitFor();
     await page.getByText(/00:53:00/).waitFor();
@@ -125,8 +201,86 @@ try{
     await page.getByRole('button',{name:'7 дн.',exact:true}).click();
     await page.locator('.workspace').evaluate(node=>node.scrollTo(0,0));
     await screenshot('25-mode-advanced');
+    if(premium){
+      const keyboard=page.getByRole('button',{name:'Изучить значения графика стрелками'});
+      await keyboard.focus();
+      await keyboard.press('Home');
+      await page.locator('.chart-tooltip').waitFor();
+      await screenshot('26-chart-point');
+      const idle=await captureProcessTree().result;
+      const activeSample=captureProcessTree();
+      await activeSample.ready;
+      await page.getByRole('button',{name:'Всё время',exact:true}).click();
+      await chart.waitFor();
+      await page.getByRole('group',{name:'Период графика'}).getByRole('button',{name:'Сегодня',exact:true}).click();
+      assert.equal(await page.locator('.chart-timeline span').count(),1);
+      await page.getByRole('button',{name:'Свой',exact:true}).click();
+      const today=new Date().toISOString().slice(0,10);
+      await page.getByLabel('С',{exact:true}).fill(today);
+      await page.getByLabel('По',{exact:true}).fill(today);
+      await chart.waitFor();
+      await metric.getByRole('button',{name:'Чистая прибыль'}).click();
+      await page.locator('.finance-entry').first().click();
+      await page.getByRole('dialog',{name:'Подробности операции'}).waitFor();
+      await screenshot('27-operation-detail');
+      await page.getByRole('dialog',{name:'Подробности операции'}).getByRole('button',{name:'Закрыть'}).click();
+      await page.getByRole('button',{name:'Свернуть панель'}).click();
+      await page.locator('.sidebar-collapsed').waitFor();
+      await page.getByRole('button',{name:'Развернуть панель'}).click();
+      await page.getByRole('button',{name:'7 дн.',exact:true}).click();
+      await metric.getByRole('button',{name:'Капитал',exact:true}).click();
+      const drawStart=Date.now();
+      while(Date.now()-drawStart<1900){
+        await metric.getByRole('button',{name:'Расходы',exact:true}).click();
+        await metric.getByRole('button',{name:'Капитал',exact:true}).click();
+        await page.getByRole('button',{name:'14 дн.',exact:true}).click();
+        await page.getByRole('button',{name:'7 дн.',exact:true}).click();
+      }
+      const active=await activeSample.result;
+      await captureTransition();
+      const sizes=[[1024,768],[1280,800],[1920,1080],[2560,1440],[3440,1440],[3840,2160]];
+      for(const modeLabel of ['Расширенный','Простой']){
+        await page.getByRole('button',{name:modeLabel,exact:true}).click();
+        await page.locator(modeLabel==='Простой'?'.simple-dashboard':'.finance-dashboard').waitFor();
+        for(const [width,height] of sizes){
+          await page.setViewportSize({width,height});
+          await page.locator('.workspace').evaluate(node=>node.scrollTo(0,0));
+          const over=await page.locator('.workspace').evaluate(node=>node.scrollWidth-node.clientWidth);
+          assert.ok(over<=1,`${modeLabel} ${width}x${height} horizontal overflow ${over}`);
+          await screenshot(`size-${modeLabel==='Простой'?'simple':'advanced'}-${width}x${height}`);
+        }
+      }
+      const devtools=await context.newCDPSession(page);
+      const scales=[1,1.25,1.5,1.75,2];
+      const scaleResults=[];
+      for(const deviceScaleFactor of scales){
+        const width=Math.round(1280/deviceScaleFactor), height=Math.round(800/deviceScaleFactor);
+        await page.setViewportSize({width,height});
+        await devtools.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor,mobile:false});
+        const result=await page.locator('.workspace').evaluate(node=>({dpi:devicePixelRatio,width:innerWidth,height:innerHeight,over:node.scrollWidth-node.clientWidth}));
+        assert.ok(result.over<=1,JSON.stringify(result));
+        assert.equal(result.dpi,deviceScaleFactor);
+        scaleResults.push(result);
+        const shot=await devtools.send('Page.captureScreenshot',{format:'png'});
+        writeFileSync(resolve(output,'dpi-simple-'+Math.round(deviceScaleFactor*100)+'.png'),Buffer.from(shot.data,'base64'));
+      }
+      await devtools.send('Emulation.clearDeviceMetricsOverride');
+      await devtools.detach();
+      await page.setViewportSize({width:1280,height:800});
+      await page.getByRole('button',{name:'Расширенный',exact:true}).click();
+      await page.locator('.finance-dashboard').waitFor();
+      await navigate('Настройки');
+      const quality=page.getByLabel('Качество эффектов');
+      await quality.selectOption('minimal');
+      assert.equal(await page.locator('.settings-card').first().evaluate(node=>getComputedStyle(node).backdropFilter),'none');
+      await quality.selectOption('high');
+      await screenshot('28-settings-effects');
+      await quality.selectOption('balanced');
+      await navigate('Сегодня');
+      console.log(JSON.stringify({sizes,scaleResults,idle,active}));
+    }
     console.log(JSON.stringify({viewport,balance,operations:5}));
-  }else if(mode==='modes-reopen'){
+  }else if(mode==='modes-reopen'||mode==='premium-reopen'){
     await page.getByRole('heading',{name:'Финансовый центр'}).waitFor();
     assert.equal(await page.getByRole('button',{name:'Расширенный',exact:true}).getAttribute('aria-pressed'),'true');
     await page.getByRole('button',{name:'Простой',exact:true}).click();
@@ -154,10 +308,14 @@ try{
     await screenshot('03-today');
     await navigate('Склад');
     await page.getByRole('button',{name:'Покупка',exact:true}).click();
+    await page.getByLabel('Добавить фото товара').setInputFiles({
+      name:'nexora-test.png', mimeType:'image/png', buffer:Buffer.from(await testImage(),'base64')
+    });
     await form('Новая покупка','Записать покупку',{'Название товара':'Диски','Цена покупки за штуку, $':'1000','Количество':'3'});
     await page.getByRole('heading',{name:'Диски',exact:true}).waitFor();
     await page.getByRole('button',{name:'Фото · Диски'}).click();
     const photo=page.getByRole('dialog').filter({hasText:'Фото · Диски'});
+    await photo.getByRole('img',{name:'Диски'}).waitFor();
     const transfer=await page.evaluateHandle(async()=>{
       const canvas=document.createElement('canvas');canvas.width=128;canvas.height=96;
       const drawing=canvas.getContext('2d');drawing.fillStyle='#b8a4e8';drawing.fillRect(0,0,128,96);

@@ -1,16 +1,17 @@
 from pathlib import Path
 from contextlib import closing
-import ctypes as c, importlib.util, json, shutil, socket, sqlite3, subprocess, sys, tempfile, time, urllib.request, uuid
+import ctypes as c, importlib.util, json, os, shutil, socket, sqlite3, subprocess, sys, tempfile, time, urllib.request, uuid
 sys.stdout.reconfigure(encoding='utf-8')
 root=Path(__file__).resolve().parent.parent
 spec=importlib.util.spec_from_file_location('win_smoke',root/'packaging/smoke_windows.py')
 smoke=importlib.util.module_from_spec(spec);spec.loader.exec_module(smoke)
 exe_source=Path(sys.argv[1] if len(sys.argv)>1 else root/'dist/Nexora.exe').resolve()
-output=root/'target/tauri-native-shots';output.mkdir(parents=True,exist_ok=True)
+output=Path(os.environ.get('NEXORA_CAPTURE_DIR',root/'target/tauri-native-shots')).resolve()
+output.mkdir(parents=True,exist_ok=True)
 with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-tauri-',ignore_cleanup_errors=True) as temp:
     for mode in (sys.argv[2:] or ['fresh','upgrade','offline','modes','modes-reopen']):
-        work=Path(temp)/('modes' if mode=='modes-reopen' else mode)
-        if mode!='modes-reopen':
+        work=Path(temp)/({'modes-reopen':'modes','premium-reopen':'premium'}.get(mode,mode))
+        if mode not in ('modes-reopen','premium-reopen'):
             work.mkdir()
         exe=Path(shutil.copy2(exe_source,work/'Nexora.exe'))
         if mode=='upgrade':
@@ -39,8 +40,8 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
                 except OSError: time.sleep(.15)
             else: raise RuntimeError(f'WebView2 debugging port unavailable; windows={list(process.windows())}')
             database=work/'nexora-data'/'ledger.sqlite3'
-            check=subprocess.run(['node',str(root/'packaging/tauri_native_test.mjs'),str(port),mode,str(output),str(database)],
-                                 capture_output=True,text=True,timeout=160,encoding='utf-8',creationflags=subprocess.CREATE_NO_WINDOW)
+            check=subprocess.run(['node',str(root/'packaging/tauri_native_test.mjs'),str(port),mode,str(output),str(database),str(process.pid)],
+                                 capture_output=True,text=True,timeout=240,encoding='utf-8',creationflags=subprocess.CREATE_NO_WINDOW)
             print(check.stdout,flush=True,end='')
             if check.returncode!=0: raise RuntimeError(check.stderr)
             windows=process.windows()
