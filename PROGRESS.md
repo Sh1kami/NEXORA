@@ -1,6 +1,8 @@
 # Ход разработки NEXORA
 
-Рабочая ветка V5 находится в [Sh1kami/NEXORA](https://github.com/Sh1kami/NEXORA/tree/main). Исходный снимок `4ff2d62` дополнен коммитами передачи из Sh1kami/NEXORA_2. Все 28 разделов [технического задания](NEXORA.md) сверены с файлом пользователя.
+Рабочая ветка V5 находится в [Sh1kami/NEXORA_2](https://github.com/Sh1kami/NEXORA_2/tree/main). Коммиты V5 перенесены из Sh1kami/NEXORA по `4dbca37`. Резервная ветка [`backup/pre-v5-2026-12-13`](https://github.com/Sh1kami/NEXORA_2/tree/backup/pre-v5-2026-12-13) сохраняет `d7ec851`. Все 28 разделов [технического задания](NEXORA.md) сверены с файлом пользователя.
+
+Повторные проверки объединённого состояния, ошибки и приоритеты перечислены в [PROJECT_AUDIT.md](PROJECT_AUDIT.md). Нативные снимки собраны в [AUDIT_SCREENSHOTS](AUDIT_SCREENSHOTS/README.md). Ниже сохранена история предыдущих этапов.
 
 ## Реализовано
 
