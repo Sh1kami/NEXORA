@@ -46,6 +46,14 @@ pub fn recovery_backups(database: &Path) -> Vec<PathBuf> {
 
 pub fn recover_database(database: &Path, backup: Option<&Path>) -> Result<PathBuf> {
     let root = database.parent().ok_or(Error::InvalidEntry)?;
+    let mut options = fs::OpenOptions::new();
+    options.create(true).write(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    let _recovery_lock = options.open(database.with_extension("recovery-lock"))?;
     let id = Uuid::new_v4();
     let staging = root.join(format!("recover-{id}.sqlite3"));
     if let Some(backup) = backup {
@@ -57,6 +65,13 @@ pub fn recover_database(database: &Path, backup: Option<&Path>) -> Result<PathBu
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
         verify(&source)?;
+        let is_ledger: bool = source.query_row(
+            "SELECT COUNT(*)=2 FROM sqlite_schema WHERE type='table' AND name IN ('accounts','entries')",
+            [], |row| row.get(0),
+        )?;
+        if !is_ledger {
+            return Err(Error::InvalidEntry);
+        }
         copy_database(&source, &staging)?;
     }
     let validate = (|| -> Result<()> {

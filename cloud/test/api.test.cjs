@@ -244,10 +244,17 @@ test('stock accepts FIFO partial sales and rejects a competing sale atomically',
   const competing = { ...sale, id: randomUUID(), data: { ...sale.data, date: 102 } };
   assert.equal(send(alice, [unrelated, competing]).error, 'invalid_stock');
   assert.equal(send(bob, [sale]).error, 'invalid_stock');
-  const finalSale = { ...competing, data: { ...competing.data, amount: '49',
+  const finalSale = { ...competing, id: randomUUID(), data: { ...competing.data, amount: '49',
     comment: JSON.stringify({ product, units: '1', price: '50', commission_bps: 300, cost: '34' }) } };
+  const retry = { ...alice, batch: randomUUID(), changes: [unrelated] };
+  const independent = call('push', retry);
+  assert.ok(independent.ok);
+  assert.equal(call('push', retry).revision, independent.revision);
   assert.ok(send(alice, [finalSale]).ok);
   const pull = call('pull', { ...alice, after: 0 });
-  assert.equal(pull.batches.length, 2);
-  assert.equal(pull.batches.flatMap(batch => batch.changes).length, 3);
+  const changes = pull.batches.flatMap(batch => batch.changes);
+  assert.equal(pull.batches.length, 3);
+  assert.equal(changes.length, 4);
+  assert.equal(changes.filter(change => change.id === unrelated.id).length, 1);
+  assert.ok(changes.every(change => change.id !== competing.id));
 });
