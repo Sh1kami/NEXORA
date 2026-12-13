@@ -1,17 +1,20 @@
 [package]
 name = "nexora"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
 rusqlite = { version = "0.44", features = ["bundled", "fallible_uint", "functions"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 thiserror = "2"
-eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+tauri = { version = "2", features = ["tray-icon"] }
 getrandom = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["arbitrary_precision"] }
 zeroize = "1"
 argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 chacha20poly1305 = { version = "0.10", features = ["std"] }
@@ -23,14 +26,12 @@ base64 = "0.22"
 time = { version = "0.3.55", features = ["parsing", "macros"] }
 
 [target.'cfg(windows)'.dependencies]
-tray-icon = { version = "0.21", default-features = false }
 rfd = { version = "0.15", default-features = false }
 winreg = "0.56"
-raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = [
     "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
 ] }
 
 [build-dependencies]
-embed-resource = "3.0.12"
+tauri-build = "2"

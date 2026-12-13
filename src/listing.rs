@@ -1,9 +1,9 @@
 use ab_glyph::{Font, FontArc, ScaleFont};
-use eframe::egui;
 use image::{DynamicImage, Rgb, RgbImage};
 use nexora::Ledger;
 
-#[derive(Default)]
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
 pub struct Listing {
     card: String,
     title: String,
@@ -12,91 +12,43 @@ pub struct Listing {
     static_id: String,
     note: String,
     compact: bool,
-    status: String,
 }
 
 impl Listing {
-    pub fn open(&mut self, card: &str, title: &str, note: &str) {
-        self.card = card.into();
-        self.title = title.into();
-        self.note = note.into();
-        self.price.clear();
-        self.status.clear();
-    }
-
-    pub fn show(&mut self, ctx: &egui::Context, ledger: &Ledger, server: &str) {
-        if self.card.is_empty() {
-            return;
+    pub fn generate(
+        &self,
+        ledger: &Ledger,
+        server: &str,
+        destination: Option<&std::path::Path>,
+    ) -> Result<String, String> {
+        if self.title.trim().is_empty()
+            || !self
+                .price
+                .trim()
+                .parse::<i64>()
+                .is_ok_and(|value| value > 0)
+            || self.title.chars().count() > 128
+            || self.nickname.chars().count() > 64
+            || self.static_id.chars().count() > 32
+            || self.note.chars().count() > 512
+        {
+            return Err(
+                "Укажите товар, целую положительную цену и описание до 512 символов".into(),
+            );
         }
-        let mut open = true;
-        egui::Window::new("Объявление")
-            .open(&mut open)
-            .default_width(540.0)
-            .vscroll(true)
-            .show(ctx, |ui| {
-                egui::Grid::new("listing_fields")
-                    .num_columns(2)
-                    .show(ui, |ui| {
-                        ui.label("Товар");
-                        ui.text_edit_singleline(&mut self.title);
-                        ui.end_row();
-                        ui.label("Цена");
-                        ui.text_edit_singleline(&mut self.price);
-                        ui.end_row();
-                        ui.label("Ник");
-                        ui.text_edit_singleline(&mut self.nickname);
-                        ui.end_row();
-                        ui.label("Static ID");
-                        ui.text_edit_singleline(&mut self.static_id);
-                        ui.end_row();
-                        ui.label("Описание");
-                        ui.add(egui::TextEdit::multiline(&mut self.note).desired_rows(3));
-                        ui.end_row();
-                    });
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.compact, false, "Подробный текст");
-                    ui.selectable_value(&mut self.compact, true, "Короткий текст");
-                });
-                let text = self.text();
-                ui.group(|ui| {
-                    ui.label(&text);
-                });
-                let valid = !self.title.trim().is_empty()
-                    && self
-                        .price
-                        .trim()
-                        .parse::<i64>()
-                        .is_ok_and(|price| price > 0)
-                    && self.title.chars().count() <= 128
-                    && self.nickname.chars().count() <= 64
-                    && self.static_id.chars().count() <= 32
-                    && self.note.chars().count() <= 512;
-                if !valid {
-                    ui.label("Укажите товар и целую положительную цену. Описание до 512 символов.");
-                }
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(valid, egui::Button::new("Скопировать текст"))
-                        .clicked()
-                    {
-                        ctx.copy_text(text);
-                        self.status = "Текст скопирован".into();
-                    }
-                    #[cfg(windows)]
-                    if ui
-                        .add_enabled(valid, egui::Button::new("Сохранить PNG"))
-                        .clicked()
-                    {
-                        self.export(ledger, server);
-                    }
-                });
-                if !self.status.is_empty() {
-                    ui.label(&self.status);
-                }
-            });
-        if !open {
-            self.card.clear();
+        if let Some(destination) = destination {
+            let photo = if self.card.is_empty() {
+                None
+            } else {
+                ledger
+                    .card_photo(server, "trade", &self.card)
+                    .map_err(|error| error.to_string())?
+            };
+            self.render(photo)?
+                .save_with_format(destination, image::ImageFormat::Png)
+                .map_err(|error| error.to_string())?;
         }
+        Ok(self.text())
     }
 
     fn text(&self) -> String {
@@ -128,33 +80,6 @@ impl Listing {
             (true, false) => format!("Static ID {id}"),
             (false, false) => format!("{nickname} · Static ID {id}"),
         }
-    }
-
-    #[cfg(windows)]
-    fn export(&mut self, ledger: &Ledger, server: &str) {
-        let photo = match ledger.card_photo(server, "trade", &self.card) {
-            Ok(photo) => photo,
-            Err(error) => {
-                self.status = error.to_string();
-                return;
-            }
-        };
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("PNG", &["png"])
-            .set_file_name("Nexora-Listing.png")
-            .save_file()
-        else {
-            return;
-        };
-        let result = self.render(photo).and_then(|image| {
-            image
-                .save_with_format(path, image::ImageFormat::Png)
-                .map_err(|error| error.to_string())
-        });
-        self.status = match result {
-            Ok(()) => "Карточка сохранена".into(),
-            Err(error) => error,
-        };
     }
 
     fn render(&self, photo: Option<DynamicImage>) -> Result<RgbImage, String> {

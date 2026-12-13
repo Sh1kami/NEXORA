@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use crate::{farm_hourly, Entry, Error, Kind, Ledger, Result};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum FarmState {
     Running = 0,
     Paused = 1,
@@ -25,6 +25,7 @@ impl TryFrom<i64> for FarmState {
     }
 }
 
+#[derive(serde::Serialize)]
 pub struct FarmSession {
     pub id: String,
     pub title: String,

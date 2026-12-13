@@ -3,13 +3,14 @@ use uuid::Uuid;
 
 use crate::{Entry, Error, Kind, Ledger, Result};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct DepositTerms {
     pub rate_bps: u32,
     pub period_days: u32,
     pub compound: bool,
 }
 
+#[derive(serde::Serialize)]
 pub struct Deposit {
     pub account: String,
     pub name: String,

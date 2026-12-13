@@ -3,6 +3,7 @@ use uuid::Uuid;
 
 use crate::{Entry, Error, Kind, Ledger, Result};
 
+#[derive(serde::Serialize)]
 pub struct Goal {
     pub id: String,
     pub name: String,
@@ -76,42 +77,34 @@ impl Ledger {
         Ok(())
     }
 
-    pub fn update_goal(&mut self, server: &str, id: &str, details: &GoalDetails<'_>) -> Result<()> {
-        if details.name.trim().is_empty()
-            || details.price <= 0
-            || details.priority > 2
-            || details.desired_date.is_some_and(|date| !valid_date(date))
-        {
+    pub fn create_goal_with_details(
+        &mut self,
+        server: &str,
+        details: &GoalDetails<'_>,
+    ) -> Result<String> {
+        details.validate()?;
+        if server.is_empty() {
             return Err(Error::InvalidEntry);
         }
+        let id = Uuid::new_v4().to_string();
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if details.main {
-            tx.execute(
-                "UPDATE goals SET primary_goal=0 WHERE server=?1 AND id<>?2 AND primary_goal=1",
-                params![server, id],
-            )?;
-        }
-        let affected = tx.execute(
-            "UPDATE goals SET name=?1,price=?2,description=?3,category=?4,priority=?5,
-             primary_goal=CASE WHEN purchase_entry IS NULL AND archived=0 THEN ?6 ELSE 0 END,
-             desired_date=?7 WHERE server=?8 AND id=?9",
-            params![
-                details.name.trim(),
-                details.price,
-                details.description,
-                details.category,
-                details.priority,
-                details.main,
-                details.desired_date,
-                server,
-                id
-            ],
+        tx.execute(
+            "INSERT INTO goals(id,server,name,price) VALUES (?1,?2,?3,?4)",
+            params![id, server, details.name.trim(), details.price],
         )?;
-        if affected != 1 {
-            return Err(Error::InvalidEntry);
-        }
+        write_details(&tx, server, &id, details)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn update_goal(&mut self, server: &str, id: &str, details: &GoalDetails<'_>) -> Result<()> {
+        details.validate()?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        write_details(&tx, server, id, details)?;
         tx.commit()?;
         Ok(())
     }
@@ -205,6 +198,53 @@ pub struct GoalDetails<'a> {
     pub priority: u8,
     pub main: bool,
     pub desired_date: Option<&'a str>,
+}
+
+impl GoalDetails<'_> {
+    fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty()
+            || self.price <= 0
+            || self.priority > 2
+            || self.desired_date.is_some_and(|date| !valid_date(date))
+        {
+            return Err(Error::InvalidEntry);
+        }
+        Ok(())
+    }
+}
+
+fn write_details(
+    tx: &rusqlite::Transaction<'_>,
+    server: &str,
+    id: &str,
+    details: &GoalDetails<'_>,
+) -> Result<()> {
+    if details.main {
+        tx.execute(
+            "UPDATE goals SET primary_goal=0 WHERE server=?1 AND id<>?2 AND primary_goal=1",
+            params![server, id],
+        )?;
+    }
+    let affected = tx.execute(
+        "UPDATE goals SET name=?1,price=?2,description=?3,category=?4,priority=?5,
+             primary_goal=CASE WHEN purchase_entry IS NULL AND archived=0 THEN ?6 ELSE 0 END,
+             desired_date=?7 WHERE server=?8 AND id=?9",
+        params![
+            details.name.trim(),
+            details.price,
+            details.description,
+            details.category,
+            details.priority,
+            details.main,
+            details.desired_date,
+            server,
+            id
+        ],
+    )?;
+    if affected != 1 {
+        return Err(Error::InvalidEntry);
+    }
+    Ok(())
 }
 
 fn valid_date(value: &str) -> bool {

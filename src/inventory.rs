@@ -7,6 +7,7 @@ pub struct StockLot {
     pub total_cost: i64,
 }
 
+#[derive(serde::Serialize)]
 pub struct SaleQuote {
     pub gross: i64,
     pub commission: i64,
@@ -213,6 +214,7 @@ pub(crate) fn stock_sale_costs(comment: &str) -> Result<(i128, i128, i128)> {
     ))
 }
 
+#[derive(serde::Serialize)]
 pub struct StockProduct {
     pub id: Uuid,
     pub name: String,

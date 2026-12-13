@@ -38,7 +38,7 @@ struct EntryData {
     voided: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize)]
 pub struct SyncStatus {
     pub pending: u64,
     pub conflicts: u64,
@@ -535,6 +535,7 @@ fn stock_key(change: &Change) -> Option<(String, Uuid)> {
     ))
 }
 
+#[derive(serde::Serialize)]
 pub struct CloudConflict {
     pub entity: String,
     pub id: String,

@@ -1,11 +1,5 @@
-use eframe::egui;
-use nexora::Ledger;
 use serde::Deserialize;
-use std::{
-    io::Read,
-    sync::mpsc::{self, Receiver, TryRecvError},
-    time::Duration,
-};
+use std::{io::Read, time::Duration};
 
 #[derive(Deserialize)]
 struct Release {
@@ -15,102 +9,14 @@ struct Release {
     prerelease: bool,
 }
 
-struct Update {
+#[derive(serde::Serialize)]
+pub struct Update {
     version: String,
     notes: String,
     link: String,
 }
 
-pub struct Updates {
-    repository: String,
-    receiver: Option<Receiver<Result<Option<Update>, &'static str>>>,
-    latest: Option<Update>,
-    status: String,
-}
-
-impl Updates {
-    pub fn new(ledger: &Ledger) -> nexora::Result<Self> {
-        Ok(Self {
-            repository: ledger
-                .local_setting("updates_repository")?
-                .unwrap_or_else(|| "Sh1kami/NEXORA_2".into()),
-            receiver: None,
-            latest: None,
-            status: String::new(),
-        })
-    }
-
-    pub fn show(&mut self, ui: &mut egui::Ui, ledger: &Ledger) {
-        if let Some(receiver) = &self.receiver {
-            match receiver.try_recv() {
-                Ok(Ok(update)) => {
-                    self.latest = update;
-                    self.status = if self.latest.is_some() {
-                        "Доступна новая версия"
-                    } else {
-                        "Обновлений нет"
-                    }
-                    .into();
-                    self.receiver = None;
-                }
-                Ok(Err(error)) => {
-                    self.status = error.into();
-                    self.receiver = None;
-                }
-                Err(TryRecvError::Disconnected) => {
-                    self.status = "Проверка прервана".into();
-                    self.receiver = None;
-                }
-                Err(TryRecvError::Empty) => {
-                    ui.ctx().request_repaint_after(Duration::from_millis(200))
-                }
-            }
-        }
-        ui.collapsing("Обновления", |ui| {
-            ui.label(format!("Версия {}", env!("CARGO_PKG_VERSION")));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.repository).hint_text("Владелец/репозиторий"),
-            );
-            if ui
-                .add_enabled(
-                    self.receiver.is_none(),
-                    egui::Button::new("Проверить GitHub Releases"),
-                )
-                .clicked()
-            {
-                let Some(repo) = repository(self.repository.trim()) else {
-                    self.status = "Укажите репозиторий в формате владелец/репозиторий".into();
-                    return;
-                };
-                if let Err(error) = ledger.set_local_setting("updates_repository", &repo) {
-                    self.status = error.to_string();
-                    return;
-                }
-                let (send, receive) = mpsc::channel();
-                match std::thread::Builder::new()
-                    .name("nexora-updates".into())
-                    .spawn(move || {
-                        let _ = send.send(check(&repo));
-                    }) {
-                    Ok(_) => {
-                        self.receiver = Some(receive);
-                        self.latest = None;
-                        self.status = "Проверка…".into();
-                    }
-                    Err(_) => self.status = "Не удалось начать проверку".into(),
-                }
-            }
-            ui.label(&self.status);
-            if let Some(update) = &self.latest {
-                ui.strong(&update.version);
-                ui.label(&update.notes);
-                ui.hyperlink_to("Открыть официальный релиз", &update.link);
-            }
-        });
-    }
-}
-
-fn repository(value: &str) -> Option<String> {
+pub fn repository(value: &str) -> Option<String> {
     let value = value
         .strip_prefix("https://github.com/")
         .unwrap_or(value)
@@ -139,7 +45,7 @@ fn version(value: &str) -> Option<[u64; 3]> {
     fields.next().is_none().then_some(result)
 }
 
-fn check(repo: &str) -> Result<Option<Update>, &'static str> {
+pub fn check(repo: &str) -> Result<Option<Update>, &'static str> {
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())

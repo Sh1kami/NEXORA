@@ -7,3 +7,6 @@ __pycache__/
 *.sqlite3-*
 *.sync-lock
 .env
+/ui/node_modules/
+/ui/dist/
+/gen/

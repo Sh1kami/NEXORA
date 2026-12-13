@@ -1,0 +1,1 @@
+{"identifier":"desktop","description":"Listen for state changes from the local Rust process","windows":["main","quick","notice","widget-*"],"permissions":["core:event:allow-listen","core:event:allow-unlisten"]}

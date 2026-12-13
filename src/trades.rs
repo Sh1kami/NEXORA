@@ -2,6 +2,7 @@ use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
 use crate::{trade_profit, Entry, Error, Kind, Ledger, Result};
 
+#[derive(serde::Serialize)]
 pub struct Trade {
     pub id: String,
     pub title: String,

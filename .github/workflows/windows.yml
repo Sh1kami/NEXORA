@@ -10,9 +10,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm --prefix ui ci --no-audit --no-fund
+      - run: npm --prefix ui run check
+      - run: npm --prefix ui run build
       - run: cargo test --locked --all-targets
       - run: node --test cloud/test/api.test.cjs
-      - run: ./packaging/build.ps1
+      - run: ./packaging/build.ps1 -SkipInstall
+        env:
+          NEXORA_CLOUD_ENDPOINT: ${{ vars.NEXORA_CLOUD_ENDPOINT }}
       - uses: actions/upload-artifact@v4
         with:
           name: nexora-windows-x64

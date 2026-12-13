@@ -405,7 +405,7 @@ mod tests {
         Ok(())
     }
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 pub struct PublicPlayer {
     pub nickname: String,
     pub server: String,
@@ -418,7 +418,7 @@ pub struct PublicPlayer {
     pub last_sync: Option<i64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 pub struct PublicGoal {
     pub id: Uuid,
     pub title: String,
@@ -427,7 +427,7 @@ pub struct PublicGoal {
     pub photo: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 pub struct Directory {
     pub players: Vec<PublicPlayer>,
     pub more: bool,

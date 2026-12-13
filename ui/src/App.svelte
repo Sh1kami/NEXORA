@@ -1,0 +1,154 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { CloudOff, Gamepad2, Minus, Square, X } from 'lucide-svelte';
+  import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+  import { api, message, type Boot, type Workspace } from './api';
+  import { entry, reconcile, startFarm, stock, type FormSpec } from './forms';
+  import Onboarding from './Onboarding.svelte';
+  import Logo from './Logo.svelte';
+  import Dashboard from './Dashboard.svelte';
+  import Pages from './Pages.svelte';
+  import Settings from './Settings.svelte';
+  import Operation from './Operation.svelte';
+  import Reconcile from './Reconcile.svelte';
+  import Overlay from './Overlay.svelte';
+  import { routes } from './routes';
+  const params=new URL(location.href).searchParams;
+  const view=params.get('view')??'main';
+  const widget=params.get('widget')??'balance';
+  let boot=$state<Boot|null>(null);
+  let w=$state<Workspace|null>(null);
+  let page=$state('home');
+  let form=$state<FormSpec|null>(null);
+  let multiReconcile=$state(false);
+  let revision=$state(0);
+  let error=$state('');
+  let toast=$state('');
+  let confirmed=$state(false);
+  let toastTimer:ReturnType<typeof setTimeout>;
+  let failedRequest=false;
+  let pending=false;
+  let refreshAgain=false;
+  async function refresh(){
+    if(pending){refreshAgain=true;return;}
+    pending=true;
+    try{
+      w=await api.workspace();
+      if(failedRequest){error='';failedRequest=false}
+    }catch(cause){failedRequest=true;error=message(cause)}
+    finally{
+      pending=false;
+      if(refreshAgain){refreshAgain=false;void refresh()}
+    }
+  }
+  async function initialize(){
+    boot=await api.boot();
+    if(boot.server&&!boot.recovery)await refresh();
+  }
+  async function showPreferences(){
+    if(!boot?.server||boot.recovery)return;
+    const options=await api.preferences();
+    if(view==='main'){
+      document.documentElement.style.setProperty('--ui-scale',String(options.ui_zoom??'1'));
+      document.documentElement.classList.toggle('reduce-motion',options.ui_reduced_motion==='1');
+    }
+  }
+  onMount(()=>{
+    document.body.classList.toggle('child-window',view!=='main');
+    document.documentElement.classList.toggle('child-window',view!=='main');
+    void initialize().then(showPreferences).catch(cause=>error=message(cause));
+    const teardown:UnlistenFn[]=[];
+    let disposed=false;
+    function keep(unlisten:UnlistenFn){if(disposed)unlisten();else teardown.push(unlisten)}
+    void listen('nexora-refresh',()=>void refresh()).then(keep).catch(()=>{});
+    void listen<string>('nexora-navigate',event=>navigate(event.payload)).then(keep).catch(()=>{});
+    void listen('nexora-hotkey-error',()=>{if(view==='main')error='Не удалось зарегистрировать горячую клавишу. Измени её в настройках.'}).then(keep).catch(()=>{});
+    const ticker=setInterval(()=>{
+      if(w?.farm.some(s=>s.state==='Running'&&!s.needsConfirmation)&&(view==='widget'||page==='farm'||page==='home')){
+        w={...w,farm:w.farm.map(item=>item.state==='Running'&&!item.needsConfirmation?{...item,active_seconds:item.active_seconds+1}:item)};
+      }
+    },1000);
+    const autoClose=view==='notice'?setTimeout(()=>api.native('close'),8500):null;
+    return()=>{disposed=true;teardown.forEach(fn=>fn());clearInterval(ticker);if(autoClose)clearTimeout(autoClose);clearTimeout(toastTimer)};
+  });
+  function notify(text:string){
+    clearTimeout(toastTimer);toast=text;toastTimer=setTimeout(()=>toast='',2800);
+  }
+  function go(next:string){page=next;error='';form=null;document.querySelector('.workspace')?.scrollTo(0,0)}
+  function navigate(next:string){
+    if(!w)return;
+    if(next==='purchase'||next==='sale'){go('trade');form=stock(w,next==='sale')}
+    else if(next==='reconcile'){go('home');form=reconcile(w)}
+    else if(next==='farm-start'){go('farm');form=startFarm(w)}
+    else if(next==='income'||next==='expense'){go(next);form=entry(w,next)}
+    else go(next||'home');
+  }
+  async function run(name:string,data:Record<string,unknown>={}){
+    try{error='';await api.action(name,data);await refresh();revision++;notify('Сохранено')}
+    catch(cause){error=message(cause)}
+  }
+  async function saved(){ await refresh();revision++;notify('Операция сохранена') }
+  async function recover(name:string,backup?:string){
+    try{error='';await api.storage(name,{confirmed,backup});confirmed=false;await initialize();}
+    catch(cause){error=message(cause)}
+  }
+</script>
+
+{#if view!=='main'}
+  {#if w}<Overlay {view} {widget} {w} {refresh}/>{:else}<section class="overlay glass"><Logo size={33}/><p>{error||'Загрузка…'}</p><button class="secondary" onclick={()=>api.native('close')}>Закрыть</button></section>{/if}
+{:else}
+  <header class="titlebar">
+    <div class="title-drag" role="presentation" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}
+      ondblclick={()=>api.native('maximize')}><span>NEXORA</span></div>
+    <div class="window-controls"><button class="icon-button" aria-label="Свернуть" onclick={()=>api.native('minimize')}><Minus size={16}/></button>
+      <button class="icon-button" aria-label="Развернуть" onclick={()=>api.native('maximize')}><Square size={13}/></button>
+      <button class="icon-button window-close" aria-label="Закрыть" onclick={()=>api.native('close')}><X size={17}/></button></div>
+  </header>
+  {#if boot?.recovery}
+    <main class="welcome"><section class="welcome-shell recovery-screen">
+      <Logo/><h1>Восстановление данных</h1><p class="muted">{boot.recovery}</p>
+      <div class="glass card"><h2>Выберите резервную копию</h2>
+        {#each boot.backups??[] as backup}
+          <button class="secondary" disabled={!confirmed||!boot.recoveryWritable} onclick={()=>recover('restore',backup)}>{backup.split(/[\\/]/).at(-1)}</button>
+        {:else}<p class="muted">В папке приложения копий пока нет.</p>{/each}
+        <label class="check"><input type="checkbox" bind:checked={confirmed}/> Подтверждаю замену рабочей базы. Исходный файл будет сохранён.</label>
+        <div class="actions"><button class="primary" disabled={!confirmed||!boot.recoveryWritable} onclick={()=>recover('restore')}>Выбрать файл</button>
+          <button class="secondary" disabled={!confirmed||!boot.recoveryWritable} onclick={()=>recover('reset')}>Создать новую базу</button>
+          <button class="text-button" onclick={()=>api.storage('folder')}>Открыть папку данных</button></div>
+      </div>
+      {#if error}<p class="notice error" role="alert">{error}</p>{/if}
+    </section></main>
+  {:else if boot&&!boot.server}
+    <Onboarding {boot} onDone={initialize}/>
+  {:else if w}
+    <div class="shell">
+      <aside class="sidebar glass">
+        <div class="sidebar-brand"><Logo size={32}/><div><strong>NEXORA</strong><small>Игровой помощник</small></div></div>
+        <nav aria-label="Разделы NEXORA">
+          {#each routes as route}
+            <button class:active={route.id===page} aria-current={route.id===page?'page':undefined} title={route.title} onclick={()=>go(route.id)}>
+              <route.icon size={18}/><span>{route.title}</span>
+            </button>
+          {/each}
+        </nav>
+        <div class="sidebar-profile"><strong>{w.nickname||w.server}</strong><small><span class="status-dot" class:positive={w.cloudActive}></span>{w.server} · {w.cloudActive?'Облако':'Локально'}</small></div>
+      </aside>
+      <main class="workspace" aria-label={routes.find(route=>route.id===page)?.title??'NEXORA'}>
+        <div class="workspace-content">
+          {#if page==='home'}<Dashboard {w} open={(spec)=>form=spec} {go} onMode={(enabled)=>run('advanced',{enabled})}/>
+          {:else if page==='settings'||page==='widgets'}{#key page}<Settings {page} {w} {refresh}/>{/key}
+          {:else}{#key page}<Pages {page} {w} open={(spec)=>form=spec} {run} {revision}/>{/key}{/if}
+        </div>
+      </main>
+    </div>
+    {#if form}<Operation spec={form} workspace={w} onClose={()=>form=null} onSaved={saved}
+      onMulti={()=>{form=null;multiReconcile=true}}/>{/if}
+    {#if multiReconcile}<Reconcile {w} close={()=>multiReconcile=false} {saved}/>{/if}
+    {#if error}<div class="toast error" role="alert"><span>{error}</span><button class="icon-button" aria-label="Закрыть предупреждение" onclick={()=>error=''}><X size={18}/></button></div>
+    {:else if toast}<div class="toast" role="status">{toast}</div>{/if}
+  {:else}
+    <main class="welcome"><section class="welcome-shell loading"><Logo/><h1>NEXORA</h1><p>{error||'Загружаем рабочее пространство…'}</p>
+      {#if error}<button class="secondary" onclick={()=>void initialize()}>Повторить</button>{/if}
+    </section></main>
+  {/if}
+{/if}

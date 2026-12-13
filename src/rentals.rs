@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 const DAY_SECONDS: i64 = 86_400;
 
+#[derive(serde::Serialize)]
 pub struct RentalAsset {
     pub id: String,
     pub title: String,
@@ -11,6 +12,7 @@ pub struct RentalAsset {
     pub value: i64,
 }
 
+#[derive(serde::Serialize)]
 pub struct Rental {
     pub id: String,
     pub renter: String,
@@ -33,6 +35,7 @@ impl Rental {
     }
 }
 
+#[derive(serde::Serialize)]
 pub struct RentalPayment {
     pub date: i64,
     pub amount: i64,

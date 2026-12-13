@@ -103,7 +103,7 @@ pub use trades::{Trade, TradeDetails};
 
 pub use finance::{farm_hourly, trade_profit};
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Account {
     pub id: String,
     pub name: String,
@@ -111,7 +111,7 @@ pub struct Account {
     pub available: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct HistoryRow {
     pub id: Uuid,
     pub version: i64,

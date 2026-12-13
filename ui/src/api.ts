@@ -1,0 +1,52 @@
+import { invoke } from '@tauri-apps/api/core';
+
+export type Money = number | string;
+export type Account = { id:string; name:string; balance:Money; available:boolean };
+export type Goal = { id:string; name:string; price:Money; main:boolean; archived:boolean; completed:boolean; description:string; category:string; priority:number; desired_date:string|null; is_public:boolean; public_photo:boolean;forecast:number|null };
+export type Stock = { id:string; name:string; units:number; cost:Money };
+export type Farm = { id:string; title:string; state:'Running'|'Paused'|'Finished'|'Cancelled'; active_seconds:number; account:string; net:Money; hourly:Money|null; comment:string;needsConfirmation?:boolean };
+export type Day = { unix_day:number; capital:Money; available:Money; income:Money; expense:Money; interest:Money; realized_trade:Money };
+export type Row = {id:string; date:number; kind:number; amount:Money; debit:string|null; credit:string|null; debit_id:string|null; credit_id:string|null; category:string; comment:string; version:number};
+export type TradeDetails = {category:string;note:string;seller:string;seller_static:string;buyer:string;buyer_static:string};
+export type Trade = {id:string;title:string;purchase:Money;expenses:Money;sale:Money|null;profit:Money|null;removed:boolean;version:number;details:TradeDetails};
+export type Deposit = {account:string;name:string;balance:Money;terms:{rate_bps:number;period_days:number;compound:boolean}};
+export type Rental = {id:string;renter:string;static_id:string;rate:Money;period_days:number;due:number;ended:number|null;paid:Money;costs:Money};
+export type Asset = {asset:{id:string;title:string;category:string;value:Money};rentals:Rental[]};
+export type Achievement={name:string;category:string;progress:Money;target:Money};
+export type Workspace={
+  server:string;nickname:string|null;accounts:Account[];archived:Account[];capital:Money;available:Money;
+  deposits:Deposit[];goals:Goal[];stock:Stock[];trades:Trade[];
+  trade:{in_stock:Money;revenue:Money;commission:Money;profit:Money;losses:Money;sales:number;profitable:number};
+  farm:Farm[];assets:Asset[];days:Day[];achievements:Achievement[];lastReconciliation:number|null;
+  game:boolean;advanced:boolean;lastAccount:string|null;cloudActive:boolean;templates:{title:string;amount:string;category:string;comment:string}[];
+};
+export type Boot={server:string|null;nickname:string|null;cloudAvailable:boolean;cloudActive:boolean;recovery?:string;recoveryWritable?:boolean;backups?:string[]};
+export type Payload=Record<string, unknown>;
+export const api={
+  boot:()=>invoke<Boot>('bootstrap'),
+  workspace:()=>invoke<Workspace>('workspace'),
+  history:(kind=0,query='',offset=0,sort='newest')=>invoke<Row[]>('history',{kind,query,offset,sort}),
+  action:<T=unknown>(name:string,data:Payload={})=>invoke<T>('action',{name,data}),
+  cloud:<T=unknown>(name:string,data:Payload={})=>invoke<T>('cloud',{name,data}),
+  storage:<T=unknown>(name:string,data:Payload={})=>invoke<T>('storage',{name,data}),
+  photo:(name:string,entity:string,id:string,bytes?:string)=>invoke<string|null>('photo',{name,entity,id,bytes}),
+  native:(name:string,data:Payload={})=>invoke<void>('native',{name,data}),
+  preferences:()=>invoke<Record<string,string|boolean|null>>('preferences'),
+};
+export const servers=['New York','Detroit','Chicago','San Francisco','Atlanta','San Diego','Los Angeles','Miami',
+  'Las Vegas','Washington','Dallas','Boston','Houston','Seattle','Phoenix','Denver','Portland','Orlando','Memphis'];
+export const amount=(value:Money|null|undefined)=>BigInt(value ?? 0);
+export const money=(value:Money|bigint|null|undefined)=>{
+  const n=BigInt(value ?? 0);
+  return (n<0n?'−':'')+'$'+new Intl.NumberFormat('ru-RU').format(n<0n?-n:n).replaceAll('\u00a0','\u202f');
+};
+export const net=(day?:Day)=>day?amount(day.income)-amount(day.expense)+amount(day.interest)+amount(day.realized_trade):0n;
+export const progress=(numerator:Money,denominator:Money)=>{
+  const n=amount(numerator),d=amount(denominator);
+  return d<=0n?0:Math.min(100,Math.max(0,Number(n*1000n/d)/10));
+};
+export const signed=(value:Money|bigint)=>BigInt(value)>0n?'+'+money(value):money(value);
+export const date=(epoch:number|null)=>epoch?new Intl.DateTimeFormat('ru-RU',{dateStyle:'medium'}).format(epoch*1000):'—';
+export const duration=(seconds:number)=>[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
+export const message=(value:unknown)=>value instanceof Error?value.message:String(value);
+export const kinds:Record<number,string>={1:'Начальный баланс',2:'Доход',3:'Расход',4:'Покупка товара',5:'Продажа товара',6:'Перевод',7:'Пополнение вклада',8:'Снятие вклада',9:'Проценты',10:'Корректировка',11:'Покупка цели'};

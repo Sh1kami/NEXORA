@@ -1,6 +1,6 @@
 use crate::{Error, Ledger, Result};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize)]
 pub struct Day {
     pub unix_day: i64,
     pub capital: i128,

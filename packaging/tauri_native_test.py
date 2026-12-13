@@ -1,0 +1,54 @@
+from pathlib import Path
+from contextlib import closing
+import ctypes as c, importlib.util, json, shutil, socket, sqlite3, subprocess, sys, tempfile, time, urllib.request, uuid
+root=Path(__file__).resolve().parent.parent
+spec=importlib.util.spec_from_file_location('win_smoke',root/'packaging/smoke_windows.py')
+smoke=importlib.util.module_from_spec(spec);spec.loader.exec_module(smoke)
+exe_source=Path(sys.argv[1] if len(sys.argv)>1 else root/'dist/Nexora.exe').resolve()
+output=root/'target/tauri-native-shots';output.mkdir(parents=True,exist_ok=True)
+with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-tauri-',ignore_cleanup_errors=True) as temp:
+    for mode in (sys.argv[2:] or ['fresh','upgrade','primary']):
+        work=Path(temp)/mode;work.mkdir()
+        exe=Path(shutil.copy2(exe_source,work/'Nexora.exe'))
+        if mode=='upgrade':
+            db=work/'nexora-data'/'ledger.sqlite3';db.parent.mkdir()
+            identifier=str(uuid.uuid4())
+            with closing(sqlite3.connect(db)) as conn,conn:
+                for name in ['schema.sql',*(f'schema_v{i}.sql' for i in range(2,20))]:
+                    conn.executescript((root/'src'/name).read_text(encoding='utf-8'))
+                conn.executemany("INSERT INTO local_settings(key,value) VALUES(?,?)",[
+                    ('active_server','Phoenix'),('profile_nickname','Upgrade QA'),('ui_advanced','1'),('game_hotkey','')])
+                conn.execute("INSERT INTO accounts(id,server,name,available,balance) VALUES(?,'Phoenix','Банк',1,500)",(identifier,))
+                conn.execute("INSERT INTO entries(id,server,kind,amount,credit,date,category,comment) VALUES(?,'Phoenix',1,500,?,1,'','')",(str(uuid.uuid4()),identifier))
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1',0));port=listener.getsockname()[1]
+        environment={'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS':f'--remote-debugging-port={port}',
+                     'WEBVIEW2_USER_DATA_FOLDER':str(work/'webview'), 'LOCALAPPDATA':str(work/'appdata')}
+        with desktop.start(exe,environment=environment) as process:
+            url=f'http://127.0.0.1:{port}/json/version'
+            deadline=time.monotonic()+20
+            while time.monotonic()<deadline:
+                try:
+                    with urllib.request.urlopen(url,timeout=1) as response: json.load(response)
+                    break
+                except OSError: time.sleep(.15)
+            else: raise RuntimeError(f'WebView2 debugging port unavailable; windows={list(process.windows())}')
+            check=subprocess.run(['node',str(root/'packaging/tauri_native_test.mjs'),str(port),mode,str(output)],
+                                 capture_output=True,text=True,timeout=160,encoding='utf-8',creationflags=subprocess.CREATE_NO_WINDOW)
+            print(check.stdout,flush=True,end='')
+            if check.returncode!=0: raise RuntimeError(check.stderr)
+            windows=process.windows()
+            if 'NEXORA' in windows:
+                smoke.check(smoke.post_message(windows['NEXORA'],0x0010,0,0))
+                process.wait(8000)
+            time.sleep(0.8)
+        db=work/'nexora-data'/'ledger.sqlite3'
+        with closing(sqlite3.connect(db)) as conn:
+            assert conn.execute('PRAGMA user_version').fetchone()==(19,)
+            assert conn.execute('PRAGMA integrity_check').fetchone()==('ok',)
+            if mode=='upgrade':
+                assert conn.execute('SELECT balance FROM accounts WHERE id=?',(identifier,)).fetchone()==(500,)
+                assert conn.execute("SELECT value FROM local_settings WHERE key='ui_advanced'").fetchone()==('1',)
+            else:
+                assert conn.execute("SELECT value FROM local_settings WHERE key='cloud_disabled'").fetchone()==('1',)
+                assert conn.execute('SELECT COUNT(*) FROM cloud_identity').fetchone()==(0,)

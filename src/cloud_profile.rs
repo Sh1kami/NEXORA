@@ -92,6 +92,25 @@ impl Ledger {
         Ok(())
     }
 
+    pub fn change_cloud_endpoint(&self, endpoint: &str) -> Result<()> {
+        let endpoint = parse_endpoint(endpoint)?;
+        let auth = self.cloud_credentials()?.ok_or(CloudError::Credential)?;
+        if endpoint.as_str() == auth.profile.endpoint {
+            return Ok(());
+        }
+        let owner = auth.profile.owner.ok_or(CloudError::ProfileAlreadyBound)?;
+        let remote =
+            Api::new(endpoint.as_str())?.authenticate(&auth.profile.nickname, &auth.secret)?;
+        if remote.owner != owner {
+            return Err(CloudError::Unauthorized);
+        }
+        self.db.execute(
+            "UPDATE cloud_identity SET endpoint=?1 WHERE singleton=1",
+            [endpoint.as_str()],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn cloud_credentials(&self) -> Result<Option<CloudCredentials>> {
         let Some(profile) = self.cloud_profile()? else {
             return Ok(None);

@@ -13,7 +13,7 @@ impl Realization {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct TradeProjection {
     pub in_stock: i128,
     pub revenue: i128,

@@ -1,5 +1,6 @@
 use crate::{FarmState, Ledger, Result};
 
+#[derive(serde::Serialize)]
 pub struct Achievement {
     pub name: String,
     pub category: &'static str,

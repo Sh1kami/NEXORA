@@ -1,6 +1,5 @@
-use eframe::egui;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{io, ptr::null_mut, sync::mpsc, thread};
+use tauri::{AppHandle, Emitter};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
     System::{
@@ -13,9 +12,8 @@ use windows_sys::Win32::{
     UI::{
         Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT},
         WindowsAndMessaging::{
-            GetMessageW, IsWindowVisible, KillTimer, PeekMessageW, PostMessageW,
-            PostThreadMessageW, SetTimer, MSG, PM_NOREMOVE, WM_APP, WM_HOTKEY, WM_PAINT, WM_QUIT,
-            WM_TIMER,
+            GetMessageW, KillTimer, PeekMessageW, PostThreadMessageW, SetTimer, MSG, PM_NOREMOVE,
+            WM_APP, WM_HOTKEY, WM_QUIT, WM_TIMER,
         },
     },
 };
@@ -25,37 +23,14 @@ const HOTKEY: i32 = 1;
 pub const GAME_PROCESSES: &str = "GTA5.exe, GTA5_Enhanced.exe, ragemp_v.exe";
 
 #[derive(Clone)]
-pub struct RootWake {
-    context: egui::Context,
-    window: Option<isize>,
-}
+pub struct RootWake(AppHandle);
 
 impl RootWake {
-    pub fn new(context: &eframe::CreationContext<'_>) -> Self {
-        let window = context
-            .window_handle()
-            .ok()
-            .and_then(|handle| match handle.as_raw() {
-                RawWindowHandle::Win32(window) => Some(window.hwnd.get()),
-                _ => None,
-            });
-        Self {
-            context: context.egui_ctx.clone(),
-            window,
-        }
+    pub fn new(app: AppHandle) -> Self {
+        Self(app)
     }
-
     pub fn request(&self) {
-        self.context.request_repaint_of(egui::ViewportId::ROOT);
-        if let Some(window) = self.window {
-            let hwnd = window as windows_sys::Win32::Foundation::HWND;
-            // A hidden winit root does not receive the normal redraw notification.
-            unsafe {
-                if IsWindowVisible(hwnd) == 0 {
-                    PostMessageW(hwnd, WM_PAINT, 0, 0);
-                }
-            }
-        }
+        let _ = self.0.emit("nexora-game-pulse", ());
     }
 }
 

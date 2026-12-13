@@ -1,0 +1,36 @@
+{
+  "productName": "NEXORA",
+  "version": "0.3.0",
+  "identifier": "com.nexora.desktop",
+  "build": {
+    "frontendDist": "ui/dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "npm --prefix ui run dev",
+    "beforeBuildCommand": "npm --prefix ui run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "NEXORA",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 600,
+        "minHeight": 450,
+        "decorations": false,
+        "visible": false,
+        "dragDropEnabled": false,
+        "generalAutofillEnabled": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "packaging/nexora.ico"
+    ]
+  }
+}

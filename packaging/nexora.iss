@@ -25,6 +25,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
 Source: "..\dist\Nexora.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#WebViewBootstrap}"; Flags: dontcopy
 
 [INI]
 Filename: "{app}\nexora-installed"; Section: "NEXORA"; Key: "Installed"; String: "1"; Flags: uninsdeletesection
@@ -37,6 +38,32 @@ Name: "{group}\NEXORA"; Filename: "{app}\Nexora.exe"
 Name: "{autodesktop}\NEXORA"; Filename: "{app}\Nexora.exe"; Tasks: desktopicon
 
 [Code]
+const
+  WebViewKey = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+
+function HasWebView2: Boolean;
+var
+  Version: String;
+begin
+  Result := (RegQueryStringValue(HKLM32, WebViewKey, 'pv', Version) and
+    (Version <> '') and (Version <> '0.0.0.0')) or
+    (RegQueryStringValue(HKCU, WebViewKey, 'pv', Version) and
+    (Version <> '') and (Version <> '0.0.0.0'));
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ExitCode: Integer;
+begin
+  Result := '';
+  if HasWebView2 then
+    Exit;
+  ExtractTemporaryFile('MicrosoftEdgeWebview2Setup.exe');
+  if (not Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe'), '/silent /install',
+    '', SW_HIDE, ewWaitUntilTerminated, ExitCode)) or (ExitCode <> 0) or (not HasWebView2) then
+    Result := 'Для работы NEXORA требуется Microsoft Edge WebView2 Runtime. Установите WebView2 и повторите запуск установщика.';
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   Value: String;
@@ -44,6 +71,7 @@ begin
   if Step <> usUninstall then
     Exit;
   if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'NEXORA.Desktop', Value) and
-     (CompareText(Value, '"' + ExpandConstant('{app}\Nexora.exe') + '"') = 0) then
+     ((CompareText(Value, '"' + ExpandConstant('{app}\Nexora.exe') + '"') = 0) or
+      (CompareText(Value, '"' + ExpandConstant('{app}\Nexora.exe') + '" --tray') = 0)) then
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'NEXORA.Desktop');
 end;

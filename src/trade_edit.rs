@@ -13,6 +13,7 @@ pub struct TradeEdit<'a> {
     pub version: i64,
 }
 
+#[derive(serde::Serialize)]
 pub struct BalanceImpact {
     pub name: String,
     pub before: i64,

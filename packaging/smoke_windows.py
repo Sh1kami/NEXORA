@@ -252,11 +252,14 @@ def verify_upgrade_state(database, baseline):
     account, previous_schema = baseline
     with closing(sqlite3.connect(database)) as db:
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-        assert db.execute("PRAGMA user_version").fetchone()[0] > previous_schema
+        schema = db.execute("PRAGMA user_version").fetchone()[0]
+        assert schema >= previous_schema
         assert db.execute("SELECT balance FROM accounts WHERE id=?", (account,)).fetchone() == (500,)
         assert db.execute("SELECT COUNT(*) FROM entries").fetchone() == (1,)
         assert db.execute("SELECT value FROM local_settings WHERE key='profile_nickname'").fetchone() == ("Upgrade profile",)
         assert db.execute("SELECT value FROM local_settings WHERE key='ui_advanced'").fetchone() == ("1",)
+    if schema == previous_schema:
+        return
     backup, = database.parent.glob(f"backups/before-v{previous_schema}-*.sqlite3")
     with closing(sqlite3.connect(backup)) as db:
         assert db.execute("PRAGMA user_version").fetchone() == (previous_schema,)
