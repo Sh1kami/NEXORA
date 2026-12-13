@@ -1,17 +1,19 @@
-# Сборка Windows
+# Сборка NEXORA для Windows
 
-Нужны Rust stable x64, C-компилятор и компилятор Windows-ресурсов для выбранной цели, Inno Setup 6. Скрипт `packaging/build.ps1` собирает оптимизированный клиент с зафиксированными зависимостями, извлекает версию из EXE и вызывает ISCC. По умолчанию используется `x86_64-pc-windows-msvc` с Windows SDK. Для настроенного GNU toolchain передайте `-Target x86_64-pc-windows-gnu` и при необходимости путь к ISCC через `-Iscc`.
-
-Результаты в dist. Nexora.exe создаёт портативные данные рядом с собой. Установщик создаёт маркер установленного режима, который направляет данные в LOCALAPPDATA\Nexora. Удаление через установщик сохраняет эту папку. Проверяйте оба исполняемых файла по SHA256SUMS.txt.
-
-Локальная сборка проверена с Rust 1.100.1 GNU, rust-lld, LLVM-MinGW (MSVCRT) и Inno Setup 6.7.4. Для GNU компилятор C и `x86_64-w64-mingw32-windres.exe` берутся из LLVM-MinGW. Иконка и версия компилируются в PE из `packaging/nexora.rc`.
+Нужны Node.js 22, Rust stable x64, Windows SDK или настроенный GNU toolchain, Inno Setup 6 и Microsoft Edge WebView2 Runtime для запуска. Cargo использует Tauri 2 и встраивает сборку Svelte в Nexora.exe. Сгенерированные файлы интерфейса и зависимости Node.js в репозиторий не входят. [Tauri](https://v2.tauri.app/start/prerequisites/)
 
 ```powershell
 ./packaging/build.ps1
 Get-Content dist/SHA256SUMS.txt
 python packaging/smoke_windows.py
+python packaging/tauri_native_test.py
 ```
 
-GitHub Actions в [Windows x64](.github/workflows/windows.yml) собирает артефакт `nexora-windows-x64`. Скрипт нативной проверки запускает временные экземпляры на отдельном рабочем столе Win32 без переключения активного рабочего стола.
+Варианты сборки
 
-При сборке GNU с rust-lld можно указать полный путь до zig.exe в переменной NEXORA_ZIG_RC. Ресурс PE будет скомпилирован Zig перед линковкой.
+- По умолчанию используется x86_64-pc-windows-msvc. Для подготовленного GNU toolchain укажите -Target x86_64-pc-windows-gnu. Путь до Inno Setup можно передать через -Iscc.
+- При наличии настоящего URL Apps Script передайте -CloudEndpoint или задайте NEXORA_CLOUD_ENDPOINT до сборки. При пустом значении новый профиль работает локально. [Развёртывание Apps Script](GOOGLE_SETUP.md)
+- Установщик сохраняет прежний AppId и маркер установленного приложения. При отсутствии WebView2 он запускает подписанный загрузчик Microsoft. Портативной версии нужен готовый WebView2 Runtime. [Руководство Microsoft](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution)
+- Для проверки обновления передайте --previous с директорией, в которой лежат оба EXE предыдущей версии. Нативный тест создаёт отдельный рабочий стол Win32 и временные данные. [Проверка Windows](packaging/smoke_windows.py) · [Проверка WebView2](packaging/tauri_native_test.py)
+
+[Windows x64 в GitHub Actions](.github/workflows/windows.yml) собирает артефакт nexora-windows-x64.

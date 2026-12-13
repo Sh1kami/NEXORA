@@ -1,0 +1,44 @@
+{
+  "single_window": {
+    "first_windows_ms": 641,
+    "working_set_mib": 32.43,
+    "idle_cpu_one_core_percent": 0.625,
+    "idle_cpu_total_percent": 0.039,
+    "windows": [
+      "NEXORA"
+    ]
+  },
+  "tray_background": {
+    "working_set_mib": 31.59,
+    "idle_cpu_total_percent": 0.039
+  },
+  "with_widgets": {
+    "first_windows_ms": 592,
+    "working_set_mib": 33.45,
+    "idle_cpu_one_core_percent": 0.625,
+    "idle_cpu_total_percent": 0.039,
+    "windows": [
+      "NEXORA",
+      "NEXORA \u00b7 \u0411\u0430\u043b\u0430\u043d\u0441",
+      "NEXORA \u00b7 \u0426\u0435\u043b\u0438"
+    ]
+  },
+  "repeat_with_widgets": {
+    "first_windows_ms": 637,
+    "working_set_mib": 33.05,
+    "idle_cpu_one_core_percent": 0.312,
+    "idle_cpu_total_percent": 0.02,
+    "windows": [
+      "NEXORA",
+      "NEXORA \u00b7 \u0411\u0430\u043b\u0430\u043d\u0441",
+      "NEXORA \u00b7 \u0426\u0435\u043b\u0438"
+    ]
+  },
+  "portable_upgrade": "passed",
+  "installed_upgrade": "passed",
+  "corrupt_database_unmodified_on_startup": "passed",
+  "sqlite_schema": 19,
+  "isolated_install_uninstall": "passed",
+  "tray_game_start_exit": "passed",
+  "legacy_migration_and_backup": "passed"
+}
