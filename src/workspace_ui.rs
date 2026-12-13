@@ -159,19 +159,29 @@ impl App {
             .flatten()
             .map(|profile| profile.nickname)
             .or_else(|| self.ledger.local_setting("profile_nickname").ok().flatten());
-        ui.horizontal_wrapped(|ui| {
-            design::title(
-                ui,
-                &nick.map_or_else(
-                    || "Добро пожаловать".into(),
-                    |name| format!("Добро пожаловать, {name}"),
-                ),
-                28.0,
-            );
-            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.horizontal(|ui| self.mode_picker(ui));
+        let greeting = nick.map_or_else(
+            || "Добро пожаловать".into(),
+            |name| format!("Добро пожаловать, {name}"),
+        );
+        if ui.available_width() < 680.0 {
+            design::title(ui, &greeting, 27.0);
+            ui.horizontal_wrapped(|ui| self.mode_picker(ui));
+        } else {
+            ui.horizontal(|ui| {
+                let max = ui.available_width() - 244.0;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(max, 0.0),
+                    Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_max_width(max);
+                        design::title(ui, &greeting, 28.0);
+                    },
+                );
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.horizontal(|ui| self.mode_picker(ui));
+                });
             });
-        });
+        }
         #[cfg(windows)]
         let game = self.game.running;
         #[cfg(not(windows))]

@@ -2675,179 +2675,191 @@ impl App {
                 egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(26, 20))
                     .show(ui, |ui| {
-                        if self.active_server.is_empty() || self.page == Page::Settings {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("Сервер");
-                                ui.text_edit_singleline(&mut self.server);
-                                if ui.button("Открыть").clicked() && !self.server.trim().is_empty()
-                                {
-                                    let server = self.server.trim();
-                                    match self.ledger.select_server(server) {
-                                        Ok(()) => {
-                                            self.active_server = server.to_owned();
-                                            self.selected_goal = None;
-                                            self.goal_form = None;
-                                            self.account_edit = None;
-                                            self.trade_form = None;
-                                            self.stock_panel = stock_panel::StockPanel::default();
-                                            self.listing = listing::Listing::default();
-                                            self.finishing_farm = None;
-                                            self.farm_edit = None;
-                                            self.selected_farm.clear();
-                                            self.revision = None;
-                                            self.history_offset = 0;
-                                            self.reconcile_panel.reset();
-                                            self.rental_panel =
-                                                rental_panel::RentalPanel::default();
-                                            self.status.clear();
-                                            self.reload();
-                                        }
-                                        Err(error) => self.status = error.to_string(),
-                                    }
-                                }
-                                if !self.active_server.is_empty() {
-                                    ui.strong(&self.active_server);
-                                }
-                            });
-                            ui.add_space(10.0);
-                        }
-                        if self.active_server.is_empty() {
-                            ui.label("Введите название сервера Majestic RP.");
-                            if self.sync_panel.show(ui, &mut self.ledger, "") {
-                                self.reload();
-                            }
-                            return;
-                        }
-                        egui::ScrollArea::vertical()
-                            .id_salt(self.page as u8)
-                            .show(ui, |ui| {
-                                ui.set_max_width(ui.available_width().min(1510.0));
-                                ui.add_space(10.0);
-                                match self.page {
-                                    Page::Home => self.show_home(ui),
-                                    Page::Accounts => self.show_accounts(ui),
-                                    Page::Income | Page::Expense => {
-                                        let mode = if self.page == Page::Income {
-                                            Mode::Income
-                                        } else {
-                                            Mode::Expense
-                                        };
-                                        self.show_operations(ui, Some(mode));
-                                        ui.separator();
-                                        self.show_history(ui, Some(mode));
-                                    }
-                                    Page::History => self.show_history(ui, None),
-                                    Page::Analytics => self.analytics.show(
-                                        ui,
-                                        &self.ledger,
-                                        &self.active_server,
-                                        &self.farm,
-                                        unix_time(),
-                                    ),
-                                    Page::Goals => {
-                                        let available: i128 = self
-                                            .accounts
-                                            .iter()
-                                            .filter(|a| a.available)
-                                            .map(|a| i128::from(a.balance))
-                                            .sum();
-                                        self.show_goals(ui, available);
-                                    }
-                                    Page::Trades => self.show_trades(ui),
-                                    Page::Stock => self.show_stock(ui),
-                                    Page::Rentals => {
-                                        if self.rental_panel.show(
-                                            ui,
-                                            &mut self.ledger,
-                                            &self.active_server,
-                                            &self.accounts,
-                                            &mut self.photos,
-                                        ) {
-                                            self.reload();
-                                        }
-                                    }
-                                    Page::Farm => self.show_farm(ui),
-                                    Page::Widgets => self.show_widget_options(ui),
-                                    Page::Achievements => {
-                                        components::title(ui, "Достижения", 28.0);
-                                        let completed = self
-                                            .achievements
-                                            .iter()
-                                            .filter(|item| item.completed())
-                                            .count();
-                                        ui.label(format!(
-                                            "Открыто {completed} из {}",
-                                            self.achievements.len()
-                                        ));
-                                        for item in &self.achievements {
-                                            let progress = (item.progress.max(0) as f64
-                                                / item.target as f64)
-                                                .min(1.0)
-                                                as f32;
-                                            components::glass(
-                                                ui,
-                                                ui.available_width(),
-                                                103.0,
-                                                false,
-                                                |ui| {
-                                                    components::title(ui, &item.name, 16.0);
-                                                    components::text(
-                                                        ui,
-                                                        item.category,
-                                                        12.0,
-                                                        theme::MUTED,
-                                                    );
-                                                    components::progress(ui, progress);
-                                                },
-                                            );
-                                        }
-                                    }
-                                    Page::Players => self.players.show(ui, false),
-                                    Page::Rankings => self.players.show(ui, true),
-                                    Page::Settings => {
-                                        components::title(ui, "Настройки", 28.0);
-                                        components::glass(
-                                            ui,
-                                            ui.available_width(),
-                                            120.0,
-                                            false,
-                                            |ui| {
-                                                components::title(ui, "Приложение", 19.0);
-                                                self.interface_options(ui);
-                                                self.updates.show(ui, &self.ledger);
-                                            },
-                                        );
-                                        #[cfg(windows)]
+                        let width = ui.available_width().min(1720.0);
+                        let alignment = (ui.available_width() - width) * 0.5;
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.add_space(alignment);
+                            ui.vertical(|ui| {
+                                ui.set_width(width);
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                if self.active_server.is_empty() || self.page == Page::Settings {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("Сервер");
+                                        ui.text_edit_singleline(&mut self.server);
+                                        if ui.button("Открыть").clicked()
+                                            && !self.server.trim().is_empty()
                                         {
-                                            self.tray_option(ui);
-                                            self.game_settings(ui);
+                                            let server = self.server.trim();
+                                            match self.ledger.select_server(server) {
+                                                Ok(()) => {
+                                                    self.active_server = server.to_owned();
+                                                    self.selected_goal = None;
+                                                    self.goal_form = None;
+                                                    self.account_edit = None;
+                                                    self.trade_form = None;
+                                                    self.stock_panel =
+                                                        stock_panel::StockPanel::default();
+                                                    self.listing = listing::Listing::default();
+                                                    self.finishing_farm = None;
+                                                    self.farm_edit = None;
+                                                    self.selected_farm.clear();
+                                                    self.revision = None;
+                                                    self.history_offset = 0;
+                                                    self.reconcile_panel.reset();
+                                                    self.rental_panel =
+                                                        rental_panel::RentalPanel::default();
+                                                    self.status.clear();
+                                                    self.reload();
+                                                }
+                                                Err(error) => self.status = error.to_string(),
+                                            }
                                         }
-                                        ui.add_space(9.0);
-                                        let mut changed = false;
-                                        components::glass(
-                                            ui,
-                                            ui.available_width(),
-                                            138.0,
-                                            false,
-                                            |ui| {
-                                                self.players.privacy(ui);
-                                                changed = self.sync_panel.show(
+                                        if !self.active_server.is_empty() {
+                                            ui.strong(&self.active_server);
+                                        }
+                                    });
+                                    ui.add_space(10.0);
+                                }
+                                if self.active_server.is_empty() {
+                                    ui.label("Введите название сервера Majestic RP.");
+                                    if self.sync_panel.show(ui, &mut self.ledger, "") {
+                                        self.reload();
+                                    }
+                                    return;
+                                }
+                                egui::ScrollArea::vertical().id_salt(self.page as u8).show(
+                                    ui,
+                                    |ui| {
+                                        ui.add_space(10.0);
+                                        match self.page {
+                                            Page::Home => self.show_home(ui),
+                                            Page::Accounts => self.show_accounts(ui),
+                                            Page::Income | Page::Expense => {
+                                                let mode = if self.page == Page::Income {
+                                                    Mode::Income
+                                                } else {
+                                                    Mode::Expense
+                                                };
+                                                self.show_operations(ui, Some(mode));
+                                                ui.separator();
+                                                self.show_history(ui, Some(mode));
+                                            }
+                                            Page::History => self.show_history(ui, None),
+                                            Page::Analytics => self.analytics.show(
+                                                ui,
+                                                &self.ledger,
+                                                &self.active_server,
+                                                &self.farm,
+                                                unix_time(),
+                                            ),
+                                            Page::Goals => {
+                                                let available: i128 = self
+                                                    .accounts
+                                                    .iter()
+                                                    .filter(|a| a.available)
+                                                    .map(|a| i128::from(a.balance))
+                                                    .sum();
+                                                self.show_goals(ui, available);
+                                            }
+                                            Page::Trades => self.show_trades(ui),
+                                            Page::Stock => self.show_stock(ui),
+                                            Page::Rentals => {
+                                                if self.rental_panel.show(
                                                     ui,
                                                     &mut self.ledger,
                                                     &self.active_server,
+                                                    &self.accounts,
+                                                    &mut self.photos,
+                                                ) {
+                                                    self.reload();
+                                                }
+                                            }
+                                            Page::Farm => self.show_farm(ui),
+                                            Page::Widgets => self.show_widget_options(ui),
+                                            Page::Achievements => {
+                                                components::title(ui, "Достижения", 28.0);
+                                                let completed = self
+                                                    .achievements
+                                                    .iter()
+                                                    .filter(|item| item.completed())
+                                                    .count();
+                                                ui.label(format!(
+                                                    "Открыто {completed} из {}",
+                                                    self.achievements.len()
+                                                ));
+                                                for item in &self.achievements {
+                                                    let progress = (item.progress.max(0) as f64
+                                                        / item.target as f64)
+                                                        .min(1.0)
+                                                        as f32;
+                                                    components::glass(
+                                                        ui,
+                                                        ui.available_width(),
+                                                        103.0,
+                                                        false,
+                                                        |ui| {
+                                                            components::title(ui, &item.name, 16.0);
+                                                            components::text(
+                                                                ui,
+                                                                item.category,
+                                                                12.0,
+                                                                theme::MUTED,
+                                                            );
+                                                            components::progress(ui, progress);
+                                                        },
+                                                    );
+                                                }
+                                            }
+                                            Page::Players => self.players.show(ui, false),
+                                            Page::Rankings => self.players.show(ui, true),
+                                            Page::Settings => {
+                                                components::title(ui, "Настройки", 28.0);
+                                                components::glass(
+                                                    ui,
+                                                    ui.available_width(),
+                                                    120.0,
+                                                    false,
+                                                    |ui| {
+                                                        components::title(ui, "Приложение", 19.0);
+                                                        self.interface_options(ui);
+                                                        self.updates.show(ui, &self.ledger);
+                                                    },
                                                 );
-                                            },
-                                        );
-                                        if changed {
-                                            self.reload();
+                                                #[cfg(windows)]
+                                                {
+                                                    self.tray_option(ui);
+                                                    self.game_settings(ui);
+                                                }
+                                                ui.add_space(9.0);
+                                                let mut changed = false;
+                                                components::glass(
+                                                    ui,
+                                                    ui.available_width(),
+                                                    138.0,
+                                                    false,
+                                                    |ui| {
+                                                        self.players.privacy(ui);
+                                                        changed = self.sync_panel.show(
+                                                            ui,
+                                                            &mut self.ledger,
+                                                            &self.active_server,
+                                                        );
+                                                    },
+                                                );
+                                                if changed {
+                                                    self.reload();
+                                                }
+                                            }
                                         }
-                                    }
-                                }
-                                if !self.status.is_empty() {
-                                    ui.separator();
-                                    ui.label(&self.status);
-                                }
+                                        if !self.status.is_empty() {
+                                            ui.separator();
+                                            ui.label(&self.status);
+                                        }
+                                    },
+                                );
                             });
+                        });
                     });
             });
         self.show_quick_dialog(ctx);
