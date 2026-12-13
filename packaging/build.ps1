@@ -34,8 +34,13 @@ try {
     Copy-Item "target/$Target/release/nexora.exe" $app -Force
     Copy-Item "target/$Target/release/update.exe" $updater -Force
     Copy-Item $updater $recovery -Force
-    $version = (Get-Item $app).VersionInfo.ProductVersion
-    if (-not $version) { throw 'В Nexora.exe отсутствует версия продукта.' }
+    $version = (Get-Content ui/package.json -Raw | ConvertFrom-Json).version
+    if ($version -notmatch '^([0-9]+\.[0-9]+\.[0-9]+)(?:-[0-9A-Za-z.-]+)?$') { throw 'Некорректная версия релиза.' }
+    $numericVersion = $Matches[1]
+    $resource = (Get-Item $app).VersionInfo
+    if ("$($resource.FileMajorPart).$($resource.FileMinorPart).$($resource.FileBuildPart)" -ne $numericVersion) {
+        throw 'Версия Nexora.exe не совпадает с версией релиза.'
+    }
     if (-not $Iscc) {
         $installer = Get-Command ISCC.exe -ErrorAction SilentlyContinue
         if ($installer) {
@@ -53,7 +58,7 @@ try {
     if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(CN|O)=Microsoft Corporation') {
         throw 'Подлинность загрузчика Microsoft WebView2 не подтверждена.'
     }
-    & $Iscc "/DAppVersion=$version" "/DBuildDir=$destination" "/DWebViewBootstrap=$bootstrap" packaging/nexora.iss
+    & $Iscc "/DAppVersion=$version" "/DNumericVersion=$numericVersion" "/DBuildDir=$destination" "/DWebViewBootstrap=$bootstrap" packaging/nexora.iss
     if ($LASTEXITCODE -ne 0) { throw 'Сборка установщика завершилась ошибкой.' }
 
     $portable = Join-Path $destination "NEXORA-Portable-$version.zip"

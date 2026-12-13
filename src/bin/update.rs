@@ -36,10 +36,9 @@ impl Options {
             match arg.as_str() {
                 "--package" => package = Some(args.next().ok_or("Укажите папку пакета")?.into()),
                 "--check" | "--install" | "--repair" | "--recover" | "--history" | "--status"
-                | "--self-update" | "--apply" | "--preview" | "--from-app" | "--no-restart"
-                | "--balanced" | "--minimal" | "--high" | "--classic" | "--reduce-motion" => {
-                    switches.push(arg)
-                }
+                | "--self-update" | "--apply" | "--verify-package" | "--preview" | "--from-app"
+                | "--no-restart" | "--balanced" | "--minimal" | "--high" | "--classic"
+                | "--reduce-motion" => switches.push(arg),
                 _ => return Err("Неизвестный аргумент обновлятора".into()),
             }
         }
@@ -170,6 +169,17 @@ fn main() {
 
 fn real_main() -> Result<(), String> {
     let options = Options::from_args()?;
+    if options.has("--verify-package") {
+        let result = release::verify_local_package(&options);
+        match result {
+            Ok(version) => emit_stdout(json!({"status":"verified","version":version})),
+            Err(error) => {
+                emit_stdout(report(&error));
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
     let recovery = is_recovery();
     if !recovery {
         let _ = install::refresh_recovery(&options.root);

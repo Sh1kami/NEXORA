@@ -13,6 +13,20 @@ if (rawKey.toString('base64') !== process.env.NEXORA_UPDATE_PUBLIC_KEY?.trim()) 
 }
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+function writeSignature(bytes, path) {
+    const signature = sign(null, bytes, key);
+    if (!verify(null, bytes, publicKey, signature)) throw new Error('Signature self-check failed');
+    writeFileSync(path, `${signature.toString('base64')}\n`);
+}
+
+if (output === '--checksums') {
+    const names = ['Nexora.exe', 'update.exe', 'update-recovery.exe', 'Nexora-Setup.exe',
+        `NEXORA-Portable-${version}.zip`, 'NEXORA-Update.zip', 'update-manifest.json', 'update-manifest.sig'];
+    const sums = Buffer.from(names.map(name => `${hash(readFileSync(join(source, name)))}  ${name}\n`).join(''));
+    writeFileSync(join(source, 'SHA256SUMS.txt'), sums);
+    writeSignature(sums, join(source, 'SHA256SUMS.sig'));
+    process.exit(0);
+}
 const files = ['Nexora.exe', 'update.exe'].map(path => {
     const bytes = readFileSync(join(source, path));
     if (!bytes.length || bytes.length > 120_000_000) throw new Error(`Unsupported size for ${path}`);
@@ -30,9 +44,7 @@ const manifest = Buffer.from(JSON.stringify({
     files,
     obsolete: [],
 }, null, 2) + '\n');
-const signature = sign(null, manifest, key);
-if (!verify(null, manifest, publicKey, signature)) throw new Error('Signature self-check failed');
 mkdirSync(output, { recursive: true });
 for (const { path } of files) copyFileSync(join(source, path), join(output, path));
 writeFileSync(join(output, 'update-manifest.json'), manifest);
-writeFileSync(join(output, 'update-manifest.sig'), `${signature.toString('base64')}\n`);
+writeSignature(manifest, join(output, 'update-manifest.sig'));

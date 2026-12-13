@@ -401,6 +401,23 @@ pub fn matches(path: &Path, item: &FileEntry) -> Result<bool> {
     Ok(size == item.size && hex(&hash.finalize()) == item.sha256)
 }
 
+pub fn verify_local_package(o: &Options) -> Result<Version> {
+    let dir = o
+        .package
+        .as_ref()
+        .ok_or_else(|| Failure::new("error", "Укажите папку пакета."))?;
+    let bundle = offer(o, true, dir)?.expect("local package");
+    for item in &bundle.manifest.files {
+        if !matches(&dir.join(&item.path), item)? {
+            return Err(Failure::new(
+                "invalid_signature",
+                "SHA-256 файла не совпадает с манифестом.",
+            ));
+        }
+    }
+    Ok(bundle.manifest.version)
+}
+
 pub fn check(o: &Options) -> Value {
     let result = (|| {
         let cache = install::control(&o.root)?;

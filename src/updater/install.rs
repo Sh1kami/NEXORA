@@ -137,6 +137,12 @@ pub fn installed_version(root: &Path) -> semver::Version {
             return signed.clone();
         }
     }
+    if let Some(actual) = &executable {
+        let own = semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("package version");
+        if (actual.major, actual.minor, actual.patch) == (own.major, own.minor, own.patch) {
+            return own;
+        }
+    }
     // Preserve the version floor when repair is requested for a missing executable.
     executable
         .into_iter()
