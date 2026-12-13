@@ -9,4 +9,5 @@ __pycache__/
 .env
 /ui/node_modules/
 /ui/dist/
+/cloud/node_modules/
 /gen/

@@ -1,7 +1,21 @@
 name: Windows x64
 on:
   push:
+    paths-ignore:
+      - 'cloud/**'
+      - 'GOOGLE_SETUP.md'
+      - 'PROGRESS.md'
+      - '.github/workflows/cloud.yml'
+      - '.github/workflows/windows.yml'
+      - '.gitignore'
   pull_request:
+    paths-ignore:
+      - 'cloud/**'
+      - 'GOOGLE_SETUP.md'
+      - 'PROGRESS.md'
+      - '.github/workflows/cloud.yml'
+      - '.github/workflows/windows.yml'
+      - '.gitignore'
   workflow_dispatch:
 
 jobs:
@@ -19,7 +33,6 @@ jobs:
       - run: npm --prefix ui run check
       - run: npm --prefix ui run build
       - run: cargo test --locked --all-targets
-      - run: node --test cloud/test/api.test.cjs
       - run: ./packaging/build.ps1 -SkipInstall
         env:
           NEXORA_CLOUD_ENDPOINT: ${{ vars.NEXORA_CLOUD_ENDPOINT }}

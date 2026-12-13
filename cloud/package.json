@@ -1,0 +1,10 @@
+{
+  "name": "nexora-cloud-tests",
+  "private": true,
+  "scripts": {
+    "test": "node --test test/api.test.cjs test/compatibility.test.cjs"
+  },
+  "devDependencies": {
+    "acorn": "8.15.0"
+  }
+}

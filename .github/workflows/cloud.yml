@@ -1,0 +1,24 @@
+name: Apps Script checks
+on:
+  push:
+    paths:
+      - 'cloud/**'
+      - '.github/workflows/cloud.yml'
+  pull_request:
+    paths:
+      - 'cloud/**'
+      - '.github/workflows/cloud.yml'
+  workflow_dispatch:
+
+jobs:
+  cloud:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: cloud/package-lock.json
+      - run: npm --prefix cloud ci --ignore-scripts --no-audit --no-fund
+      - run: npm --prefix cloud test

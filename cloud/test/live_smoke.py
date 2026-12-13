@@ -48,15 +48,16 @@ def main():
     health = request()
     expect(health == {"ok": True, "version": 1}, "anonymous health")
     suffix = secrets.token_hex(5)
-    a = {"nickname": f"QA_A_{suffix}", "server": "QA", "secret": secrets.token_hex(32)}
-    b = {"nickname": f"QA_B_{suffix}", "server": "QA", "secret": secrets.token_hex(32)}
+    server = f"QA_{suffix}"
+    a = {"nickname": f"QA_A_{suffix}", "server": server, "secret": secrets.token_hex(32)}
+    b = {"nickname": f"QA_B_{suffix}", "server": server, "secret": secrets.token_hex(32)}
     user_a = request("register", **a)
     user_b = request("register", **b)
     expect(user_a.get("ok") and user_b.get("ok") and user_a["owner"] != user_b["owner"],
            "register two independent test users")
     duplicate = request("register", **{**b, "nickname": a["nickname"].lower()})
     expect(duplicate.get("error") == "nickname_unavailable", "case-insensitive nickname uniqueness")
-    race = {"nickname": f"QA_Race_{suffix}", "server": "QA"}
+    race = {"nickname": f"QA_Race_{suffix}", "server": server}
     with ThreadPoolExecutor(max_workers=2) as clients:
         attempts = [clients.submit(request, "register", **race, secret=secrets.token_hex(32))
                     for _ in range(2)]
@@ -92,6 +93,46 @@ def main():
     expect(cross_write.get("error") == "conflict", "owner spoof cannot update private transaction")
     conflict = request("push", **a, batch=str(uuid.uuid4()), changes=[change])
     expect(conflict.get("error") == "conflict", "stale financial change conflicts")
+
+    def entity(name, **data):
+        return {"entity": name, "id": str(uuid.uuid4()), "base": 0, "deleted": False,
+                "data": {"server": server, "date": 1, **data}}
+
+    def push(credentials, *changes):
+        return request("push", **credentials, batch=str(uuid.uuid4()), changes=changes)
+
+    maximum = "9223372036854775807"
+    for player, extra in [(a, "9007199254740993"), (b, "9007199254740994")]:
+        account = entity("accounts", available=True)
+        expect(push(player, account,
+                    entity("transactions", kind=1, amount=maximum, credit=account["id"]),
+                    entity("transactions", kind=1, amount=extra, credit=account["id"])).get("ok"),
+               "write exact balances above Number.MAX_SAFE_INTEGER")
+        expect(request("privacy_set", **player, options={"capital": True, "trade": True}).get("ok"),
+               "make balances and trade profit visible for the test accounts")
+
+    product = str(uuid.uuid4())
+
+    def stock(kind, date, amount, **details):
+        return entity("transactions", kind=kind, date=date, amount=amount,
+                      category="Товарная партия" if kind == 4 else "Продажа из партии",
+                      comment=json.dumps({"product": product, **details}))
+
+    expect(push(a, stock(4, 1, maximum, units="3")).get("ok"), "accept maximum i64 lot value")
+    expect(push(a, stock(4, 2, "1", units="1")).get("error") == "invalid_stock",
+           "reject overflowing inventory cost")
+    terms = {"units": "2", "price": "4500000000000000001",
+             "commission_bps": 333, "cost": "6148914691236517204"}
+    proceeds = "8700300000000000002"
+    expect(push(a, stock(5, 2, str(int(proceeds) + 1), **terms)).get("error") == "invalid_stock",
+           "reject a net sale amount off by one")
+    expect(push(a, stock(5, 2, proceeds, **terms)).get("ok"), "accept the exact FIFO cost and commission")
+    ranks = request("rankings", **a, metric="capital", period="all")
+    expect(ranks.get("ok") and
+           [(row["nickname"], row["stats"]["capital"]) for row in ranks["players"]] ==
+           [(b["nickname"], "9232379236109516801"), (a["nickname"], "9232379236109516800")],
+           "rank exact wide capitals one unit apart")
+    expect(ranks["players"][1]["stats"]["trade"] == "2551385308763482798", "report exact FIFO profit")
 
     next_key = secrets.token_hex(32)
     rotated = request("rotate_key", **a, next_secret=next_key)

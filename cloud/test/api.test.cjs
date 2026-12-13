@@ -43,6 +43,7 @@ function fixture(options = {}) {
     }
   };
   const context = vm.createContext({
+    BigInt: undefined,
     Date: class extends Date { static now() { return options.now ?? Date.now(); } },
     SpreadsheetApp: { getActiveSpreadsheet: () => spreadsheet, openById: () => spreadsheet,
       flush() { if (options.failFlush) { options.failFlush = false; throw new Error('simulated interruption'); } } },
@@ -68,6 +69,7 @@ function fixture(options = {}) {
       base64Encode: bytes => Buffer.from(bytes).toString('base64'),
       newBlob: (bytes, type, name) => ({ name, type, getBytes: () => bytes })
     },
+    console,
     ContentService: {
       MimeType: { JSON: 'application/json' },
       createTextOutput: output => ({ setMimeType: () => output })
@@ -76,9 +78,11 @@ function fixture(options = {}) {
   vm.runInContext(readFileSync(require('node:path').join(__dirname, '../Code.gs'), 'utf8'), context);
   context.initialize();
   context.initializeImageStorage();
-  return function call(action, fields) {
+  function call(action, fields) {
     return JSON.parse(context.doPost({ postData: { contents: JSON.stringify({ action, version: 1, ...fields }) } }));
-  };
+  }
+  call.context = context;
+  return call;
 }
 
 const alice = { nickname: 'Alice', server: 'Alpha', secret: 'a'.repeat(64) };
@@ -257,4 +261,97 @@ test('stock accepts FIFO partial sales and rejects a competing sale atomically',
   assert.equal(changes.length, 4);
   assert.equal(changes.filter(change => change.id === unrelated.id).length, 1);
   assert.ok(changes.every(change => change.id !== competing.id));
+});
+
+test('editor smoke function runs with the integer constructor unavailable', () => {
+  const call = fixture();
+  assert.doesNotThrow(() => call.context.verifyV8Compatibility());
+});
+
+test('decimal operations match exact signed arithmetic and i64 input limits', () => {
+  const { addInt_, subtractInt_, compareInt_, multiplyDivide_, readI64_ } = fixture().context;
+  assert.equal(readI64_('-9223372036854775808'), '-9223372036854775808');
+  assert.equal(readI64_('-9223372036854775809'), null);
+  assert.equal(readI64_('9223372036854775808'), null);
+  assert.equal(readI64_('-000'), '0');
+  assert.equal(readI64_('1e19'), null);
+  assert.equal(readI64_(9007199254740992), null);
+  assert.equal(multiplyDivide_('-1', '1', '2'), '0');
+  let seed = 0xad746241;
+  const next = () => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return BigInt(seed >>> 0);
+  };
+  const wide = () => (next() << 64n) + (next() << 32n) + next();
+  for (let i = 0; i < 180; i++) {
+    const a = wide() * (i % 2 ? -1n : 1n);
+    const b = wide() * (i % 3 ? -1n : 1n);
+    const c = wide() + 1n;
+    assert.equal(addInt_(String(a), String(b)), String(a + b));
+    assert.equal(subtractInt_(String(a), String(b)), String(a - b));
+    assert.equal(Math.sign(compareInt_(String(a), String(b))), a < b ? -1 : a > b ? 1 : 0);
+    const unsigned = b < 0n ? -b : b;
+    assert.equal(multiplyDivide_(String(a), String(unsigned), String(c)), String(a * unsigned / c));
+  }
+});
+
+test('stock keeps wide FIFO costs and commissions exact and rejects i64 overflow', () => {
+  const call = fixture();
+  call('register', alice);
+  const max = '9223372036854775807';
+  const product = randomUUID();
+  const stock = (kind, date, amount, details, id = randomUUID()) => ({
+    entity: 'transactions', id, base: 0, deleted: false,
+    data: { server: 'Alpha', kind, date, amount,
+      category: kind === 4 ? 'Товарная партия' : 'Продажа из партии',
+      comment: JSON.stringify({ product, ...details }) }
+  });
+  const send = (...changes) => call('push', { ...alice, batch: randomUUID(), changes });
+  assert.ok(send(stock(4, 1, max, { units: '3' })).ok);
+  assert.equal(send(stock(4, 2, '1', { units: '1' })).error, 'invalid_stock');
+  const sale = { units: '2', price: '4500000000000000001', commission_bps: 333, cost: '6148914691236517204' };
+  assert.equal(send(stock(5, 2, '8700300000000000003', sale)).error, 'invalid_stock');
+  assert.equal(send(stock(5, 2, '8700300000000000002', { ...sale, cost: '6148914691236517205' })).error, 'invalid_stock');
+  assert.equal(send(stock(5, 2, '1844674407370956', { ...sale, price: max, commission_bps: 9999 })).error, 'invalid_stock');
+  assert.ok(send(stock(5, 2, '8700300000000000002', sale)).ok);
+  assert.ok(send(stock(5, 3, '5', { units: '1', price: '5', commission_bps: 0, cost: '3074457345618258603' })).ok);
+  assert.equal(send(stock(5, 4, '5', { units: '1', price: '5', commission_bps: 0, cost: '0' })).error, 'invalid_stock');
+  assert.equal(send(stock(4, 4, '1', { units: '9223372036854775808' })).error, 'invalid_stock');
+  assert.ok(send(stock(4, 4, '2', { units: max })).ok);
+  assert.equal(send(stock(4, 5, '1', { units: '1' })).error, 'invalid_stock');
+  assert.equal(send(stock(5, 5, '1', { units: '1', price: '1', commission_bps: 0 })).error, 'invalid_stock');
+  assert.ok(send(stock(5, 5, '1', { units: '1', price: '1', commission_bps: 0, cost: '0' })).ok);
+});
+
+test('rankings, percentages and negative hourly totals remain exact beyond safe JS integers', () => {
+  const call = fixture();
+  const change = (entity, data, id = randomUUID()) => ({
+    id, entity, base: 0, deleted: false, data: { server: 'Alpha', date: 1, ...data }
+  });
+  for (const [player, extra] of [[alice, '9007199254740993'], [bob, '9007199254740994']]) {
+    assert.ok(call('register', player).ok);
+    assert.ok(call('privacy_set', { ...player, options: { capital: true, goalProgress: true, hourly: true } }).ok);
+    const account = change('accounts', { available: true });
+    const expense = change('transactions', { kind: 3, amount: '5' });
+    assert.ok(call('push', { ...player, batch: randomUUID(), changes: [
+      account, change('transactions', { kind: 1, amount: '9223372036854775807', credit: account.id }),
+      change('transactions', { kind: 1, amount: extra, credit: account.id }), expense,
+      change('farmSessions', { state: 2, ended: 1, active_seconds: 7, entries: [expense.id] }),
+    ] }).ok);
+  }
+  const ranked = call('rankings', { ...alice, metric: 'capital' });
+  assert.deepEqual(ranked.players.map(row => [row.nickname, row.stats.capital, row.stats.hourly]), [
+    ['Bob', '9232379236109516801', '-2571'], ['Alice', '9232379236109516800', '-2571']
+  ]);
+  const goal = change('goals', { name: 'Точный процент', is_public: true, price: '9007199254741000' });
+  const initial = change('accounts', { available: true });
+  const newcomer = { ...alice, nickname: 'Charlie' };
+  assert.ok(call('register', newcomer).ok);
+  assert.ok(call('privacy_set', { ...newcomer, options: { goalProgress: true } }).ok);
+  assert.ok(call('push', { ...newcomer, batch: randomUUID(), changes: [
+    initial, goal, change('transactions', { kind: 1, amount: '9007199254740999', credit: initial.id })
+  ] }).ok);
+  assert.equal(call('players', alice).players.find(row => row.nickname === 'Charlie').goals[0].percent, 99);
 });

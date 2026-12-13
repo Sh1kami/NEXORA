@@ -1,4 +1,6 @@
 const API_VERSION = 1;
+const MAX_I64 = '9223372036854775807';
+const MIN_I64 = '-9223372036854775808';
 const MAX_BODY = 160000;
 const MAX_IMAGE_BODY = 1500000;
 const MAX_IMAGE_BYTES = 1048576;
@@ -194,7 +196,7 @@ function push_(log, owner, request) {
     }
     for (const change of JSON.parse(row[3])) {
       const key = change.entity + '/' + change.id;
-      if (keys.has(key)) latest.set(key, { ...change, revision });
+      if (keys.has(key)) latest.set(key, Object.assign({}, change, { revision }));
       if (stockBatch && isStockEntry_(change)) stock.set(change.id, change);
     }
   }
@@ -220,14 +222,14 @@ function push_(log, owner, request) {
 }
 
 function isStockEntry_(entry) {
-  return entry?.entity === 'transactions'
-    && ((entry.data?.kind === 4 && entry.data.category === 'Товарная партия')
-      || (entry.data?.kind === 5 && entry.data.category === 'Продажа из партии'));
+  const data = entry && entry.entity === 'transactions' && entry.data;
+  return !!data && ((data.kind === 4 && data.category === 'Товарная партия')
+    || (data.kind === 5 && data.category === 'Продажа из партии'));
 }
 
 function stockBalancesValid_(stock) {
-  const lots = new Map();
-  const entries = [...stock.values()].sort((a, b) => a.data.date - b.data.date
+  const products = new Map();
+  const entries = Array.from(stock.values()).sort((a, b) => a.data.date - b.data.date
     || (a.id < b.id ? -1 : a.id === b.id ? 0 : 1));
   for (const { data } of entries) {
     if (typeof data.server !== 'string' || !Number.isSafeInteger(data.date)
@@ -235,33 +237,73 @@ function stockBalancesValid_(stock) {
     let item;
     try { item = JSON.parse(data.comment); } catch (_) { return false; }
     if (!item || typeof item.product !== 'string' || !UUID.test(item.product)) return false;
+    const units = readI64_(item.units);
+    const amount = readI64_(data.amount);
+    if (units === null || amount === null || compareInt_(units, '0') <= 0
+        || compareInt_(amount, '0') <= 0) return false;
     const key = JSON.stringify([data.server, item.product]);
-    const units = integer_(item.units);
-    const amount = integer_(data.amount);
-    if (units <= 0n || amount <= 0n) return false;
-    if (data.category === 'Товарная партия' && data.kind === 4) {
-      if (!lots.has(key)) lots.set(key, []);
-      lots.get(key).push({ units, amount, sold: 0n });
-    } else if (data.category === 'Продажа из партии' && data.kind === 5) {
-      const rate = item.commission_bps;
-      const gross = units * integer_(item.price);
-      if (!lots.has(key) || !Number.isInteger(rate) || rate < 0 || rate >= 10000
-          || gross <= 0n || amount !== gross - gross * BigInt(rate) / 10000n) return false;
-      let remaining = units, cost = 0n;
-      for (const lot of lots.get(key)) {
-        const inStock = lot.units - lot.sold;
-        const count = remaining < inStock ? remaining : inStock;
-        cost += lot.amount * (lot.sold + count) / lot.units - lot.amount * lot.sold / lot.units;
-        lot.sold += count;
-        remaining -= count;
-        if (remaining === 0n) break;
-      }
-      if (remaining !== 0n || cost !== integer_(item.cost)) return false;
-    } else {
-      return false;
+    if (data.kind === 4) {
+      if (!products.has(key)) products.set(key, { lots: [], first: 0, units: '0', cost: '0' });
+      const product = products.get(key);
+      product.units = addInt_(product.units, units);
+      product.cost = addInt_(product.cost, amount);
+      if (compareInt_(product.units, MAX_I64) > 0 || compareInt_(product.cost, MAX_I64) > 0) return false;
+      product.lots.push({ units, amount, sold: '0', allocated: '0' });
+      continue;
     }
+
+    const product = products.get(key);
+    const price = readI64_(item.price);
+    const expectedCost = readI64_(item.cost);
+    const rate = item.commission_bps;
+    if (!product || compareInt_(units, product.units) > 0 || price === null
+        || compareInt_(price, '0') <= 0 || expectedCost === null
+        || !Number.isInteger(rate) || rate < 0 || rate >= 10000) return false;
+    const gross = multiplyUnsigned_(units, price);
+    if (compareInt_(gross, MAX_I64) > 0
+        || amount !== subtractInt_(gross, multiplyDivide_(gross, String(rate), '10000'))) return false;
+    let remaining = units, cost = '0';
+    while (remaining !== '0') {
+      const lot = product.lots[product.first];
+      const inStock = subtractInt_(lot.units, lot.sold);
+      const count = compareInt_(remaining, inStock) < 0 ? remaining : inStock;
+      lot.sold = addInt_(lot.sold, count);
+      const exhausted = lot.sold === lot.units;
+      const allocated = exhausted ? lot.amount : multiplyDivide_(lot.amount, lot.sold, lot.units);
+      cost = addInt_(cost, subtractInt_(allocated, lot.allocated));
+      lot.allocated = allocated;
+      remaining = subtractInt_(remaining, count);
+      if (exhausted) product.first++;
+    }
+    if (cost !== expectedCost) return false;
+    product.units = subtractInt_(product.units, units);
+    product.cost = subtractInt_(product.cost, cost);
   }
   return true;
+}
+
+// Run from the Apps Script editor. This self-test does not touch Sheets or Drive.
+function verifyV8Compatibility() {
+  const product = '00000000-0000-4000-8000-000000000001';
+  const changes = [
+    { id: 'first', data: { server: 'QA', date: 1, kind: 4, category: 'Товарная партия',
+      amount: MAX_I64, comment: JSON.stringify({ product, units: '3' }) } },
+    { id: 'second', data: { server: 'QA', date: 2, kind: 5, category: 'Продажа из партии',
+      amount: '8700300000000000002', comment: JSON.stringify({
+        product, units: '2', price: '4500000000000000001', commission_bps: 333,
+        cost: '6148914691236517204'
+      }) } }
+  ];
+  if (!stockBalancesValid_(new Map(changes.map(change => [change.id, change])))) {
+    throw new Error('Проверка FIFO и комиссии не прошла.');
+  }
+  if (addInt_(MAX_I64, '1') !== '9223372036854775808'
+      || compareInt_('9007199254740993', '9007199254740992') <= 0
+      || multiplyDivide_('-5', '3600', '7') !== '-2571'
+      || readI64_('9223372036854775808') !== null) {
+    throw new Error('Проверка точной арифметики не прошла.');
+  }
+  console.log('PASS Apps Script V8: точная арифметика, FIFO, комиссия и сравнение рейтингов.');
 }
 
 function pull_(log, owner, after) {
@@ -307,7 +349,7 @@ const PUBLIC_METRICS = [
   'capital', 'available', 'earnings', 'expense', 'farm', 'hourly',
   'trade', 'goals', 'achievements', 'farmSeconds'
 ];
-const PRIVACY_KEYS = [...PUBLIC_METRICS, 'lastWork', 'lastSync', 'goalProgress'];
+const PRIVACY_KEYS = PUBLIC_METRICS.concat('lastWork', 'lastSync', 'goalProgress');
 
 function privacy_(db, owner) {
   const tab = db.getSheetByName('PublicProfiles');
@@ -350,16 +392,18 @@ function publicGoals_(entities, progressBalance) {
     const data = item.data;
     if (item.entity !== 'goals' || data.is_public !== true || data.archived === true
         || typeof data.name !== 'string') continue;
-    const photo = entities.get('images/' + item.id)?.data;
+    const image = entities.get('images/' + item.id);
+    const photo = image && image.data;
     const price = integer_(data.price);
     let percent;
-    if (progressBalance !== null && price > 0n) {
-      const current = progressBalance > 0n ? progressBalance : 0n;
-      percent = data.purchase || current >= price ? 100 : Number(current * 100n / price);
+    if (progressBalance !== null && compareInt_(price, '0') > 0) {
+      const current = compareInt_(progressBalance, '0') > 0 ? progressBalance : '0';
+      percent = data.purchase || compareInt_(current, price) >= 0 ? 100
+        : Number(multiplyDivide_(current, '100', price));
     }
     result.push({
       id: item.id, title: data.name.slice(0, 160), main: data.main === true, percent,
-      photo: data.public_photo === true && photo?.entity === 'goal'
+      photo: data.public_photo === true && !!photo && photo.entity === 'goal'
         && typeof photo.media_id === 'string' && data.public_media === photo.media_id,
     });
   }
@@ -374,10 +418,12 @@ function publicGoalImage_(db, users, log, request) {
   if (!person) return { ok: false, error: 'missing_image' };
   const player = { server: JSON.parse(person[2]), entities: new Map() };
   collectPublicState_(log, new Map([[person[3], player]]));
-  const card = player.entities.get('goals/' + goal)?.data;
-  const photo = player.entities.get('images/' + goal)?.data;
+  const goalEntry = player.entities.get('goals/' + goal);
+  const imageEntry = player.entities.get('images/' + goal);
+  const card = goalEntry && goalEntry.data;
+  const photo = imageEntry && imageEntry.data;
   if (!card || card.is_public !== true || card.archived === true || card.public_photo !== true
-      || photo?.entity !== 'goal' || typeof photo.media_id !== 'string' || card.public_media !== photo.media_id) {
+      || !photo || photo.entity !== 'goal' || typeof photo.media_id !== 'string' || card.public_media !== photo.media_id) {
     return { ok: false, error: 'missing_image' };
   }
   return imageRequest_(db, person[3], { action: 'image_get', id: photo.media_id });
@@ -399,7 +445,7 @@ function publicDirectory_(db, users, log, owner, request) {
   const profileSheet = db.getSheetByName('PublicProfiles');
   const settings = new Map(profileSheet ? rows_(profileSheet, 2).map(row => [row[0], JSON.parse(row[1])]) : []);
   const lookup = new Map(directory
-    .filter(player => !ranking || settings.get(player.owner)?.[metric] === true)
+    .filter(player => !ranking || (settings.get(player.owner) || {})[metric] === true)
     .map(player => [player.owner, player]));
   collectPublicState_(log, lookup);
   const now = Math.floor(Date.now() / 1000);
@@ -431,22 +477,138 @@ function publicDirectory_(db, users, log, owner, request) {
   }
   players.sort((a,b) => {
     if (ranking) {
-      const left = BigInt(a.stats[metric]), right = BigInt(b.stats[metric]);
-      if (left !== right) return left > right ? -1 : 1;
+      const difference = compareInt_(b.stats[metric], a.stats[metric]);
+      if (difference) return difference;
     }
     return a.nickname.localeCompare(b.nickname);
   });
   return { ok: true, players: players.slice(offset, offset + 50), more: offset + 50 < players.length };
 }
 
+// Decimal strings keep i64 fields, wider intermediate products and aggregates exact.
+function readI64_(value) {
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
+  if (typeof value !== 'string' || !/^-?[0-9]{1,19}$/.test(value)) return null;
+  const negative = value[0] === '-';
+  const magnitude = stripZeroes_(negative ? value.slice(1) : value);
+  const normalized = negative ? negateInt_(magnitude) : magnitude;
+  return compareInt_(normalized, MIN_I64) >= 0 && compareInt_(normalized, MAX_I64) <= 0
+    ? normalized : null;
+}
+
 function integer_(value) {
-  if (typeof value === 'number' && Number.isSafeInteger(value)) return BigInt(value);
-  if (typeof value === 'string' && /^-?[0-9]{1,19}$/.test(value)) return BigInt(value);
-  return 0n;
+  return readI64_(value) || '0';
+}
+
+function stripZeroes_(digits) {
+  return digits.replace(/^0+(?=[0-9])/, '');
+}
+
+function negateInt_(value) {
+  return value === '0' ? value : value[0] === '-' ? value.slice(1) : '-' + value;
+}
+
+function compareUnsigned_(left, right) {
+  return left.length - right.length || (left === right ? 0 : left < right ? -1 : 1);
+}
+
+function compareInt_(left, right) {
+  if (left[0] === '-') return right[0] === '-' ? compareUnsigned_(right.slice(1), left.slice(1)) : -1;
+  return right[0] === '-' ? 1 : compareUnsigned_(left, right);
+}
+
+function addUnsigned_(left, right) {
+  const digits = [];
+  let carry = 0;
+  for (let i = left.length - 1, j = right.length - 1; i >= 0 || j >= 0 || carry; i--, j--) {
+    const sum = carry + (i < 0 ? 0 : left.charCodeAt(i) - 48) + (j < 0 ? 0 : right.charCodeAt(j) - 48);
+    digits.push(sum % 10);
+    carry = Math.floor(sum / 10);
+  }
+  return digits.reverse().join('');
+}
+
+// Both values are unsigned and left is at least right.
+function subtractUnsigned_(left, right) {
+  const digits = [];
+  let borrow = 0;
+  for (let i = left.length - 1, j = right.length - 1; i >= 0; i--, j--) {
+    const digit = left.charCodeAt(i) - 48 - borrow - (j < 0 ? 0 : right.charCodeAt(j) - 48);
+    borrow = digit < 0 ? 1 : 0;
+    digits.push(digit + borrow * 10);
+  }
+  return stripZeroes_(digits.reverse().join(''));
+}
+
+function addInt_(left, right) {
+  if (left === '0') return right;
+  if (right === '0') return left;
+  const negativeLeft = left[0] === '-';
+  const negativeRight = right[0] === '-';
+  const a = negativeLeft ? left.slice(1) : left;
+  const b = negativeRight ? right.slice(1) : right;
+  if (negativeLeft === negativeRight) {
+    const sum = addUnsigned_(a, b);
+    return negativeLeft ? '-' + sum : sum;
+  }
+  const order = compareUnsigned_(a, b);
+  if (order === 0) return '0';
+  if (order > 0) return negativeLeft ? '-' + subtractUnsigned_(a, b) : subtractUnsigned_(a, b);
+  return negativeRight ? '-' + subtractUnsigned_(b, a) : subtractUnsigned_(b, a);
+}
+
+function subtractInt_(left, right) {
+  return addInt_(left, negateInt_(right));
+}
+
+function multiplyUnsigned_(left, right) {
+  if (left === '0' || right === '0') return '0';
+  if (left === '1') return right;
+  if (right === '1') return left;
+  const digits = new Array(left.length + right.length).fill(0);
+  for (let i = left.length - 1; i >= 0; i--) {
+    const a = left.charCodeAt(i) - 48;
+    let carry = 0;
+    for (let j = right.length - 1; j >= 0; j--) {
+      const k = i + j + 1;
+      const product = a * (right.charCodeAt(j) - 48) + digits[k] + carry;
+      digits[k] = product % 10;
+      carry = Math.floor(product / 10);
+    }
+    digits[i] = carry;
+  }
+  return stripZeroes_(digits.join(''));
+}
+
+// Long division with a positive denominator. Each quotient digit is at most nine.
+function divideUnsigned_(numerator, denominator) {
+  if (denominator === '0') throw new Error('Zero denominator');
+  if (denominator === '1') return numerator;
+  let remainder = '0';
+  let quotient = '';
+  for (const digit of numerator) {
+    remainder = remainder === '0' ? digit : remainder + digit;
+    let count = 0;
+    while (compareUnsigned_(remainder, denominator) >= 0) {
+      remainder = subtractUnsigned_(remainder, denominator);
+      count++;
+    }
+    quotient += count;
+  }
+  return stripZeroes_(quotient);
+}
+
+// The multiplier and denominator are unsigned. Signed division truncates toward zero.
+function multiplyDivide_(value, multiplier, denominator) {
+  const negative = value[0] === '-';
+  const product = multiplyUnsigned_(negative ? value.slice(1) : value, multiplier);
+  const quotient = divideUnsigned_(product, denominator);
+  return negative ? negateInt_(quotient) : quotient;
 }
 
 function publicTotals_(changes, since) {
-  const result = Object.fromEntries(PUBLIC_METRICS.map(key => [key, 0n]));
+  const result = {};
+  for (const key of PUBLIC_METRICS) result[key] = '0';
   const accounts = new Map(), transactions = new Map(), costs = new Set(), farmCosts = new Set();
   for (const item of changes.values()) {
     if (item.entity === 'accounts') accounts.set(item.id, item.data);
@@ -456,30 +618,30 @@ function publicTotals_(changes, since) {
     }
   }
   const net = entry => entry.kind === 2 ? integer_(entry.amount) :
-    entry.kind === 3 ? -integer_(entry.amount) : 0n;
+    entry.kind === 3 ? negateInt_(integer_(entry.amount)) : '0';
   const date = entry => Number.isSafeInteger(entry.date) && entry.date >= since;
-  let deals = 0n, positiveDeals = 0n, expensiveGoals = 0n, sessions = 0n;
+  let deals = 0, positiveDeals = 0, goals = 0, expensiveGoals = 0, sessions = 0;
   for (const item of changes.values()) {
     const data = item.data;
     if (item.entity === 'trades' && data.removed !== true && transactions.has(data.purchase) && transactions.has(data.sale)) {
       const sale = transactions.get(data.sale);
       if (!date(sale)) continue;
-      let profit = integer_(sale.amount) - integer_(transactions.get(data.purchase).amount);
+      let profit = subtractInt_(integer_(sale.amount), integer_(transactions.get(data.purchase).amount));
       for (const id of new Set(Array.isArray(data.costs) ? data.costs : [])) {
-        if (transactions.has(id)) profit -= integer_(transactions.get(id).amount);
+        if (transactions.has(id)) profit = subtractInt_(profit, integer_(transactions.get(id).amount));
       }
-      deals += 1n;
-      if (profit > 0n) positiveDeals += 1n;
-      result.trade += profit;
+      deals++;
+      if (compareInt_(profit, '0') > 0) positiveDeals++;
+      result.trade = addInt_(result.trade, profit);
     } else if (item.entity === 'goals' && transactions.has(data.purchase) && date(transactions.get(data.purchase))) {
-      result.goals += 1n;
-      if (integer_(data.price) > 10000000n) expensiveGoals += 1n;
+      goals++;
+      if (compareInt_(integer_(data.price), '10000000') > 0) expensiveGoals++;
     } else if (item.entity === 'farmSessions' && data.state === 2 && Number.isSafeInteger(data.ended) && data.ended >= since) {
-      sessions += 1n;
-      result.farmSeconds += integer_(data.active_seconds);
+      sessions++;
+      result.farmSeconds = addInt_(result.farmSeconds, integer_(data.active_seconds));
       for (const id of Array.isArray(data.entries) ? data.entries : []) {
         if (transactions.has(id) && !farmCosts.has(id)) {
-          result.farm += net(transactions.get(id));
+          result.farm = addInt_(result.farm, net(transactions.get(id)));
           farmCosts.add(id);
         }
       }
@@ -487,35 +649,42 @@ function publicTotals_(changes, since) {
   }
   for (const [id, entry] of transactions) {
     const amount = integer_(entry.amount);
-    if (amount <= 0n) continue;
-    for (const [account, direction] of [[entry.debit, -1n], [entry.credit, 1n]]) {
+    if (compareInt_(amount, '0') <= 0) continue;
+    for (const [account, delta] of [[entry.debit, negateInt_(amount)], [entry.credit, amount]]) {
       if (!accounts.has(account)) continue;
-      result.capital += amount * direction;
-      if (accounts.get(account).available === true && accounts.get(account).archived !== true) result.available += amount * direction;
+      result.capital = addInt_(result.capital, delta);
+      if (accounts.get(account).available === true && accounts.get(account).archived !== true) {
+        result.available = addInt_(result.available, delta);
+      }
     }
     if (!date(entry)) continue;
-    if (entry.kind === 2 || entry.kind === 9) result.earnings += amount;
+    if (entry.kind === 2 || entry.kind === 9) result.earnings = addInt_(result.earnings, amount);
     if (entry.kind === 5 && entry.category === 'Продажа из партии') {
-      let cost;
-      try { cost = JSON.parse(entry.comment)?.cost; } catch (_) { continue; }
-      const profit = amount - integer_(cost);
-      deals += 1n;
-      if (profit > 0n) positiveDeals += 1n;
-      result.trade += profit;
+      let sale;
+      try { sale = JSON.parse(entry.comment); } catch (_) { continue; }
+      const profit = subtractInt_(amount, integer_(sale && sale.cost));
+      deals++;
+      if (compareInt_(profit, '0') > 0) positiveDeals++;
+      result.trade = addInt_(result.trade, profit);
     }
     if ((entry.kind === 3 && !costs.has(id)) || entry.kind === 11) {
-      result.expense += amount;
-      result.earnings -= amount;
+      result.expense = addInt_(result.expense, amount);
+      result.earnings = subtractInt_(result.earnings, amount);
     }
   }
-  result.earnings += result.trade;
-  if (result.farmSeconds > 0n) result.hourly = result.farm * 3600n / result.farmSeconds;
-  const reached = (value, thresholds) => BigInt(thresholds.filter(target => value >= target).length);
-  result.achievements =
-    reached(result.capital, [1n,5n,10n,25n,50n,100n].map(x => x * 1000000n)) +
-    reached(sessions, [1n]) + reached(result.farmSeconds, [10n,50n,100n,500n].map(x => x * 3600n)) +
-    reached(result.farm, [1000000n]) + reached(positiveDeals, [1n]) + reached(deals, [10n,50n,100n]) +
-    reached(result.trade, [1000000n,10000000n]) + reached(result.goals, [1n,5n,10n]) + reached(expensiveGoals, [1n]);
+  result.goals = String(goals);
+  result.earnings = addInt_(result.earnings, result.trade);
+  if (compareInt_(result.farmSeconds, '0') > 0) {
+    result.hourly = multiplyDivide_(result.farm, '3600', result.farmSeconds);
+  }
+  const reached = (value, thresholds) => thresholds.filter(target => compareInt_(value, target) >= 0).length;
+  result.achievements = String(
+    reached(result.capital, ['1000000','5000000','10000000','25000000','50000000','100000000']) +
+    Number(sessions > 0) + reached(result.farmSeconds, ['36000','180000','360000','1800000']) +
+    reached(result.farm, ['1000000']) + Number(positiveDeals > 0) +
+    Number(deals >= 10) + Number(deals >= 50) + Number(deals >= 100) +
+    reached(result.trade, ['1000000','10000000']) +
+    Number(goals >= 1) + Number(goals >= 5) + Number(goals >= 10) + Number(expensiveGoals > 0));
   return result;
 }
 
