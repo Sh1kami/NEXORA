@@ -1,18 +1,19 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { CloudOff, Gamepad2, Minus, Square, X } from 'lucide-svelte';
+  import { onMount, tick } from 'svelte';
+  import { ArrowRight, Minus, Square, X } from 'lucide-svelte';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { api, message, type Boot, type Workspace } from './api';
   import { entry, reconcile, startFarm, stock, type FormSpec } from './forms';
   import Onboarding from './Onboarding.svelte';
   import Logo from './Logo.svelte';
   import Dashboard from './Dashboard.svelte';
+  import FinanceDashboard from './FinanceDashboard.svelte';
   import Pages from './Pages.svelte';
   import Settings from './Settings.svelte';
   import Operation from './Operation.svelte';
   import Reconcile from './Reconcile.svelte';
   import Overlay from './Overlay.svelte';
-  import { routes } from './routes';
+  import { moreGroups, routeGroups, routes, simpleRoutes } from './routes';
   const params=new URL(location.href).searchParams;
   const view=params.get('view')??'main';
   const widget=params.get('widget')??'balance';
@@ -22,6 +23,8 @@
   let form=$state<FormSpec|null>(null);
   let multiReconcile=$state(false);
   let revision=$state(0);
+  let changingMode=$state(false);
+  let selectedMode: boolean | undefined;
   let error=$state('');
   let toast=$state('');
   let confirmed=$state(false);
@@ -33,7 +36,8 @@
     if(pending){refreshAgain=true;return;}
     pending=true;
     try{
-      w=await api.workspace();
+      const next=await api.workspace();
+      w={...next,advanced:selectedMode??(changingMode?w?.advanced:undefined)??next.advanced};
       if(failedRequest){error='';failedRequest=false}
     }catch(cause){failedRequest=true;error=message(cause)}
     finally{
@@ -42,6 +46,7 @@
     }
   }
   async function initialize(){
+    selectedMode=undefined;
     boot=await api.boot();
     if(boot.server&&!boot.recovery)await refresh();
   }
@@ -75,6 +80,27 @@
     clearTimeout(toastTimer);toast=text;toastTimer=setTimeout(()=>toast='',2800);
   }
   function go(next:string){page=next;error='';form=null;document.querySelector('.workspace')?.scrollTo(0,0)}
+  async function changeMode(enabled:boolean){
+    if(!w||w.advanced===enabled||changingMode)return;
+    changingMode=true;
+    try{
+      await api.action('advanced',{enabled});
+      const apply=async()=>{
+        selectedMode=enabled;
+        if(w)w={...w,advanced:enabled};
+        if(page==='more'&&enabled)go('home');
+        await tick();
+        if(page==='home')document.querySelector('.workspace')?.scrollTo(0,0);
+      };
+      if(document.startViewTransition&&!document.documentElement.classList.contains('reduce-motion')
+          &&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+        await document.startViewTransition(apply).finished;
+      }else{
+        await apply();
+      }
+    }catch(cause){error=message(cause)}
+    finally{changingMode=false}
+  }
   function navigate(next:string){
     if(!w)return;
     if(next==='purchase'||next==='sale'){go('trade');form=stock(w,next==='sale')}
@@ -100,6 +126,12 @@
   <header class="titlebar">
     <div class="title-drag" role="presentation" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}
       ondblclick={()=>api.native('maximize')}><span>NEXORA</span></div>
+    {#if w&&!boot?.recovery}
+      <div class="segment mode-switch" role="group" aria-label="Режим интерфейса">
+        <button class:active={!w.advanced} aria-pressed={!w.advanced} onclick={()=>void changeMode(false)}>Простой</button>
+        <button class:active={w.advanced} aria-pressed={w.advanced} onclick={()=>void changeMode(true)}>Расширенный</button>
+      </div>
+    {/if}
     <div class="window-controls"><button class="icon-button" aria-label="Свернуть" onclick={()=>api.native('minimize')}><Minus size={16}/></button>
       <button class="icon-button" aria-label="Развернуть" onclick={()=>api.native('maximize')}><Square size={13}/></button>
       <button class="icon-button window-close" aria-label="Закрыть" onclick={()=>api.native('close')}><X size={17}/></button></div>
@@ -121,25 +153,59 @@
   {:else if boot&&!boot.server}
     <Onboarding {boot} onDone={initialize}/>
   {:else if w}
-    <div class="shell">
+    <div class="shell" class:simple-shell={!w.advanced}>
+      {#if w.advanced}
       <aside class="sidebar glass">
-        <div class="sidebar-brand"><Logo size={32}/><div><strong>NEXORA</strong><small>Игровой помощник</small></div></div>
+        <div class="sidebar-brand"><Logo size={32}/><div><strong>NEXORA</strong><small>Финансовый центр</small></div></div>
         <nav aria-label="Разделы NEXORA">
-          {#each routes as route}
-            <button class:active={route.id===page} aria-current={route.id===page?'page':undefined} title={route.title} onclick={()=>go(route.id)}>
-              <route.icon size={18}/><span>{route.title}</span>
-            </button>
+          {#each routeGroups as group (group.title)}
+            <div class="nav-group" role="group" aria-label={group.title}>
+              <small>{group.title}</small>
+              {#each group.items as route (route.id)}
+                <button class:active={route.id===page} aria-current={route.id===page?'page':undefined} title={route.title} onclick={()=>go(route.id)}>
+                  <route.icon size={16}/><span>{route.title}</span>
+                </button>
+              {/each}
+            </div>
           {/each}
         </nav>
         <div class="sidebar-profile"><strong>{w.nickname||w.server}</strong><small><span class="status-dot" class:positive={w.cloudActive}></span>{w.server} · {w.cloudActive?'Облако':'Локально'}</small></div>
       </aside>
-      <main class="workspace" aria-label={routes.find(route=>route.id===page)?.title??'NEXORA'}>
-        <div class="workspace-content">
-          {#if page==='home'}<Dashboard {w} open={(spec)=>form=spec} {go} onMode={(enabled)=>run('advanced',{enabled})}/>
+      {/if}
+      <main class="workspace" aria-label={page==='more'?'Ещё':routes.find(route=>route.id===page)?.title??'NEXORA'}>
+        <div class="workspace-content" class:finance-home={w.advanced&&page==='home'}>
+          {#if page==='home'}
+            {#if w.advanced}<FinanceDashboard {w} open={(spec)=>form=spec} {go}/>
+            {:else}<Dashboard {w} open={(spec)=>form=spec} {go} {run}/>{/if}
+          {:else if page==='more'}
+            <header class="page-heading"><h1>Ещё</h1><p>{w.server} · {w.cloudActive?'Облако':'Локально'}</p></header>
+            <div class="more-grid">
+              {#each moreGroups as group (group.title)}
+                <section class="glass card">
+                  <h2>{group.title}</h2>
+                  {#each group.items as route (route.id)}
+                    <button class="more-link" onclick={()=>go(route.id)}>
+                      <route.icon size={17}/><span>{route.title}</span><ArrowRight size={15}/>
+                    </button>
+                  {/each}
+                </section>
+              {/each}
+            </div>
+            <button class="text-button dashboard-shortcut" onclick={()=>api.native('quick')}><kbd>Alt + N</kbd> Быстрое меню поверх игры</button>
           {:else if page==='settings'||page==='widgets'}{#key page}<Settings {page} {w} {refresh}/>{/key}
           {:else}{#key page}<Pages {page} {w} open={(spec)=>form=spec} {run} {revision}/>{/key}{/if}
         </div>
       </main>
+      {#if !w.advanced}
+        <nav class="bottom-nav" aria-label="Разделы NEXORA">
+          {#each simpleRoutes as route (route.id)}
+            {@const selected=route.id===page||(route.id==='more'&&!simpleRoutes.some(item=>item.id===page))}
+            <button class:active={selected} aria-current={route.id===page?'page':undefined} onclick={()=>go(route.id)}>
+              <route.icon size={19}/><span>{route.title}</span>
+            </button>
+          {/each}
+        </nav>
+      {/if}
     </div>
     {#if form}<Operation spec={form} workspace={w} onClose={()=>form=null} onSaved={saved}
       onMulti={()=>{form=null;multiReconcile=true}}/>{/if}

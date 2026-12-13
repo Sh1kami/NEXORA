@@ -1,19 +1,34 @@
 import {createRequire} from 'node:module';
 const {chromium}=createRequire(new URL('../ui/package.json',import.meta.url))('playwright-core');
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {mkdirSync} from 'node:fs';
 import {resolve} from 'node:path';
-const [, , port,mode,output]=process.argv;
+const [, , port,mode,output,database]=process.argv;
 const browser=await chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout:15000});
 const context=browser.contexts()[0];
-const page=context.pages()[0]??await context.waitForEvent('page');
+let page;
+const startupDeadline=Date.now()+15000;
+while(Date.now()<startupDeadline&&!page){
+  page=context.pages().find(candidate=>!candidate.isClosed()&&candidate.url().startsWith('http://tauri.localhost/'));
+  if(!page)await new Promise(resolve=>setTimeout(resolve,100));
+}
+assert.ok(page,'WebView2 did not open the Tauri app');
 page.setDefaultTimeout(10000);
 const errors=[];
 page.on('pageerror',error=>errors.push(error.message));
 mkdirSync(output,{recursive:true});
 const screenshot=name=>page.screenshot({path:resolve(output,name+'.png'),animations:'disabled'});
 async function navigate(name){
-  await page.getByRole('navigation').getByRole('button',{name,exact:true}).click();
+  const main=page.getByRole('main');
+  const nav=page.getByRole('navigation',{name:'Разделы NEXORA'});
+  const direct=nav.getByRole('button',{name,exact:true});
+  if(await direct.count()){
+    await direct.click();
+  }else{
+    await nav.getByRole('button',{name:'Ещё',exact:true}).click();
+    await main.getByRole('button',{name,exact:true}).click();
+  }
   await page.getByRole('main',{name,exact:true}).waitFor();
 }
 async function form(title,submit,fields){
@@ -23,13 +38,99 @@ async function form(title,submit,fields){
   await dialog.getByRole('button',{name:submit,exact:true}).click();
   await dialog.waitFor({state:'hidden'});
 }
+const command=(name,args={})=>page.evaluate(([command,args])=>window.__TAURI_INTERNALS__.invoke(command,args),[name,args]);
+const action=(name,data)=>command('action',{name,data});
+async function onboard(nickname, cloud=false){
+  await page.getByRole('heading',{name:'Добро пожаловать',exact:true}).waitFor();
+  await page.getByLabel('Игровой сервер').selectOption('Phoenix');
+  await page.getByLabel('Игровой никнейм').fill(nickname);
+  await page.getByRole('button',{name:cloud?'Начать пользоваться':'Продолжить без облака',exact:true}).click();
+  await page.getByRole('heading',{name:'Привет, '+nickname+'!',exact:true}).waitFor();
+}
+async function fillModes(){
+  const iso=days=>new Date(Date.now()-days*86400000).toISOString().slice(0,10);
+  const {accounts}=await command('workspace');
+  const bank=accounts.find(account=>account.name==='Банк').id;
+  const cash=accounts.find(account=>account.name==='Наличные').id;
+  const reserve=await action('account-add',{title:'Резерв',enabled:false});
+  const entry=(type,account,amount,days,category,session)=>action('entry',{type,account,amount,date:iso(days),category,session});
+  await entry('opening',bank,14205000,10,'Начальный баланс');
+  await entry('opening',cash,2650000,10,'Начальный баланс');
+  await entry('opening',reserve,8150000,10,'Начальный баланс');
+  for(const [day,income,expense] of [[6,525000,80000],[5,350000,95000],[4,640000,120000],[3,420000,170000],[2,590000,75000],[1,520000,160000]]){
+    await entry('income',bank,income,day,'Контракты');
+    await entry('expense',bank,expense,day,'Транспорт');
+  }
+  await action('goal-add',{title:'BMW M5 F90',amount:38900000,priority:2,enabled:true});
+  await action('goal-add',{title:'Гараж на 6 мест',amount:24000000,priority:1});
+  await action('goal-add',{title:'Дом у побережья',amount:62000000,priority:0});
+  const product=await action('stock-buy',{account:bank,title:'Диски BBS',units:7,amount:180000});
+  await new Promise(resolve=>setTimeout(resolve,1050));
+  await action('stock-sell',{account:bank,product,units:4,amount:280000,commission:300,quotedCost:720000});
+  await action('stock-buy',{account:bank,title:'Комплект тюнинга',units:2,amount:210000});
+  const session=await action('farm-start',{account:cash,title:'Контракты Los Santos'});
+  await entry('income',cash,815000,0,'Выполненные контракты',session);
+  await entry('expense',cash,90000,0,'Топливо',session);
+  await action('farm-state',{id:session,state:1});
+  // Age the paused session in the private fixture without waiting 53 minutes.
+  execFileSync('python',['-c',`
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    change = db.execute("UPDATE farm_sessions SET active_seconds=3180, started=transition_at-3180 WHERE id=? AND state=1", (sys.argv[2],))
+    assert change.rowcount == 1
+`,database,session],{windowsHide:true});
+  await action('farm-edit',{id:session,title:'Контракты Los Santos'});
+}
 try{
-  if(mode==='primary'){
-    await page.getByRole('heading',{name:'Добро пожаловать',exact:true}).waitFor();
-    await page.getByLabel('Игровой сервер').selectOption('Detroit');
-    await page.getByLabel('Игровой никнейм').fill('Primary QA');
-    await page.getByRole('button',{name:'Начать пользоваться',exact:true}).click();
-    await page.getByRole('heading',{name:'Добро пожаловать, Primary QA',exact:true}).waitFor();
+  if(mode==='offline'){
+    assert.equal((await command('bootstrap')).cloudAvailable,true);
+    await onboard('NEXORA_QA_Offline',true);
+    await page.getByRole('button',{name:'Доход',exact:true}).click();
+    await form('Новый доход','Записать',{'Сумма, $':'500'});
+    await page.getByText('$500',{exact:true}).waitFor();
+    const status=await command('cloud',{name:'status',data:{}});
+    assert.equal(status.connected,false);
+    assert.equal(status.staged,true);
+    assert.ok(status.status.pending>0);
+    await assert.rejects(command('cloud',{name:'sync',data:{}}));
+  }else if(mode==='modes'){
+    await page.setViewportSize({width:1280,height:800});
+    await onboard('Shikami QA');
+    await fillModes();
+    await page.getByRole('heading',{name:'BMW M5 F90'}).waitFor();
+    await page.getByText(/00:53:00/).waitFor();
+    assert.equal(await page.locator('.chart').count(),0);
+    assert.deepEqual(await page.getByRole('navigation',{name:'Разделы NEXORA'}).getByRole('button').allTextContents(),
+      ['Сегодня','Цели','Перекуп','Фарм','Ещё']);
+    const viewport=await page.locator('.workspace').evaluate(node=>({client:node.clientHeight,scroll:node.scrollHeight,dpi:devicePixelRatio}));
+    assert.equal(viewport.dpi,1);
+    assert.ok(viewport.scroll<=viewport.client,JSON.stringify(viewport));
+    const balance=await page.locator('.simple-balance .display-money').innerText();
+    await screenshot('24-mode-simple');
+    await page.getByRole('button',{name:'Расширенный',exact:true}).click();
+    await page.getByRole('heading',{name:'Финансовый центр'}).waitFor();
+    const operations=page.locator('.finance-recent li strong');
+    await operations.first().waitFor();
+    assert.equal(await operations.count(),5);
+    assert.equal(await page.locator('.finance-metrics dd').nth(1).innerText(),balance);
+    assert.equal(await page.getByRole('navigation',{name:'Разделы NEXORA'}).getByRole('button').count(),16);
+    const chart=page.getByRole('img',{name:/График/});
+    const original=await chart.getAttribute('aria-label');
+    await page.getByRole('button',{name:'14 дн.',exact:true}).click();
+    assert.equal(await page.getByRole('button',{name:'14 дн.',exact:true}).getAttribute('aria-pressed'),'true');
+    const metric=page.getByRole('group',{name:'Показатель графика'});
+    await metric.getByRole('button',{name:'Расходы',exact:true}).click();
+    assert.notEqual(await chart.getAttribute('aria-label'),original);
+    await metric.getByRole('button',{name:'Капитал',exact:true}).click();
+    await page.getByRole('button',{name:'7 дн.',exact:true}).click();
+    await page.locator('.workspace').evaluate(node=>node.scrollTo(0,0));
+    await screenshot('25-mode-advanced');
+    console.log(JSON.stringify({viewport,balance,operations:5}));
+  }else if(mode==='modes-reopen'){
+    await page.getByRole('heading',{name:'Финансовый центр'}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'Расширенный',exact:true}).getAttribute('aria-pressed'),'true');
+    await page.getByRole('button',{name:'Простой',exact:true}).click();
+    await page.getByRole('heading',{name:'BMW M5 F90'}).waitFor();
   }else if(mode==='fresh'){
     await page.getByRole('heading',{name:'Добро пожаловать',exact:true}).waitFor();
     assert.equal(await page.getByLabel('Игровой сервер').locator('option').count(),19);
@@ -43,7 +144,7 @@ try{
     await page.getByLabel('Игровой никнейм').fill('Shikami QA');
     await screenshot('01-onboarding');
     await page.getByRole('button',{name:'Продолжить без облака'}).click();
-    await page.getByRole('heading',{name:'Добро пожаловать, Shikami QA',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Привет, Shikami QA!',exact:true}).waitFor();
     await page.getByRole('button',{ name:'Доход',exact:true}).first().click();
     await form('Новый доход','Записать',{'Сумма, $':'250000'});
     await page.getByText('$250 000',{exact:true}).first().waitFor();
@@ -92,7 +193,7 @@ try{
     await balanceWidget.getByText('Баланс',{exact:true}).waitFor();
     await balanceWidget.screenshot({path:resolve(output,'21-widget-balance.png'),animations:'disabled'});
     await balanceWidget.getByRole('button',{name:'Закрыть окно'}).click();
-    await navigate('Сегодня');
+    await navigate('Ещё');
     const quickWindow=context.waitForEvent('page');
     await page.getByRole('button',{name:/Быстрое меню поверх игры/}).click();
     const quick=await quickWindow;
@@ -120,7 +221,8 @@ try{
     await page.getByText('Расширенные технические настройки').click();
     await page.getByLabel('Адрес облачного API').waitFor();
   }else{
-    await page.getByRole('heading',{name:'Добро пожаловать, Upgrade QA'}).waitFor();
+    await page.getByRole('heading',{name:'Финансовый центр'}).waitFor();
+    await page.getByText('Phoenix · Upgrade QA',{exact:true}).waitFor();
     await page.getByText('$500',{exact:true}).first().waitFor();
     await screenshot('20-upgrade');
   }

@@ -1,14 +1,17 @@
 from pathlib import Path
 from contextlib import closing
 import ctypes as c, importlib.util, json, shutil, socket, sqlite3, subprocess, sys, tempfile, time, urllib.request, uuid
+sys.stdout.reconfigure(encoding='utf-8')
 root=Path(__file__).resolve().parent.parent
 spec=importlib.util.spec_from_file_location('win_smoke',root/'packaging/smoke_windows.py')
 smoke=importlib.util.module_from_spec(spec);spec.loader.exec_module(smoke)
 exe_source=Path(sys.argv[1] if len(sys.argv)>1 else root/'dist/Nexora.exe').resolve()
 output=root/'target/tauri-native-shots';output.mkdir(parents=True,exist_ok=True)
 with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-tauri-',ignore_cleanup_errors=True) as temp:
-    for mode in (sys.argv[2:] or ['fresh','upgrade','primary']):
-        work=Path(temp)/mode;work.mkdir()
+    for mode in (sys.argv[2:] or ['fresh','upgrade','offline','modes','modes-reopen']):
+        work=Path(temp)/('modes' if mode=='modes-reopen' else mode)
+        if mode!='modes-reopen':
+            work.mkdir()
         exe=Path(shutil.copy2(exe_source,work/'Nexora.exe'))
         if mode=='upgrade':
             db=work/'nexora-data'/'ledger.sqlite3';db.parent.mkdir()
@@ -23,7 +26,9 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
         with socket.socket() as listener:
             listener.bind(('127.0.0.1',0));port=listener.getsockname()[1]
         environment={'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS':f'--remote-debugging-port={port}',
-                     'WEBVIEW2_USER_DATA_FOLDER':str(work/'webview'), 'LOCALAPPDATA':str(work/'appdata')}
+                     'WEBVIEW2_USER_DATA_FOLDER':str(work/'webview'), 'LOCALAPPDATA':str(work/'appdata'),
+                     'HTTPS_PROXY':'http://127.0.0.1:1', 'ALL_PROXY':'http://127.0.0.1:1',
+                     'NO_PROXY':'localhost,127.0.0.1'}
         with desktop.start(exe,environment=environment) as process:
             url=f'http://127.0.0.1:{port}/json/version'
             deadline=time.monotonic()+20
@@ -33,7 +38,8 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
                     break
                 except OSError: time.sleep(.15)
             else: raise RuntimeError(f'WebView2 debugging port unavailable; windows={list(process.windows())}')
-            check=subprocess.run(['node',str(root/'packaging/tauri_native_test.mjs'),str(port),mode,str(output)],
+            database=work/'nexora-data'/'ledger.sqlite3'
+            check=subprocess.run(['node',str(root/'packaging/tauri_native_test.mjs'),str(port),mode,str(output),str(database)],
                                  capture_output=True,text=True,timeout=160,encoding='utf-8',creationflags=subprocess.CREATE_NO_WINDOW)
             print(check.stdout,flush=True,end='')
             if check.returncode!=0: raise RuntimeError(check.stderr)
@@ -49,6 +55,10 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
             if mode=='upgrade':
                 assert conn.execute('SELECT balance FROM accounts WHERE id=?',(identifier,)).fetchone()==(500,)
                 assert conn.execute("SELECT value FROM local_settings WHERE key='ui_advanced'").fetchone()==('1',)
+            elif mode=='offline':
+                assert conn.execute("SELECT owner FROM cloud_identity").fetchone()==(None,)
+                assert conn.execute("SELECT amount FROM entries WHERE kind=2").fetchone()==(500,)
+                assert conn.execute("SELECT COUNT(*) FROM sync_queue").fetchone()[0]>0
             else:
                 assert conn.execute("SELECT value FROM local_settings WHERE key='cloud_disabled'").fetchone()==('1',)
                 assert conn.execute('SELECT COUNT(*) FROM cloud_identity').fetchone()==(0,)

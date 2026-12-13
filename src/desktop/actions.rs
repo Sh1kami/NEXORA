@@ -89,7 +89,8 @@ pub async fn action(
     let state = state.inner().clone();
     let notify = !matches!(
         name.as_str(),
-        "stock-quote"
+        "advanced"
+            | "stock-quote"
             | "trade-impact"
             | "analytics"
             | "rental-payments"

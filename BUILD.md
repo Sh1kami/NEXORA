@@ -12,8 +12,8 @@ python packaging/tauri_native_test.py
 Варианты сборки
 
 - По умолчанию используется x86_64-pc-windows-msvc. Для подготовленного GNU toolchain укажите -Target x86_64-pc-windows-gnu. Путь до Inno Setup можно передать через -Iscc.
-- При наличии настоящего URL Apps Script передайте -CloudEndpoint или задайте NEXORA_CLOUD_ENDPOINT до сборки. При пустом значении новый профиль работает локально. [Развёртывание Apps Script](GOOGLE_SETUP.md)
+- Локальная сборка по умолчанию встраивает рабочий URL из [cloud/endpoint.txt](cloud/endpoint.txt). Для другого развёртывания передайте `-CloudEndpoint` или задайте `NEXORA_CLOUD_ENDPOINT` перед сборкой. [Развёртывание Apps Script](GOOGLE_SETUP.md)
 - Установщик сохраняет прежний AppId и маркер установленного приложения. При отсутствии WebView2 он запускает подписанный загрузчик Microsoft. Портативной версии нужен готовый WebView2 Runtime. [Руководство Microsoft](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution)
 - Для проверки обновления передайте --previous с директорией, в которой лежат оба EXE предыдущей версии. Нативный тест создаёт отдельный рабочий стол Win32 и временные данные. [Проверка Windows](packaging/smoke_windows.py) · [Проверка WebView2](packaging/tauri_native_test.py)
 
-[Windows x64 в GitHub Actions](.github/workflows/windows.yml) собирает артефакт nexora-windows-x64.
+[Windows x64 в GitHub Actions](.github/workflows/windows.yml) читает переменную репозитория `NEXORA_CLOUD_ENDPOINT` и собирает артефакт `nexora-windows-x64`. Переменная находится в Settings → Secrets and variables → Actions → Variables.

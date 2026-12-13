@@ -1,65 +1,80 @@
 <script lang="ts">
-  import { ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, CircleHelp, Gamepad2, PackagePlus, Plus, Timer, Wallet } from 'lucide-svelte';
-  import { api, amount, date, duration, money, net, progress, signed, type Workspace } from './api';
-  import { entry, reconcile, startFarm, stock, type FormSpec } from './forms';
-  import Chart from './Chart.svelte';
-  let { w, open, go, onMode }: {w:Workspace;open:(form:FormSpec)=>void;go:(page:string)=>void;onMode:(value:boolean)=>void}=$props();
-  let skipHint=$state(false);
-  let farm=$derived(w.farm.find(s=>s.state==='Running')??w.farm.find(s=>s.state==='Paused'));
-  let goal=$derived(w.goals.find(g=>g.main&&!g.archived&&!g.completed));
-  let today=$derived(net(w.days.at(-1)));
-  let percentage=$derived(goal?progress(w.available,goal.price):0);
-  let stale=$derived(!w.lastReconciliation||Date.now()/1000-w.lastReconciliation>86400);
+  import { ChevronRight, Clock3, Gamepad2, Target, Wallet } from 'lucide-svelte';
+  import { amount, date, duration, money, net, progress, signed, type Workspace } from './api';
+  import { finishFarm, reconcile, startFarm, type FormSpec } from './forms';
+  import QuickActions from './QuickActions.svelte';
+
+  let { w, open, go, run }: {
+    w: Workspace;
+    open: (form: FormSpec) => void;
+    go: (page: string) => void;
+    run: (action: string, data: Record<string, unknown>) => Promise<void>;
+  } = $props();
+
+  let farm = $derived(w.farm.find(item => item.state === 'Running') ?? w.farm.find(item => item.state === 'Paused'));
+  let goal = $derived(w.goals.find(item => item.main && !item.archived && !item.completed));
+  let today = $derived(net(w.days.at(-1)));
+  let percentage = $derived(goal ? progress(w.available, goal.price) : 0);
+  let lastCheck = $derived(w.lastReconciliation
+    ? 'Сверено ' + date(w.lastReconciliation)
+    : 'Баланс ещё не сверялся');
 </script>
-<header class="dashboard-heading">
-  <div><h1>Добро пожаловать{w.nickname?', '+w.nickname:''}</h1>
-    <p class="game-status" class:positive={w.game}><span class="status-dot"></span>{w.game?'GTA запущена · игровой режим активен':'GTA не запущена'}</p></div>
-  <div class="segment" aria-label="Режим главной"><button class:active={!w.advanced} aria-pressed={!w.advanced} onclick={()=>onMode(false)}>Простой</button><button class:active={w.advanced} aria-pressed={w.advanced} onclick={()=>onMode(true)}>Расширенный</button></div>
-</header>
-<div class="dashboard-grid">
-  <section class="glass card balance-card">
-    <p class="muted">Доступно для покупок</p>
+
+<div class="simple-dashboard">
+  <header class="dashboard-heading simple-heading">
+    <div>
+      <h1>Привет{w.nickname ? ', ' + w.nickname : ''}!</h1>
+      {#if w.game}<p class="game-status positive"><span class="status-dot"></span> GTA запущена</p>{/if}
+    </div>
+    <span class="simple-server" title="Игровой сервер"><Gamepad2 size={16}/> {w.server}</span>
+  </header>
+
+  <section class="glass simple-balance" aria-label="Доступный баланс">
+    <p class="balance-label"><Wallet size={17}/> Доступно для покупок</p>
     <strong class="display-money">{money(w.available)}</strong>
-    <div class="balance-foot"><strong class:negative={today<0n} class:positive={today>=0n}>{signed(today)} сегодня</strong>
-      <div class="balance-check"><small class="muted">{w.lastReconciliation?'Сверено · '+date(w.lastReconciliation):''}</small><button class="secondary" onclick={()=>open(reconcile(w))}>Сверить баланс</button></div>
+    <div class="balance-foot">
+      <p class:negative={today < 0n} class:positive={today > 0n} class:muted={today === 0n}>{signed(today)} сегодня</p>
+      <button class="secondary" title={lastCheck} onclick={() => open(reconcile(w))}>Сверить баланс</button>
     </div>
   </section>
-  <section class="glass card session-card">
-    <p class="muted"><Gamepad2 size={17}/> Игровая сессия</p>
-    <h2>{farm?.title??'Готов к фарму?'}</h2>
-    <p class:positive={farm?.state==='Running'} class="muted">{farm?duration(farm.active_seconds)+' · '+money(farm.net):'Запусти таймер и следи за заработком'}</p>
-    <button class="primary full" onclick={()=>farm?go('farm'):open(startFarm(w))}>{farm?'Открыть фарм':'Начать фарм'}</button>
-  </section>
-  <section class="quick-actions"><h2>Быстрые действия</h2><div class="quick-row">
-    <button class="primary" onclick={()=>open(entry(w,'income'))}><ArrowDownLeft size={17}/> Доход</button>
-    <button class="secondary" onclick={()=>open(entry(w,'expense'))}><ArrowUpRight size={17}/> Расход</button>
-    <button class="secondary" onclick={()=>open(stock(w,false))}><PackagePlus size={17}/> Покупка</button>
-    <button class="secondary" onclick={()=>open(stock(w,true))}><Plus size={17}/> Продажа</button>
-  </div></section>
-  <section class="glass card goal-card">
-    <p class="muted">Главная цель</p>
-    <h2>{goal?.name??'Место для первой цели'}</h2>
-    {#if goal}
-      <p class="muted">Осталось {money(amount(goal.price)>amount(w.available)?amount(goal.price)-amount(w.available):0n)}</p>
-      <progress value={percentage} max="100" aria-label="Накоплено"></progress>
-      <div class="between"><strong class="accent">{String(percentage).replace('.',',')}% накоплено</strong><button class="text-button" onclick={()=>go('goals')}>Все цели <ArrowRight size={15}/></button></div>
-    {:else}
-      <p class="muted">Задай сумму и наблюдай, как растёт прогресс.</p><button class="secondary" onclick={()=>go('goals')}>Открыть цели <ArrowRight size={16}/></button>
-    {/if}
-  </section>
-  {#if stale&&!skipHint}
-  <section class="glass card helper-card">
-    <p class="accent"><CircleHelp size={17}/> Помощник</p><h3>{w.lastReconciliation?'Пора сверить баланс':'Баланс ещё не сверялся'}</h3>
-    <p class="muted">Сравните сумму в NEXORA с балансом в игре.</p>
-    <div class="two"><button class="secondary" onclick={()=>open(reconcile(w))}>Сверить</button><button class="secondary" onclick={()=>skipHint=true}>Позже</button></div>
-  </section>
-  {/if}
+
+  <QuickActions {w} {open} simple />
+
+  <div class="simple-pair">
+    <section class="glass simple-card">
+      <p class="panel-label"><Target size={16}/> Главная цель</p>
+      {#if goal}
+        <div class="between">
+          <h2>{goal.name}</h2>
+          <button class="icon-button" title="Открыть цели" aria-label="Открыть цели" onclick={() => go('goals')}><ChevronRight size={17}/></button>
+        </div>
+        <strong class="goal-percentage accent">{String(percentage).replace('.', ',')}%</strong>
+        <progress value={percentage} max="100" aria-label="Накоплено"></progress>
+        <small class="muted">Осталось {money(amount(goal.price) > amount(w.available) ? amount(goal.price) - amount(w.available) : 0n)}</small>
+      {:else}
+        <h2>Добавь главную цель</h2>
+        <button class="secondary simple-card-action" onclick={() => go('goals')}>Открыть цели</button>
+      {/if}
+    </section>
+
+    <section class="glass simple-card session-summary">
+      <p class="panel-label"><Clock3 size={16}/> Игровая сессия</p>
+      <h2>{farm?.title ?? 'Готов к фарму?'}</h2>
+      {#if farm}
+        {#if farm.needsConfirmation}
+          <p class="muted">Нужно подтвердить время сессии.</p>
+          <button class="primary full simple-card-action" onclick={() => go('farm')}>Открыть фарм</button>
+        {:else}
+          <p class:positive={farm.state === 'Running'} class:muted={farm.state === 'Paused'}>{duration(farm.active_seconds)} · {signed(farm.net)}</p>
+          {@const active = farm}
+          <div class="two simple-card-action">
+            <button class="secondary" onclick={() => run('farm-state', { id: active.id, state: active.state === 'Running' ? 1 : 0 })}>{active.state === 'Running' ? 'Пауза' : 'Продолжить'}</button>
+            <button class="primary" onclick={() => open(finishFarm(w, active))}>Завершить</button>
+          </div>
+        {/if}
+      {:else}
+        <button class="primary full simple-card-action" onclick={() => open(startFarm(w))}>Начать фарм</button>
+      {/if}
+    </section>
+  </div>
 </div>
-{#if w.advanced}
-  <section class="glass card expanded"><div class="between"><h2>Капитал</h2><strong>{money(w.capital)}</strong></div>
-    <Chart days={w.days} metric="capital" />
-    <div class="actions"><button class="secondary" onclick={()=>open(entry(w,'transfer'))}><ArrowLeftRight size={16}/> Перевод</button>
-    <button class="secondary" onclick={()=>go('accounts')}><Wallet size={16}/> Счета</button></div>
-  </section>
-{/if}
-<button class="text-button dashboard-shortcut" onclick={()=>api.native('quick')}><kbd>Alt + N</kbd> Быстрое меню поверх игры</button>
