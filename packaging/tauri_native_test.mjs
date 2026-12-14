@@ -146,6 +146,7 @@ try{
     await page.getByLabel('Непрозрачность окна').fill('100');
     assert.deepEqual(await page.evaluate(()=>[document.documentElement.dataset.theme,document.documentElement.dataset.background,
       getComputedStyle(document.body).backgroundColor,getComputedStyle(document.body).backgroundImage]),['ocean','solid','rgb(12, 26, 40)','none']);
+    await screenshot('settings-ocean-opaque');
     await navigate('Виджеты');
     const popup=context.waitForEvent('page');
     const widgetSwitch=page.getByRole('switch').first();
