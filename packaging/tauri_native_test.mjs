@@ -220,7 +220,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('heading',{name:'Дневной резерв Workers AI'}).waitFor();
     await navigate('О программе');
     await page.getByRole('heading',{name:/^NEXORA \d+\.\d+\.\d+/}).waitFor();
-    assert.equal(await page.getByText('Shikami',{exact:true}).count(),1);
+    await page.getByRole('button',{name:'Shikami',exact:true}).waitFor();
     console.log('Native locale, profile rename, rules history, AI and About passed');
   }else if(mode==='appearance'){
     await page.getByRole('heading',{name:'Добро пожаловать'}).waitFor();

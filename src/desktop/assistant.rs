@@ -173,10 +173,6 @@ pub async fn assistant(
                 open_browser("https://ollama.com/download/windows")?;
                 Ok(Value::Null)
             }
-            "project" => {
-                open_browser("https://github.com/Sh1kami/NEXORA")?;
-                Ok(Value::Null)
-            }
             "quota" => {
                 let base = cloud().ok_or("Облачный ИИ ожидает настройки")?;
                 read_json(client(10,false)?.get(base.join("quota").map_err(err)?).send().map_err(err)?)

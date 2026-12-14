@@ -2,6 +2,7 @@ name: Signed Windows release
 on:
   push:
     tags: ['v[0-9]*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -29,17 +30,25 @@ jobs:
         with:
           node-version: '22'
       - name: Check release configuration
+        env:
+          GOOGLE_OAUTH_CONFIGURED: ${{ vars.NEXORA_GOOGLE_CLIENT_ID != '' && secrets.NEXORA_GOOGLE_DESKTOP_SECRET != '' }}
         shell: pwsh
         run: |
           $version = (Get-Content ui/package.json -Raw | ConvertFrom-Json).version
           $tauriVersion = (Get-Content tauri.conf.json -Raw | ConvertFrom-Json).version
           $cargoVersion = (cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages[0].version
-          if ($env:GITHUB_REF_NAME -cne "v$version" -or $tauriVersion -cne $version -or $cargoVersion -cne $version) { throw 'Release versions differ.' }
+          if ($tauriVersion -cne $version -or $cargoVersion -cne $version) { throw 'Release versions differ.' }
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            if ($env:GITHUB_REF_NAME -ne 'main' -or $version -notmatch '^\d+\.\d+\.\d+-rc\.\d+$') { throw 'Use main and an rc version for an unpublished candidate.' }
+          } elseif ($env:GITHUB_REF_NAME -cne "v$version") { throw 'The release tag and version differ.' }
           if ([Convert]::FromBase64String($env:NEXORA_UPDATE_PUBLIC_KEY).Length -ne 32) { throw 'Missing or invalid Ed25519 public key.' }
+          Write-Host "Google OAuth configured: $env:GOOGLE_OAUTH_CONFIGURED"
       - run: rustup update stable --no-self-update
       - run: ./packaging/build.ps1
       - run: npm --prefix ui run check
       - run: node --test cloud/worker/index.test.mjs
+      - run: npm --prefix cloud ci --no-audit --no-fund
+      - run: npm --prefix cloud test
       - run: cargo test --locked --all-targets
       - name: Sign the update and distribution checksums
         env:
@@ -53,7 +62,7 @@ jobs:
         run: node packaging/verify-release.mjs dist --runtime
       - uses: actions/upload-artifact@v4
         with:
-          name: signed-release
+          name: ${{ github.event_name == 'workflow_dispatch' && 'signed-release-candidate' || 'signed-release' }}
           if-no-files-found: error
           path: |
             dist/*.exe
@@ -61,6 +70,7 @@ jobs:
             dist/SHA256SUMS.*
 
   publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: windows-latest
     permissions:

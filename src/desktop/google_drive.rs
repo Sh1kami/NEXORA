@@ -19,6 +19,7 @@ use zeroize::{Zeroize, Zeroizing};
 const CREDENTIAL: &str = "google_drive_refresh";
 const FILE: &str = "nexora-cloud-profile-v1.json";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+const REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
 const DRIVE: &str = "https://www.googleapis.com/drive/v3/files";
 const UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3/files";
 const LIMIT: u64 = 24_000;
@@ -179,7 +180,31 @@ fn read_token(result: reqwest::Result<Response>) -> Result<Token> {
         return Err("Google отклонил вход. Войдите в аккаунт снова.".into());
     }
     let bytes = Zeroizing::new(limited(response, 16_384)?);
-    serde_json::from_slice(&bytes).map_err(|_| "Некорректный ответ Google".into())
+    let token: Token = serde_json::from_slice(&bytes).map_err(|_| "Некорректный ответ Google")?;
+    if token.access_token.is_empty() {
+        return Err("Google не выдал токен доступа".into());
+    }
+    Ok(token)
+}
+
+fn oauth_error(response: Response, code: &str) -> bool {
+    response.status() == reqwest::StatusCode::BAD_REQUEST
+        && limited(response, 16_384)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&Zeroizing::new(bytes)).ok())
+            .is_some_and(|body| body["error"] == code)
+}
+
+fn stored_refresh(value: &str) -> Result<Zeroizing<String>> {
+    let protected = STANDARD
+        .decode(value)
+        .map_err(|_| "Некорректное разрешение Google")?;
+    let bytes = Zeroizing::new(nexora::vault::unprotect(&protected).map_err(err)?);
+    Ok(Zeroizing::new(
+        std::str::from_utf8(&bytes)
+            .map_err(|_| "Некорректное разрешение Google")?
+            .to_owned(),
+    ))
 }
 
 fn limited(response: Response, limit: u64) -> Result<Vec<u8>> {
@@ -307,10 +332,9 @@ impl Drive<'_> {
 pub async fn google_drive(state: tauri::State<'_, State>, name: String) -> Result<Value> {
     let state = state.inner().clone();
     blocking(move || {
-        if !matches!(name.as_str(),"status"|"connect"|"disconnect"|"backup"|"restore") { return Err("Неизвестное действие Google Drive".into()); }
+        if !matches!(name.as_str(),"status"|"connect"|"disconnect"|"revoke"|"backup"|"backup-linked"|"restore") { return Err("Неизвестное действие Google Drive".into()); }
         let mut ledger = open(&state.path)?;
         if name == "status" { return Ok(json!({"available":configuration().is_some(),"connected":setting(&ledger,CREDENTIAL)?.is_some_and(|value|!value.is_empty())})); }
-        let (id, desktop_secret) = configuration().ok_or("В этой сборке вход Google ещё не настроен")?;
         let _guard = state.cloud.lock().map_err(err)?;
         if name=="restore" { ledger.ensure_empty_cloud().map_err(err)?; }
         if name == "disconnect" {
@@ -320,24 +344,47 @@ pub async fn google_drive(state: tauri::State<'_, State>, name: String) -> Resul
         let client = Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30)).build().map_err(err)?;
         let stored = setting(&ledger,CREDENTIAL)?.filter(|value|!value.is_empty());
+        if name == "revoke" {
+            if let Some(stored) = stored {
+                let token = stored_refresh(&stored)?;
+                let response = client.post(REVOKE_URL).form(&[("token",token.as_str())]).send()
+                    .map_err(|_|"Google недоступен. Попробуйте отозвать разрешение позже.")?;
+                if !response.status().is_success() && !oauth_error(response,"invalid_token") {
+                    return Err("Google не подтвердил отзыв разрешения".into());
+                }
+                ledger.set_local_setting(CREDENTIAL,"").map_err(err)?;
+            }
+            return Ok(Value::Null);
+        }
+        if name=="backup-linked" && stored.is_none() {
+            return Ok(json!({"copied":false}));
+        }
+        let (id, desktop_secret) = configuration().ok_or("В этой сборке вход Google ещё не настроен")?;
         let new_connection = name=="connect" || stored.is_none();
         let refresh = if new_connection {
             authorize(&client,id,desktop_secret)?
         } else {
-            let protected = STANDARD.decode(stored.unwrap_or_default()).map_err(|_|"Некорректное разрешение Google")?;
-            let bytes = Zeroizing::new(nexora::vault::unprotect(&protected).map_err(err)?);
-            Zeroizing::new(std::str::from_utf8(&bytes).map_err(|_|"Некорректное разрешение Google")?.to_owned())
+            stored_refresh(stored.as_deref().ok_or("Разрешение Google отсутствует")?)?
         };
         let protected = new_connection.then(||nexora::vault::protect(refresh.as_bytes()).map_err(err)).transpose()?;
-        let token = read_token(client.post(TOKEN_URL).form(&[("client_id",id),("client_secret",desktop_secret),
-            ("grant_type","refresh_token"),("refresh_token",refresh.as_str())]).send())?;
+        let response = client.post(TOKEN_URL).form(&[("client_id",id),("client_secret",desktop_secret),
+            ("grant_type","refresh_token"),("refresh_token",refresh.as_str())]).send()
+            .map_err(|_|"Не удалось подключиться к Google")?;
+        if !response.status().is_success() {
+            if !new_connection && oauth_error(response,"invalid_grant") {
+                ledger.set_local_setting(CREDENTIAL,"").map_err(err)?;
+                return Err("Разрешение Google истекло или отозвано. Войдите в Google снова.".into());
+            }
+            return Err("Google отклонил запрос доступа. Попробуйте повторить вход.".into());
+        }
+        let token = read_token(Ok(response))?;
         let drive = Drive{client:&client,token:&token.access_token};
         match name.as_str() {
-            "backup" | "connect" => {
+            "backup" | "backup-linked" | "connect" => {
                 if let Some(owner) = ledger.cloud_profile().map_err(err)?.and_then(|profile|profile.owner) {
                     let (data,code) = ledger.verified_cloud_recovery_bytes().map_err(err)?;
                     drive.write(&Recovery {owner,code:code.to_string(),data:STANDARD.encode(data)})?;
-                } else if name == "backup" {
+                } else if name != "connect" {
                     return Err("Сначала войдите в профиль NEXORA".into());
                 }
             }
@@ -354,7 +401,7 @@ pub async fn google_drive(state: tauri::State<'_, State>, name: String) -> Resul
         if let Some(protected) = protected {
             ledger.set_local_setting(CREDENTIAL,&STANDARD.encode(protected)).map_err(err)?;
         }
-        Ok(Value::Null)
+        Ok(json!({"copied":name=="backup"||name=="backup-linked"}))
     }).await
 }
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const { chromium } = createRequire(new URL('../ui/package.json', import.meta.url))('playwright-core');
@@ -14,12 +15,39 @@ try {
         if (!main) await new Promise(resolve => setTimeout(resolve, 150));
     }
     assert.ok(main, 'The application WebView2 window was not found');
-    if (phase === 'legacy-301') {
+    if (phase === 'legacy-301' || phase === 'stable-current') {
         await main.getByRole('button', { name: 'Настройки', exact: true }).click();
         const button = main.getByRole('button', { name: 'Проверить обновления', exact: true });
         await button.click();
-        await main.getByRole('status').filter({ hasText: 'HTTP 301' }).waitFor();
-        await main.screenshot({path:join(output,'legacy-301.png')});
+        await main.getByRole('status').filter({ hasText: phase==='legacy-301'?'HTTP 301':'Установлена последняя версия.' }).waitFor();
+        await main.screenshot({path:join(output,phase+'.png')});
+        if(phase==='stable-current'){
+            const photo=await main.evaluate(async()=>{
+                const invoke=window.__TAURI_INTERNALS__.invoke;
+                const goal=await invoke('action',{name:'goal-add',data:{title:'QA photo for release transition',amount:1200}});
+                const canvas=document.createElement('canvas');
+                canvas.width=48; canvas.height=32;
+                const context=canvas.getContext('2d');
+                context.fillStyle='#805bd6'; context.fillRect(0,0,48,32);
+                const bytes=canvas.toDataURL('image/png').split(',')[1];
+                await invoke('photo',{name:'put',entity:'goal',id:goal,bytes});
+                return {goal,preview:await invoke('photo',{name:'thumb',entity:'goal',id:goal})};
+            });
+            assert.ok(photo.preview.startsWith('data:image/webp;base64,'));
+            writeFileSync(join(output,'photo-fixture.json'),JSON.stringify(photo));
+        }
+    } else if (phase === 'candidate-success') {
+        await main.getByText('NEXORA обновлена до '+version,{exact:true}).waitFor();
+        const language=main.locator('#startup-language');
+        await language.waitFor();
+        await main.screenshot({path:join(output,'candidate-language.png')});
+        await language.selectOption('ru');
+        await main.getByRole('button',{name:'Продолжить',exact:true}).click();
+        await main.getByText('Upgrade profile',{exact:false}).first().waitFor();
+        const fixture=JSON.parse(readFileSync(join(output,'photo-fixture.json'),'utf8'));
+        const photo=await main.evaluate(goal=>window.__TAURI_INTERNALS__.invoke('photo',{name:'thumb',entity:'goal',id:goal}),fixture.goal);
+        assert.equal(photo,fixture.preview);
+        await main.screenshot({path:join(output,'candidate-upgraded.png')});
     } else if (phase === 'repair-files') {
         await main.getByRole('button', { name: 'Настройки', exact: true }).click();
         const repair = main.getByRole('button', { name: 'Восстановить файлы', exact: true });

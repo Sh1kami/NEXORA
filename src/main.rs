@@ -103,6 +103,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .invoke_handler(tauri::generate_handler![
             desktop::bootstrap,
+            desktop::app_details,
+            desktop::project_link,
             desktop::workspace,
             desktop::history,
             desktop::actions::action,

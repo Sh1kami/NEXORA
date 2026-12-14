@@ -24,6 +24,7 @@
   let recoveryCode=$state('');
   let update=$state<{version:string;notes:string;link:string}|null>(null);
   let exported=$state('');
+  let confirmRevoke=$state(false);
   let visibility=$state<Record<string,boolean>>({});
   let helper=$state<HTMLDialogElement>();
   let restore=$state<HTMLDialogElement>();
@@ -62,7 +63,10 @@
   }
   async function googleStatus(){google=await api.googleDrive('status');}
   async function drive(action:string,caption:string){
-    await run(async()=>{await api.googleDrive(action);await googleStatus();},caption);
+    await run(async()=>{
+      try{await api.googleDrive(action);confirmRevoke=false}
+      finally{await googleStatus().catch(()=>{})}
+    },caption);
   }
   async function saveWidgets(){
     await run(async()=>{await api.action('preference',{key:'widgets_layout',value:JSON.stringify(widgets)});await api.native('widgets',{show:true})});
@@ -74,6 +78,15 @@
       await cloudInfo();
       if(['enable','disable','sync','restore'].includes(name))await refresh();
       if(name==='restore'){recoveryCode='';restore?.close()}
+      if(name==='rotate'){
+        try{
+          const backup=await api.googleDrive<{copied:boolean}>('backup-linked');
+          return backup.copied?'Ключ сменён. Копия доступа в Google Диске обновлена.':'Ключ сменён.';
+        }catch(cause){
+          await googleStatus().catch(()=>{});
+          return 'Ключ сменён. Копию доступа в Google Диске нужно обновить. '+message(cause);
+        }
+      }
     },name==='sync'?'Синхронизация завершена':'Готово');
   }
 </script>
@@ -157,10 +170,18 @@
         {#if google.connected}
           <button class="secondary" disabled={busy||!info?.connected} onclick={()=>drive('backup','Копия профиля сохранена в Google Диске')}>Сохранить копию профиля</button>
           <button class="text-button" disabled={busy} onclick={()=>drive('disconnect','Аккаунт Google отключён на этом компьютере')}>Отключить Google</button>
+          <button class="text-button" disabled={busy} onclick={()=>confirmRevoke=true}>Отозвать доступ Google</button>
         {:else}
           <button class="secondary" disabled={busy} onclick={()=>drive('connect','Аккаунт Google подключён')}>Войти в Google для восстановления</button>
         {/if}
       </div>
+      {#if google.connected&&confirmRevoke}
+        <p class="muted">Для подключения после отзыва потребуется снова войти в Google. Копия профиля остаётся на Диске.</p>
+        <div class="actions">
+          <button class="secondary" disabled={busy} onclick={()=>drive('revoke','Разрешение Google отозвано')}>Подтвердить отзыв</button>
+          <button class="text-button" disabled={busy} onclick={()=>confirmRevoke=false}>Отмена</button>
+        </div>
+      {/if}
     {/if}
     {#if info?.connected&&info.enabled}<details class="disclosure"><summary>Видимость профиля</summary>
       <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(async()=>{visibility=await api.cloud('privacy')},'Видимость загружена')}>Загрузить настройки</button></div>

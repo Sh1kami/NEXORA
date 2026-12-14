@@ -21,6 +21,9 @@ try {
         npm --prefix ui ci --no-audit --no-fund
         if ($LASTEXITCODE -ne 0) { throw 'Установка зависимостей интерфейса завершилась ошибкой.' }
     }
+    $env:NEXORA_BUILT_AT = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+    $env:NEXORA_BUILD_REVISION = (git rev-parse --short=12 HEAD)
+    if ($LASTEXITCODE -ne 0) { $env:NEXORA_BUILD_REVISION = '' }
     npm --prefix ui run build
     if ($LASTEXITCODE -ne 0) { throw 'Сборка интерфейса завершилась ошибкой.' }
     cargo build --locked --release --features custom-protocol --target $Target

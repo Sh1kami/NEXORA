@@ -8,8 +8,8 @@ use std::{
 
 pub mod actions;
 pub mod assistant;
-pub mod legal;
 pub mod google_drive;
+pub mod legal;
 pub mod media;
 pub mod native;
 
@@ -25,6 +25,33 @@ pub struct State {
 
 pub fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+
+#[tauri::command]
+pub fn app_details() -> Result<Value> {
+    let exe = std::env::current_exe().map_err(err)?;
+    let installed = exe
+        .parent()
+        .is_some_and(|folder| folder.join("nexora-installed").is_file());
+    Ok(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "revision": option_env!("NEXORA_BUILD_REVISION").filter(|value| !value.is_empty()),
+        "builtAt": option_env!("NEXORA_BUILT_AT"),
+        "architecture": std::env::consts::ARCH,
+        "installed": installed,
+    }))
+}
+
+#[tauri::command]
+pub fn project_link(page: &str) -> Result<()> {
+    let link = match page {
+        "project" => "https://github.com/Sh1kami/NEXORA",
+        "developer" => "https://github.com/Sh1kami",
+        "changes" => "https://github.com/Sh1kami/NEXORA/releases",
+        "issues" => "https://github.com/Sh1kami/NEXORA/issues/new",
+        _ => return Err("Неизвестная ссылка проекта".into()),
+    };
+    assistant::open_browser(link)
 }
 
 pub fn now() -> i64 {

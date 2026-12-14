@@ -1,5 +1,7 @@
 fn main() {
     println!("cargo:rerun-if-env-changed=NEXORA_UPDATE_PUBLIC_KEY");
+    println!("cargo:rerun-if-env-changed=NEXORA_BUILT_AT");
+    println!("cargo:rerun-if-env-changed=NEXORA_BUILD_REVISION");
     println!("cargo:rerun-if-env-changed=NEXORA_CLOUD_ENDPOINT");
     println!("cargo:rerun-if-env-changed=NEXORA_AI_ENDPOINT");
     println!("cargo:rerun-if-env-changed=NEXORA_GOOGLE_CLIENT_ID");

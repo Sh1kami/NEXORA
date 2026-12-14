@@ -5,6 +5,7 @@
   import Logo from './Logo.svelte';
   import { api, message, type Workspace } from './api';
   import { languages, tr, type Locale } from './i18n';
+  import { update, messages, type UpdateResult } from './update';
   let {page,w,locale,saveLocale,refresh,openSettings}:{page:string;w:Workspace;locale:Locale;saveLocale:(next:Locale)=>Promise<void>;refresh:()=>Promise<void>;openSettings:()=>void}=$props();
   const t=(key:string)=>tr(locale,key);
   let nickname=$state('');
@@ -15,10 +16,17 @@
   let toast=$state('');
   let error=$state('');
   let version=$state('');
+  let details=$state<Awaited<ReturnType<typeof api.appDetails>>>();
+  let updateResult=$state<UpdateResult>();
   onMount(()=>{
     void getVersion().then(value=>version=value).catch(()=>{});
+    if(page==='about')void api.appDetails().then(value=>details=value).catch(cause=>error=message(cause));
     if(page==='profile')void api.action<{id:string;createdAt:number|null}>('profile_summary').then(value=>profile=value).catch(cause=>error=message(cause));
   });
+  async function checkUpdate(){
+    busy=true;error='';
+    try{updateResult=await update('check')}catch(cause){error=message(cause)}finally{busy=false}
+  }
   async function rename(){
     busy=true; error='';toast='';
     try{
@@ -33,8 +41,22 @@
   <section class="glass card">
     <div class="actions"><Logo size={42}/><h2>NEXORA {version}</h2></div>
     <p>Every step counts</p>
+    <p>{t('appDescription')}</p>
     <p>{t('developer')} · <strong>Shikami</strong></p>
-    <button class="secondary" onclick={()=>api.assistant('project').catch(cause=>error=message(cause))}><Github size={16}/> GitHub</button>
+    {#if details}
+      <p>Windows {details.architecture} · {t(details.installed?'installedType':'portableType')}</p>
+      <p>Rust · Tauri 2 · Svelte 5 · SQLite</p>
+      {#if details.revision}<p>{t('buildNumber')} · <code>{details.revision}</code></p>{/if}
+      {#if details.builtAt}<p>{t('buildDate')} · {new Date(details.builtAt).toLocaleDateString(locale)}</p>{/if}
+    {/if}
+    <div class="actions">
+      <button class="secondary" onclick={()=>api.projectLink('project').catch(cause=>error=message(cause))}><Github size={16}/> GitHub</button>
+      <button class="secondary" onclick={()=>api.projectLink('developer').catch(cause=>error=message(cause))}>Shikami</button>
+      <button class="secondary" onclick={()=>api.projectLink('changes').catch(cause=>error=message(cause))}>{t('appChanges')}</button>
+      <button class="secondary" onclick={()=>api.projectLink('issues').catch(cause=>error=message(cause))}>{t('reportIssue')}</button>
+      <button class="secondary" disabled={busy} onclick={checkUpdate}>{t(busy?'loading':'checkUpdate')}</button>
+    </div>
+    {#if updateResult}<p role="status">{updateResult.message??messages[updateResult.status]} {updateResult.latest_version??''}</p>{/if}
   </section>
 {:else}
   <section class="glass card">
