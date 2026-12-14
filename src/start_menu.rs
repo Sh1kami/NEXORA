@@ -118,9 +118,10 @@ fn write_shortcut(exe: &Path, path: &Path) -> Result<(), Box<dyn std::error::Err
         let file: IPersistFile = link.cast()?;
         let save_to = HSTRING::from(path.as_os_str());
         if path.is_file() {
-            file.Load(&save_to, STGM_READ)?;
+            let existing_link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            existing_link.cast::<IPersistFile>()?.Load(&save_to, STGM_READ)?;
             let mut target = [0u16; 32768];
-            link.GetPath(&mut target, std::ptr::null_mut(), 0)?;
+            existing_link.GetPath(&mut target, std::ptr::null_mut(), 0)?;
             let len = target
                 .iter()
                 .position(|entry| *entry == 0)

@@ -1,6 +1,6 @@
 # Обновление NEXORA
 
-Для автоматического обновления Portable положите `update.exe` и `update-recovery.exe` рядом с `Nexora.exe`. В установленной версии эти файлы добавляет `Nexora-Setup.exe`. Начиная с версии 0.5.1 файлы в GitHub Releases доступны отдельно.
+Для автоматического обновления Portable положите `update.exe` и `update-recovery.exe` рядом с `Nexora.exe`. В установленной версии эти файлы добавляет `Nexora-Setup.exe`. Начиная с версии 0.5.2 файлы в GitHub Releases доступны отдельно.
 
 Если обновлятор прежнего выпуска перестал находить версии после переименования репозитория, установите [актуальный Setup](https://github.com/Sh1kami/NEXORA/releases/latest/download/Nexora-Setup.exe) поверх текущей установки. Для Portable замените три EXE при закрытом приложении и сохраните папку `nexora-data`.
 
