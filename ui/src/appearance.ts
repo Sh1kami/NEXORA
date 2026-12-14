@@ -1,5 +1,10 @@
 export type Preferences = Record<string, string | boolean | null>;
 
+export function backdropStrength(options: Preferences) {
+  return options.ui_glass_system_blur==='1' && options.ui_experimental_glass!=='0'
+    ? Number(options.ui_backdrop_strength ?? 40) : 0;
+}
+
 export const palettes = {
   violet: 'Графит и фиолетовый', ocean: 'Полночный океан',
   forest: 'Тёмный лес', ember: 'Медный закат',

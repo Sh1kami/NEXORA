@@ -99,6 +99,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             desktop::native::setup(app.handle(), &state, tray_start)?;
+            desktop::legal::start(app.handle().clone(), state.path.clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

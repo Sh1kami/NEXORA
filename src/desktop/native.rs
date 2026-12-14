@@ -295,20 +295,20 @@ pub async fn native(
             }
         }
         "close" => window.close().map_err(err)?,
-        "system-blur" if window.label() == "main" => {
-            #[cfg(windows)]
-            {
-                use tauri::{utils::config::WindowEffectsConfig, window::Effect};
-                let effects =
-                    data["enabled"]
-                        .as_bool()
-                        .unwrap_or(false)
-                        .then(|| WindowEffectsConfig {
-                            effects: vec![Effect::Acrylic],
-                            ..Default::default()
-                        });
-                window.set_effects(effects).map_err(err)?;
-            }
+        #[cfg(windows)]
+        "backdrop-radius" if window.label() == "main" => {
+            let strength = data["strength"]
+                .as_u64()
+                .filter(|&value| value <= 100)
+                .ok_or("Укажите силу размытия от 0 до 100")? as u8;
+            let on_main = window.clone();
+            let (reply, result) = std::sync::mpsc::sync_channel(1);
+            window
+                .run_on_main_thread(move || {
+                    let _ = reply.send(super::backdrop::set(&on_main, strength));
+                })
+                .map_err(err)?;
+            blocking(move || result.recv_timeout(Duration::from_secs(3)).map_err(err)?).await?;
         }
         #[cfg(windows)]
         "start-menu" => {

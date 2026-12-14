@@ -252,6 +252,12 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     const widgetWindow=await popup;
     await widgetWindow.getByRole('button',{name:'Закрыть окно'}).click();
     await page.waitForFunction(()=>!(document.querySelector('input[role="switch"]')?.checked));
+  }else if(mode==='backdrop'){
+    await onboard('NEXORA_QA_Backdrop');
+    const radius=strength=>command('native',{name:'backdrop-radius',data:{strength}});
+    for(const strength of [0,12,48,100,0])await radius(strength);
+    await assert.rejects(radius(101));
+    console.log('Native host backdrop accepted multiple Gaussian blur strengths and disabled at zero');
   }else if(mode==='auxiliary'){
     await onboard('NEXORA_QA_Windows');
     const {accounts}=await command('workspace');

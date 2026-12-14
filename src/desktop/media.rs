@@ -350,6 +350,7 @@ pub async fn preferences(state: tauri::State<'_, State>) -> Result<Value> {
             "ui_glass_adaptive",
             "ui_glass_system_blur",
             "ui_glass_blur",
+            "ui_backdrop_strength",
             "updates_start",
             "updates_background",
             "updates_notifications",

@@ -4,7 +4,7 @@
   import { Cloud, Database, ExternalLink, Gamepad2, KeyRound, LayoutGrid, Settings2, Shield, X } from 'lucide-svelte';
   import { api, message, money, servers, type Workspace } from './api';
   import UpdatePanel from './UpdatePanel.svelte';
-  import { applyAppearance, palettes } from './appearance';
+  import { applyAppearance, backdropStrength, palettes } from './appearance';
 
   type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null};
   type CloudInfo={available:boolean;enabled:boolean;connected:boolean;staged:boolean;endpoint:string|null;status:{pending:number;conflicts:number};conflicts:{entity:string;id:string;local:string;remote:string}[];stockRejections:[string,string,number][]};
@@ -30,6 +30,7 @@
   let staticAvailable=$state(false);
   let helper=$state<HTMLDialogElement>();
   let restore=$state<HTMLDialogElement>();
+  let backdropFrame=0;
   const privacyOptions={capital:'Капитал',earnings:'Заработок',trade:'Прибыль перекупа',goals:'Цели',achievements:'Достижения',farmSeconds:'Время фарма',lastWork:'Последняя работа',lastSync:'Последнее обновление'};
   async function preferences(){
     prefs=await api.preferences();
@@ -49,7 +50,7 @@
     if(page==='settings') void cloudInfo().then(loadVisibility).catch(cause=>error=message(cause));
     if(page==='settings') void googleStatus().catch(()=>{});
     const listener=page==='widgets'?listen('nexora-widgets-changed',()=>void preferences().catch(cause=>error=message(cause))):null;
-    return ()=>{void listener?.then(stop=>stop()).catch(()=>{});};
+    return ()=>{void listener?.then(stop=>stop()).catch(()=>{});if(backdropFrame)cancelAnimationFrame(backdropFrame);};
   });
   async function run(job:()=>Promise<unknown>,caption='Настройки сохранены'){
     error='';status='';busy=true;
@@ -72,10 +73,17 @@
     if(key==='ui_experimental_glass')document.documentElement.dataset.liquid=enabled?'on':'off';
     await set(key,value);
     if(key==='ui_experimental_glass'||key==='ui_glass_system_blur'){
-      try{await api.native('system-blur',{enabled:prefs.ui_experimental_glass!=='0'&&prefs.ui_glass_system_blur==='1'});}
-      catch(cause){error=message(cause);}
+      applyBackdrop();
     }
   }
+  function applyBackdrop(){
+    if(backdropFrame)return;
+    backdropFrame=requestAnimationFrame(()=>{
+      backdropFrame=0;
+      void api.native('backdrop-radius',{strength:backdropStrength(prefs)}).catch(cause=>error=message(cause));
+    });
+  }
+  function previewBackdrop(value:string){prefs.ui_backdrop_strength=value;applyBackdrop()}
   async function googleStatus(){google=await api.googleDrive('status');}
   async function loadVisibility(){
     if(!info?.connected||!info.enabled)return;
@@ -170,6 +178,9 @@
       onchange={(event)=>changeGlass('ui_experimental_glass',event.currentTarget.checked)}/></label>
     <label class="switch-row"><span>Размытие рабочего стола и окон Windows</span><input type="checkbox" role="switch" checked={prefs.ui_glass_system_blur==='1'} disabled={prefs.ui_experimental_glass==='0'}
       onchange={(event)=>changeGlass('ui_glass_system_blur',event.currentTarget.checked)}/></label>
+    <div class="field-line"><label for="backdrop-strength">Сила размытия за окном</label><input id="backdrop-strength" type="range" min="0" max="100" value={Number(prefs.ui_backdrop_strength??40)} disabled={prefs.ui_experimental_glass==='0'||prefs.ui_glass_system_blur!=='1'}
+      oninput={(event)=>previewBackdrop(event.currentTarget.value)} onchange={(event)=>{previewBackdrop(event.currentTarget.value);void set('ui_backdrop_strength',event.currentTarget.value)}}/>
+      <output for="backdrop-strength">{prefs.ui_backdrop_strength??'40'}%</output></div>
     <div class="field-line"><label for="liquid-blur">Размытие поверхностей интерфейса</label><input id="liquid-blur" type="range" min="0" max="100" value={Number(prefs.ui_glass_blur??65)} disabled={prefs.ui_experimental_glass==='0'}
       oninput={(event)=>previewAppearance('ui_glass_blur',event.currentTarget.value)} onchange={(event)=>appearance('ui_glass_blur',event.currentTarget.value)}/>
       <output for="liquid-blur">{prefs.ui_glass_blur??'65'}%</output></div>

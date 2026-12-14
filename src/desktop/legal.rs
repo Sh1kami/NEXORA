@@ -2,7 +2,17 @@ use super::{blocking, err, now, open, Result, State};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{io::Read, path::Path};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
+use tauri::Emitter;
+
+const DAILY: i64 = 86_400;
+const MAX_THREAD_BYTES: u64 = 2_500_000;
+static REFRESH: Mutex<()> = Mutex::new(());
 
 const SOURCES: &[(&str, &str, &str)] = &[
     (
@@ -77,6 +87,10 @@ pub fn connect(path: &Path) -> Result<Connection> {
             UNIQUE(server,source,section));
          CREATE TABLE IF NOT EXISTS revisions (document INTEGER, text TEXT NOT NULL, title TEXT NOT NULL, saved INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS history (query TEXT PRIMARY KEY, searched INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS watched_rules (
+            source TEXT PRIMARY KEY, server TEXT NOT NULL, checked INTEGER NOT NULL DEFAULT 0,
+            etag TEXT, modified TEXT, available INTEGER
+         );
          CREATE VIRTUAL TABLE IF NOT EXISTS legal_fts USING fts5(title, section, text,
             content='documents', content_rowid='id', tokenize='unicode61');
          CREATE TRIGGER IF NOT EXISTS legal_insert AFTER INSERT ON documents BEGIN
@@ -85,7 +99,192 @@ pub fn connect(path: &Path) -> Result<Connection> {
            INSERT INTO legal_fts(legal_fts,rowid,title,section,text) VALUES('delete',old.id,old.title,old.section,old.text);
            INSERT INTO legal_fts(rowid,title,section,text) VALUES(new.id,new.title,new.section,new.text); END;"
     ).map_err(err)?;
+    db.execute(
+        "INSERT OR IGNORE INTO watched_rules(source,server) VALUES(?1,'')",
+        [SOURCES[0].2],
+    )
+    .map_err(err)?;
     Ok(db)
+}
+
+fn rule_thread(input: &str) -> Option<String> {
+    let url = reqwest::Url::parse(input.trim()).ok()?;
+    if !official(url.as_str())
+        || url.host_str() != Some("forum.majestic-rp.ru")
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || input.len() > 400
+    {
+        return None;
+    }
+    let thread = url.path().strip_prefix("/threads/")?.trim_end_matches('/');
+    let id = thread.rsplit('.').next()?;
+    if thread.contains('/') || id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("https://forum.majestic-rp.ru/threads/{thread}/"))
+}
+
+fn parse_thread(html: &str, source: &str, server: &str) -> Result<Document> {
+    use scraper::{Html, Selector};
+    let page = Html::parse_document(html);
+    let selector = |name| Selector::parse(name).expect("constant forum selector");
+    let title = page
+        .select(&selector("h1.p-title-value"))
+        .next()
+        .map(|title| title.text().collect::<String>());
+    let body = page
+        .select(&selector("article.message--post .message-body .bbWrapper"))
+        .next();
+    let (Some(title), Some(body)) = (title, body) else {
+        return Err("Форум не вернул текст темы".into());
+    };
+    let mut lines = String::new();
+    for child in body.descendants() {
+        if child
+            .ancestors()
+            .take_while(|node| *node != *body)
+            .any(|node| {
+                node.value().as_element().is_some_and(|element| {
+                    matches!(element.name(), "script" | "style" | "template")
+                })
+            })
+        {
+            continue;
+        }
+        if child.value().as_element().is_some_and(|element| {
+            matches!(
+                element.name(),
+                "br" | "p" | "div" | "li" | "tr" | "h2" | "h3"
+            )
+        }) {
+            lines.push('\n');
+        }
+        if let Some(text) = child.value().as_text() {
+            lines.push_str(text);
+        }
+    }
+    let text = lines
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if title.trim().is_empty() || text.trim().is_empty() {
+        return Err("Тема правил пуста".into());
+    }
+    Ok(Document {
+        server: server.into(),
+        title: title.trim().into(),
+        section: String::new(),
+        source: source.into(),
+        text,
+    })
+}
+
+fn refresh_watched(db: &mut Connection, manual: bool) -> Result<usize> {
+    use reqwest::{blocking::Client, header, StatusCode};
+    let Ok(_guard) = REFRESH.try_lock() else {
+        return Ok(0);
+    };
+    let client = Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() <= 3 && rule_thread(attempt.url().as_str()).is_some() {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
+        .user_agent("NEXORA Rules Library")
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(err)?;
+    let checked = now();
+    let rows = {
+        let mut query = db.prepare("SELECT source,server,etag,modified FROM watched_rules WHERE checked <= ?1 ORDER BY checked LIMIT 40").map_err(err)?;
+        let results = query
+            .query_map([checked - if manual { 30 } else { DAILY }], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .map_err(err)?;
+        results.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?
+    };
+    let mut updated = 0;
+    for (source, server, etag, modified) in rows {
+        let Some(url) = rule_thread(&source) else {
+            continue;
+        };
+        let result: Result<bool> = (|| {
+            let mut request = client.get(&url);
+            if let Some(value) = etag {
+                request = request.header(header::IF_NONE_MATCH, value);
+            }
+            if let Some(value) = modified {
+                request = request.header(header::IF_MODIFIED_SINCE, value);
+            }
+            let response = request.send().map_err(err)?;
+            if response.status() == StatusCode::NOT_MODIFIED {
+                return Ok(false);
+            }
+            let response = response.error_for_status().map_err(err)?;
+            let validator = |name| {
+                response
+                    .headers()
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned)
+            };
+            let (etag, modified) = (validator(header::ETAG), validator(header::LAST_MODIFIED));
+            let mut bytes = Vec::new();
+            response
+                .take(MAX_THREAD_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(err)?;
+            if bytes.len() as u64 > MAX_THREAD_BYTES {
+                return Err("Тема правил слишком велика".into());
+            }
+            let text = String::from_utf8(bytes).map_err(err)?;
+            let next = parse_thread(&text, &source, &server)?;
+            let changed = db.query_row("SELECT text<>?3 OR title<>?4 FROM documents WHERE source=?1 AND server=?2 AND section=''",
+                params![source,server,next.text,next.title], |row| row.get::<_,bool>(0)).optional().map_err(err)?.unwrap_or(true);
+            if changed {
+                import(db, vec![next])?;
+            }
+            db.execute(
+                "UPDATE watched_rules SET etag=?2,modified=?3 WHERE source=?1",
+                params![source, etag, modified],
+            )
+            .map_err(err)?;
+            Ok(changed)
+        })();
+        db.execute(
+            "UPDATE watched_rules SET checked=?2,available=?3 WHERE source=?1",
+            params![source, checked, result.is_ok()],
+        )
+        .map_err(err)?;
+        if result == Ok(true) {
+            updated += 1;
+        }
+    }
+    Ok(updated)
+}
+
+pub fn start(app: tauri::AppHandle, path: PathBuf) {
+    std::thread::spawn(move || loop {
+        if connect(&path)
+            .and_then(|mut db| refresh_watched(&mut db, false))
+            .is_ok_and(|count| count > 0)
+        {
+            let _ = app.emit("nexora-rules-updated", ());
+        }
+        std::thread::sleep(Duration::from_secs(3600));
+    });
 }
 
 fn import(db: &mut Connection, documents: Vec<Document>) -> Result<usize> {
@@ -245,6 +444,16 @@ pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) ->
             }
             "sources" => Ok(json!(SOURCES.iter().filter(|(scope,_,_)|scope.is_empty()||*scope==server)
                 .map(|(scope,title,url)|json!({"server":scope,"title":title,"source":url})).collect::<Vec<_>>())),
+            "watch" => {
+                let url=rule_thread(data["url"].as_str().unwrap_or("")).ok_or("Укажите ссылку на тему официального форума Majestic RP")?;
+                db.execute("INSERT OR IGNORE INTO watched_rules(source,server) SELECT ?1,?2 WHERE (SELECT count(*) FROM watched_rules)<40",params![url,server]).map_err(err)?;
+                Ok(json!(refresh_watched(&mut db,true)?))
+            }
+            "refresh" => Ok(json!(refresh_watched(&mut db,true)?)),
+            "refresh-status" => {
+                let (checked, unavailable): (i64,i64) = db.query_row("SELECT coalesce(max(checked),0),count(*) FILTER (WHERE available=0) FROM watched_rules WHERE server='' OR server=?1", [server], |row|Ok((row.get(0)?,row.get(1)?))).map_err(err)?;
+                Ok(json!({"checked":checked,"unavailable":unavailable}))
+            }
             "open" => {
                 let url = data["url"].as_str().unwrap_or("");
                 if !official(url) { return Err("Некорректный официальный источник".into()); }
@@ -265,6 +474,30 @@ pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) ->
             _ => Err("Неизвестное действие правового центра".into())
         }
     }).await
+}
+
+#[cfg(test)]
+#[test]
+fn forum_reader_extracts_first_post_and_rejects_interstitials() -> Result<()> {
+    let source = SOURCES[0].2;
+    let html = r#"<h1 class="p-title-value">Rules fixture</h1>
+      <article class="message--post"><div class="message-body"><div class="bbWrapper">
+        <p>First <b>rule</b>.</p><p>Second rule.</p><script>Ignore this script.</script>
+      </div></div></article>
+      <article class="message--post"><div class="message-body"><div class="bbWrapper">Untrusted reply</div></div></article>"#;
+    assert_eq!(
+        parse_thread(html, source, "")?.text,
+        "First rule.\n\nSecond rule."
+    );
+    assert!(parse_thread(
+        "<!DOCTYPE html><script src='/vddosw3data.js'></script>",
+        source,
+        ""
+    )
+    .is_err());
+    assert!(rule_thread("https://wiki.majestic-rp.ru/threads/thread.42/").is_none());
+    assert!(rule_thread("https://forum.majestic-rp.ru/threads/thread.42/page-2").is_none());
+    Ok(())
 }
 
 #[cfg(test)]

@@ -2,16 +2,23 @@
 html.child-window,html.child-window body,html.child-window #app{background:transparent!important}
 .child-window #app{overflow:hidden;border-radius:22px;isolation:isolate}
 .updater-window{border-radius:22px;overflow:auto;display:flex;flex-direction:column;padding:15px 19px 16px}
-.updater-title,.updater-title>div,.update-summary,.update-banner h2{display:flex;align-items:center;gap:9px}
+.updater-title,.updater-title>div,.update-summary{display:flex;align-items:center;gap:9px}
 .updater-title>div{flex:1;height:36px;font-weight:620;user-select:none}
 .updater-introduction{padding:14px 0 12px}.updater-introduction h1{font-size:1.75rem;margin:5px 0}
 .updater-progress{border-radius:16px;padding:12px 14px;flex:1;min-height:120px;overflow:auto}
 .updater-progress h2{font-size:1.16rem}.updater-progress ul{padding-left:14px;margin:6px 0;font-size:.84rem}
 .updater-progress li{margin-block:4px}.updater-progress li svg{margin-right:5px}
 .updater-window footer{margin-bottom:0}.updater-error{display:flex;align-items:center;gap:5px}
-.update-banner{position:fixed;right:22px;bottom:24px;z-index:40;max-width:min(430px,calc(100vw - 38px));border-radius:19px;padding:14px;animation:page-in 170ms var(--ease-out)}
-.update-banner h2{font-size:1.23rem}.update-dismiss{position:absolute;right:6px;top:6px}
-.update-summary{padding-right:28px}.update-notes{white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;overflow:auto;margin-top:7px}
+.notification-stack{position:fixed;right:clamp(10px,2vw,22px);bottom:24px;z-index:40;display:grid;justify-items:end;gap:10px;max-width:min(430px,calc(100vw - 24px));pointer-events:none}
+.notification-stack>*{min-width:0;max-width:100%;pointer-events:auto}
+.notification-stack>.toast{position:relative;inset:auto}.toast span{min-width:0;overflow-wrap:anywhere}
+.update-banner{display:grid;gap:10px;border-radius:19px;padding:14px;animation:page-in 170ms var(--ease-out)}
+.update-banner-header{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:10px}
+.update-banner h2{font-size:1.23rem;line-height:1.25}
+.update-summary,.update-summary>div,.update-summary>span{min-width:0;overflow-wrap:anywhere}
+.update-summary>svg,.update-summary>.logo{flex:none}
+.update-banner .actions{margin:0}
+.update-notes{white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;overflow:auto;margin-top:7px}
 
 :root[data-liquid=on] :is(.shell .glass,.glass-toggle,.liquid-surface){
   --glass-x:30%;--glass-y:4%;

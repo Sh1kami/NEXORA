@@ -1,0 +1,206 @@
+use std::cell::RefCell;
+use windows::{
+    core::{implement, Error, Interface, GUID, HSTRING, PCWSTR},
+    Foundation::{IPropertyValue, PropertyValue},
+    Graphics::Effects::{
+        IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectSource_Impl, IGraphicsEffect_Impl,
+    },
+    System::{DispatcherQueue, DispatcherQueueController},
+    Win32::{
+        Foundation::{E_INVALIDARG, HWND},
+        Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH},
+        System::WinRT::{
+            Composition::ICompositorDesktopInterop,
+            CreateDispatcherQueueController, DispatcherQueueOptions,
+            Graphics::Direct2D::{
+                IGraphicsEffectD2D1Interop, IGraphicsEffectD2D1Interop_Impl,
+                GRAPHICS_EFFECT_PROPERTY_MAPPING, GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT,
+            },
+            DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT,
+        },
+    },
+    UI::Composition::{
+        CompositionEffectBrush, CompositionEffectSourceParameter, Compositor,
+        Desktop::DesktopWindowTarget, SpriteVisual,
+    },
+};
+use windows_collections::IIterable;
+use windows_numerics::Vector2;
+
+// CLSID_D2D1GaussianBlur from d2d1effects.h. Only the effect descriptor is needed here.
+const GAUSSIAN_BLUR: GUID = GUID::from_u128(0x1feb6d69_2fe6_4ac9_8c58_1d7f93e7a6a5);
+
+#[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
+struct GaussianBlur {
+    name: std::sync::Mutex<HSTRING>,
+    source: IGraphicsEffectSource,
+}
+
+impl IGraphicsEffectSource_Impl for GaussianBlur_Impl {}
+impl IGraphicsEffect_Impl for GaussianBlur_Impl {
+    fn Name(&self) -> windows::core::Result<HSTRING> {
+        Ok(self
+            .name
+            .lock()
+            .map_err(|_| Error::from(E_INVALIDARG))?
+            .clone())
+    }
+
+    fn SetName(&self, name: &HSTRING) -> windows::core::Result<()> {
+        *self.name.lock().map_err(|_| Error::from(E_INVALIDARG))? = name.clone();
+        Ok(())
+    }
+}
+
+impl IGraphicsEffectD2D1Interop_Impl for GaussianBlur_Impl {
+    fn GetEffectId(&self) -> windows::core::Result<GUID> {
+        Ok(GAUSSIAN_BLUR)
+    }
+
+    fn GetNamedPropertyMapping(
+        &self,
+        name: &PCWSTR,
+        index: *mut u32,
+        mapping: *mut GRAPHICS_EFFECT_PROPERTY_MAPPING,
+    ) -> windows::core::Result<()> {
+        if name.is_null()
+            || index.is_null()
+            || mapping.is_null()
+            || !unsafe { name.to_string() }.is_ok_and(|value| value == "BlurAmount")
+        {
+            return Err(Error::from(E_INVALIDARG));
+        }
+        unsafe {
+            index.write(0);
+            mapping.write(GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT);
+        }
+        Ok(())
+    }
+
+    fn GetPropertyCount(&self) -> windows::core::Result<u32> {
+        Ok(3)
+    }
+
+    fn GetProperty(&self, index: u32) -> windows::core::Result<IPropertyValue> {
+        match index {
+            0 => PropertyValue::CreateSingle(1.0)?,
+            1 => PropertyValue::CreateUInt32(1)?, // D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED
+            2 => PropertyValue::CreateUInt32(1)?, // D2D1_BORDER_MODE_HARD
+            _ => return Err(Error::from(E_INVALIDARG)),
+        }
+        .cast()
+    }
+
+    fn GetSource(&self, index: u32) -> windows::core::Result<IGraphicsEffectSource> {
+        if index == 0 {
+            Ok(self.source.clone())
+        } else {
+            Err(Error::from(E_INVALIDARG))
+        }
+    }
+
+    fn GetSourceCount(&self) -> windows::core::Result<u32> {
+        Ok(1)
+    }
+}
+
+struct Backdrop {
+    _compositor: Compositor,
+    _target: DesktopWindowTarget,
+    brush: CompositionEffectBrush,
+    visual: SpriteVisual,
+}
+
+thread_local! {
+    static QUEUE: RefCell<Option<DispatcherQueueController>> = const { RefCell::new(None) };
+    static MAIN: RefCell<Option<Backdrop>> = const { RefCell::new(None) };
+}
+
+fn enable_host_brush(hwnd: HWND, enable: bool) -> windows::core::Result<()> {
+    let flag = i32::from(enable);
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_HOSTBACKDROPBRUSH,
+            (&raw const flag).cast(),
+            4,
+        )
+    }
+}
+
+impl Backdrop {
+    fn new(hwnd: HWND) -> windows::core::Result<Self> {
+        if DispatcherQueue::GetForCurrentThread().is_err() {
+            let dispatcher = unsafe {
+                CreateDispatcherQueueController(DispatcherQueueOptions {
+                    dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
+                    threadType: DQTYPE_THREAD_CURRENT,
+                    apartmentType: DQTAT_COM_NONE,
+                })?
+            };
+            QUEUE.with(|queue| queue.replace(Some(dispatcher)));
+        }
+        let compositor = Compositor::new()?;
+        let source = HSTRING::from("HostBackdrop");
+        let descriptor: IGraphicsEffect = GaussianBlur {
+            name: std::sync::Mutex::new(HSTRING::from("Blur")),
+            source: CompositionEffectSourceParameter::Create(&source)?.cast()?,
+        }
+        .into();
+        let properties: IIterable<HSTRING> = vec![HSTRING::from("Blur.BlurAmount")].into();
+        let factory = compositor.CreateEffectFactoryWithProperties(&descriptor, &properties)?;
+        factory.ExtendedError()?.ok()?;
+        let brush = factory.CreateBrush()?;
+        brush.SetSourceParameter(&source, &compositor.CreateHostBackdropBrush()?)?;
+        let visual = compositor.CreateSpriteVisual()?;
+        visual.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
+        visual.SetIsVisible(false)?;
+        visual.SetBrush(&brush)?;
+        // A non-topmost target composites underneath the windowed WebView2 child.
+        let target = unsafe {
+            compositor
+                .cast::<ICompositorDesktopInterop>()?
+                .CreateDesktopWindowTarget(hwnd, false)?
+        };
+        target.SetRoot(&visual)?;
+        Ok(Self {
+            _compositor: compositor,
+            _target: target,
+            brush,
+            visual,
+        })
+    }
+
+    fn radius(&self, strength: u8) -> windows::core::Result<()> {
+        if strength == 0 {
+            return self.visual.SetIsVisible(false);
+        }
+        self.brush.Properties()?.InsertScalar(
+            &HSTRING::from("Blur.BlurAmount"),
+            f32::from(strength) * 0.24,
+        )?;
+        self.visual.SetIsVisible(true)
+    }
+}
+
+pub fn set(window: &tauri::WebviewWindow, strength: u8) -> super::Result<()> {
+    let hwnd = HWND(window.hwnd().map_err(super::err)?.0.cast());
+    MAIN.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() && strength == 0 {
+            return Ok(());
+        }
+        if slot.is_none() {
+            enable_host_brush(hwnd, true).map_err(super::err)?;
+            match Backdrop::new(hwnd) {
+                Ok(backdrop) => *slot = Some(backdrop),
+                Err(error) => {
+                    let _ = enable_host_brush(hwnd, false);
+                    return Err(super::err(error));
+                }
+            }
+        }
+        let backdrop = slot.as_ref().expect("initialized backdrop");
+        backdrop.radius(strength).map_err(super::err)
+    })
+}

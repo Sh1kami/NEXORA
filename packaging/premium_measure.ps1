@@ -1,4 +1,7 @@
-param([Parameter(Mandatory)][int]$RootPid)
+param(
+    [Parameter(Mandatory)][int]$RootPid,
+    [ValidateRange(2, 60)][int]$SampleSeconds = 2
+)
 $ErrorActionPreference = 'Stop'
 
 function Read-ProcessTree {
@@ -25,13 +28,19 @@ foreach ($process in $tree) { $start[$process.Id] = $process.CPU }
 [Console]::Out.WriteLine('READY')
 $wanted = $start.Keys -join '|'
 $gpu = $null
+$vram = $null
 try {
-    $sample = Get-Counter -Counter '\GPU Engine(*)\Utilization Percentage' -SampleInterval 1 -MaxSamples 2
+    $counters = @('\GPU Engine(*)\Utilization Percentage', '\GPU Process Memory(*)\Dedicated Usage')
+    $sample = Get-Counter -Counter $counters -SampleInterval 1 -MaxSamples $SampleSeconds
     $gpu = $sample | ForEach-Object {
-        ($_.CounterSamples | Where-Object InstanceName -Match "^pid_($wanted)_" | Measure-Object CookedValue -Sum).Sum
+        ($_.CounterSamples | Where-Object { $_.InstanceName -match "^pid_($wanted)_" -and $_.Path -like '*\utilization percentage' } | Measure-Object CookedValue -Sum).Sum
     } | Measure-Object -Average | Select-Object -ExpandProperty Average
+    $vram = $sample | ForEach-Object {
+        ($_.CounterSamples | Where-Object { $_.InstanceName -match "^pid_($wanted)_" -and $_.Path -like '*\dedicated usage' } | Measure-Object CookedValue -Sum).Sum
+    } | Measure-Object -Maximum | Select-Object -ExpandProperty Maximum
 } catch {
-    Start-Sleep -Milliseconds 1100
+    $wait = [Math]::Max(0, $SampleSeconds - 1 - $when.Elapsed.TotalSeconds)
+    if ($wait -gt 0) { Start-Sleep -Seconds $wait }
 }
 $tree = Read-ProcessTree
 $delta = 0.0
@@ -45,4 +54,5 @@ foreach ($process in $tree) {
     sampled_seconds = [Math]::Round($when.Elapsed.TotalSeconds, 2)
     cpu_system_pct = [Math]::Round($delta * 100 / $when.Elapsed.TotalSeconds / [Environment]::ProcessorCount, 3)
     gpu_engine_pct_sum = if ($null -eq $gpu) { $null } else { [Math]::Round($gpu, 3) }
+    dedicated_vram_peak_mib = if ($null -eq $vram) { $null } else { [Math]::Round($vram / 1MB, 2) }
 } | ConvertTo-Json -Compress

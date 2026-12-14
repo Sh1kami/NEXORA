@@ -206,6 +206,7 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                 "ui_glass_adaptive",
                 "ui_glass_system_blur",
                 "ui_glass_blur",
+                "ui_backdrop_strength",
                 "ui_theme",
                 "ui_background",
                 "ui_window_opacity",
@@ -233,7 +234,7 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                 "ui_window_opacity" => value
                     .parse::<u8>()
                     .is_ok_and(|value| value <= 100),
-                "ui_glass_blur" => value.parse::<u8>().is_ok_and(|value| value <= 100),
+                "ui_glass_blur" | "ui_backdrop_strength" => value.parse::<u8>().is_ok_and(|value| value <= 100),
                 "ui_glass_adaptive" | "ui_glass_system_blur" => matches!(value, "0" | "1"),
                 _ => true,
             };

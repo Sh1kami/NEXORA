@@ -15,7 +15,7 @@
   import Overlay from './Overlay.svelte';
   import LiquidOptics from './LiquidOptics.svelte';
   import { update, type UpdateResult } from './update';
-  import { applyAppearance } from './appearance';
+  import { applyAppearance, backdropStrength } from './appearance';
   import { moreGroups, routeGroups, routes, simpleRoutes } from './routes';
   import { languages, tr, type Locale } from './i18n';
   import LegalCenter from './LegalCenter.svelte';
@@ -97,8 +97,8 @@
     document.documentElement.dataset.effects=String(options.ui_effects??'balanced');
     document.documentElement.classList.toggle('reduce-motion',options.ui_reduced_motion==='1');
     if(view==='main'){
-      if(options.ui_glass_system_blur==='1'&&options.ui_experimental_glass!=='0'){
-        await api.native('system-blur',{enabled:true});
+      if(backdropStrength(options)>0){
+        void api.native('backdrop-radius',{strength:backdropStrength(options)}).catch(cause=>error=message(cause));
       }
       document.documentElement.style.setProperty('--ui-scale',String(options.ui_zoom??'1'));
       sidebarCollapsed=options.ui_sidebar_collapsed==='1';
@@ -333,8 +333,6 @@
     {#if form}<Operation spec={form} workspace={w} onClose={()=>form=null} onSaved={saved}
       onMulti={()=>{form=null;multiReconcile=true}}/>{/if}
     {#if multiReconcile}<Reconcile {w} close={()=>multiReconcile=false} {saved}/>{/if}
-    {#if error}<div class="toast glass error" role="alert"><CircleAlert size={17}/><span>{error}</span><button class="icon-button" aria-label="Закрыть предупреждение" onclick={()=>error=''}><X size={18}/></button></div>
-    {:else if toast}<div class="toast glass" role="status"><Check size={17}/>{toast}<button class="icon-button" aria-label="Закрыть уведомление" onclick={()=>toast=''}><X size={17}/></button></div>{/if}
   {:else}
     <main class="welcome"><section class="welcome-shell loading"><Logo/><h1>NEXORA</h1><p>{error||'Загружаем рабочее пространство…'}</p>
       {#if error}<button class="secondary" onclick={()=>void initialize()}>Повторить</button>{/if}
@@ -342,21 +340,33 @@
   {/if}
 {/if}
 
-{#if view==='main'&&successOffer?.version}
+{#if view==='main'}
+<div class="notification-stack">
+{#if w&&boot?.locale&&!boot.recovery}
+  {#if error}<div class="toast glass error" role="alert"><CircleAlert size={17}/><span>{error}</span><button class="icon-button" aria-label="Закрыть предупреждение" onclick={()=>error=''}><X size={18}/></button></div>
+  {:else if toast}<div class="toast glass" role="status"><Check size={17}/><span>{toast}</span><button class="icon-button" aria-label="Закрыть уведомление" onclick={()=>toast=''}><X size={17}/></button></div>{/if}
+{/if}
+{#if successOffer?.version}
   <aside class="update-banner liquid-surface glass" aria-label="Обновление установлено">
-    <button class="icon-button update-dismiss" aria-label="Закрыть" onclick={()=>successOffer=null}><X size={17}/></button>
-    <h2 class="positive"><Check size={18}/> NEXORA обновлена до {successOffer.version}</h2>
+    <header class="update-banner-header">
+      <h2 class="update-summary positive"><Check size={18}/><span>NEXORA обновлена до {successOffer.version}</span></h2>
+      <button class="icon-button update-dismiss" aria-label={t('close')} onclick={()=>successOffer=null}><X size={17}/></button>
+    </header>
     {#if successOffer.notes}<details><summary>Что нового</summary><p class="update-notes">{successOffer.notes}</p></details>{/if}
   </aside>
-{:else if view==='main'&&offer&&updatesNotifications&&!(updatesQuietGame&&w?.game&&!focused)}
+{:else if offer&&updatesNotifications&&!(updatesQuietGame&&w?.game&&!focused)}
   <aside class="update-banner liquid-surface glass" aria-label="Доступно обновление">
-    <button class="icon-button update-dismiss" aria-label="Закрыть" onclick={()=>dismissOffer()}><X size={17}/></button>
-    <div class="update-summary"><Logo size={33}/><div><h2>Доступно обновление</h2><p class="muted">{offer.current_version} → {offer.latest_version}
-      {offer.download_size?' · '+(offer.download_size/1048576).toFixed(1)+' МБ':''}{offer.release_date?' · '+offer.release_date.slice(0,10):''}</p></div></div>
+    <header class="update-banner-header">
+      <div class="update-summary"><Logo size={33}/><div><h2>Доступно обновление</h2><p class="muted">{offer.current_version} → {offer.latest_version}
+        {offer.download_size?' · '+(offer.download_size/1048576).toFixed(1)+' МБ':''}{offer.release_date?' · '+offer.release_date.slice(0,10):''}</p></div></div>
+      <button class="icon-button update-dismiss" aria-label={t('close')} onclick={()=>dismissOffer()}><X size={17}/></button>
+    </header>
     {#if showReleaseNotes}<p class="update-notes">{offer.release_notes||'Список изменений отсутствует.'}</p>{/if}
     <div class="actions"><button class="primary" onclick={updateNow}>Обновить сейчас</button>
       <button class="secondary" onclick={()=>dismissOffer()}>Позже</button>
       <button class="text-button" aria-expanded={showReleaseNotes} onclick={()=>showReleaseNotes=!showReleaseNotes}>Что нового</button>
       <button class="text-button" onclick={()=>dismissOffer(true)}>Пропустить версию</button></div>
   </aside>
+{/if}
+</div>
 {/if}

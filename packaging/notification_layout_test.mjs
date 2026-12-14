@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { extname, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const { chromium } = createRequire(new URL('../ui/package.json', import.meta.url))('playwright-core');
+const dist = new URL('../ui/dist/', import.meta.url);
+const root = fileURLToPath(dist);
+const mime = { '.html': 'text/html', '.css': 'text/css', '.js': 'application/javascript', '.ttf': 'font/ttf' };
+const server = createServer(async (req, res) => {
+    try {
+        const relative = new URL(req.url, 'http://127.0.0.1').pathname.slice(1) || 'index.html';
+        const file = fileURLToPath(new URL(relative, dist));
+        if (!file.startsWith(root.endsWith(sep) ? root : root + sep)) return res.writeHead(404).end();
+        const bytes = await readFile(file);
+        res.writeHead(200, { 'Content-Type': mime[extname(file)] ?? 'application/octet-stream' }).end(bytes);
+    } catch {
+        res.writeHead(404).end();
+    }
+});
+
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+let browser;
+try {
+    browser = await chromium.launch({ channel: 'msedge', headless: true });
+    const page = await browser.newPage();
+    const version = '0.6.0-rc.2+long-build-identifier-for-layout-verification';
+    await page.addInitScript(version => {
+        const workspace = {
+            server: 'Phoenix', nickname: 'Fixture', accounts: [], archived: [], capital: '0', available: '0',
+            deposits: [], goals: [], stock: [], trades: [], trade: {}, farm: [], assets: [], days: [], achievements: [],
+            game: false, advanced: false, templates: [], cloudActive: true,
+        };
+        window.__TAURI_INTERNALS__ = { transformCallback: () => 1, invoke: async (command, args) => {
+            if (command === 'bootstrap') return { locale: 'ru', server: 'Phoenix', cloudActive: true };
+            if (command === 'workspace') return workspace;
+            if (command === 'preferences') return {};
+            if (command === 'update_command' && args.name === 'success') return { version, notes: 'QA changes' };
+            if (command === 'cloud' && args.name === 'directory') return { players: [], more: false };
+            return null;
+        } };
+    }, version);
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    const banner = page.getByRole('complementary', { name: 'Обновление установлено' });
+    await banner.getByRole('heading').waitFor();
+    for (const width of [360, 1280]) {
+        for (const scale of [1, 1.5]) {
+            await page.setViewportSize({ width, height: 800 });
+            await page.evaluate(scale => document.documentElement.style.setProperty('--ui-scale', scale), scale);
+            const boxes = await banner.evaluate(node => {
+                const title = node.querySelector('h2');
+                const button = node.querySelector('.update-dismiss');
+                return [node.getBoundingClientRect().toJSON(), title.getBoundingClientRect().toJSON(), button.getBoundingClientRect().toJSON()];
+            });
+            assert.ok(boxes[1].right + 4 <= boxes[2].left, `Title obscures close button at ${width}px/${scale}`);
+            assert.ok(boxes[0].left >= 0 && boxes[0].right <= width);
+        }
+    }
+    await banner.getByRole('button', { name: 'Закрыть' }).click();
+    await page.getByRole('button', { name: 'Ещё', exact: true }).click();
+    await page.getByRole('button', { name: 'Игроки', exact: true }).click();
+    const selector = page.getByRole('combobox', { name: 'Игровой сервер' });
+    await page.keyboard.press('Tab');
+    await selector.focus();
+    assert.deepEqual(await selector.evaluate(node => {
+        const style = getComputedStyle(node);
+        return [node.matches(':focus-visible'), style.outlineWidth, style.outlineOffset];
+    }), [true, '2px', '-2px']);
+    console.log('PASS update banner spacing at 360/1280 pixels, 100/150% scale, and visible server selector focus');
+} finally {
+    await browser?.close();
+    server.close();
+}

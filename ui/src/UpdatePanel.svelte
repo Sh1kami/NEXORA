@@ -17,6 +17,9 @@
   let checking=$state(false);
   let error=$state('');
   let manuallyChecked=false;
+  let statusText=$derived(result?.status==='up_to_date'?(prefs.updates_preview==='1'
+    ?'Установлена актуальная версия предварительного канала.'
+    :'Установлена актуальная версия стабильного канала.'):messages[result?.status??'']??messages.error);
   const timestamp=(seconds:number)=>new Intl.DateTimeFormat('ru',{dateStyle:'medium',timeStyle:'short'}).format(seconds*1000);
   onMount(()=>{
     void api.preferences().then(value=>prefs=value).catch(()=>{});
@@ -39,7 +42,8 @@
     }finally{checking=false;busy=false;}
   }
   async function set(key:string,enabled:boolean){
-    try{await api.action('preference',{key,value:enabled?'1':'0'});prefs={...prefs,[key]:enabled?'1':'0'};}
+    try{await api.action('preference',{key,value:enabled?'1':'0'});prefs={...prefs,[key]:enabled?'1':'0'};
+      if(key==='updates_preview'){manuallyChecked=true;result=undefined;}}
     catch(cause){error=message(cause);}
   }
 </script>
@@ -57,7 +61,7 @@
   </div>
   <div aria-live="polite" aria-atomic="true">
     {#if checking}<p role="status">Проверяем обновления…</p>
-    {:else if result}<p role="status">{messages[result.status]??messages.error}{result.status==='update_available'&&result.latest_version?' '+result.latest_version:''}
+    {:else if result}<p role="status">{statusText}{result.status==='update_available'&&result.latest_version?' '+result.latest_version:''}
       {#if result.message&&result.message!==messages[result.status]}<br/><small>{result.message}</small>{/if}
       {result.download_size?' · '+(result.download_size/1048576).toFixed(1)+' МБ':''}</p>{/if}
   </div>

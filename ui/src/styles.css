@@ -69,6 +69,7 @@ textarea{resize:vertical;min-height:64px;max-height:190px}
 .sidebar-profile small{display:flex;gap:5px;align-items:center}
 .workspace{overflow:auto;scrollbar-width:thin;scrollbar-color:#74688c55 transparent;min-width:0}
 .workspace-content{position:relative;width:min(100%,1660px);margin-inline:auto;padding:24px clamp(4px,1.6vw,24px) 28px 0}
+.workspace-content:not(.simple-home,.finance-home){padding-inline-start:6px}
 .dashboard-heading,.between{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .dashboard-heading{margin-bottom:22px}
 .game-status{display:flex;align-items:center;gap:6px;color:var(--muted);margin-top:6px;font-size:.94rem}.game-status.positive{color:var(--positive)}
@@ -102,6 +103,10 @@ progress::-webkit-progress-bar{background:#515569}progress::-webkit-progress-val
 .player-title{display:grid;gap:4px;min-width:0;flex:1;overflow-wrap:anywhere}
 .player-title small,.player-card>svg{color:var(--muted)}
 .player-detail{gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:11px}
+.legal-controls form>label{display:grid;gap:6px;flex:1 1 220px}
+.legal-controls form input{width:100%}
+.dialog.legal-article{width:min(780px,calc(100vw - 28px))}
+.dialog.legal-article article{min-width:0;overflow-wrap:anywhere}
 .list-row,.goal-item{display:flex;align-items:center;gap:13px;border-radius:17px;padding:11px 14px;min-height:65px}
 .list-row.tall{min-height:84px}.list-row.bare{padding:0}.goal-item{padding:14px;min-height:132px}
 .item-body{flex:1;min-width:0;overflow-wrap:anywhere}.item-body p{font-size:.9rem;margin-top:2px}
@@ -273,6 +278,7 @@ pre{overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}.photo-drop{displa
 button{transition:background 135ms var(--ease-out),box-shadow 150ms var(--ease-out),border-color 135ms var(--ease-out),transform 100ms var(--ease-out)}
 button.primary{background:linear-gradient(160deg,#dfd4ff,#bdb0f6);box-shadow:0 3px 16px #a187fb3b,inset 0 1px #ffffff4d}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #d2c3ff;outline-offset:3px}
+.toolbar select:focus-visible{outline-offset:-2px}
 .glass.card,.glass.list-row,.glass.goal-item{border-radius:18px}
 .page-heading h1{font-size:clamp(1.75rem,2.7vw,2.12rem)}
 .page-heading p,.panel-label,.finance-metrics dt{color:var(--muted)}
