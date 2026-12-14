@@ -50,9 +50,12 @@ function initialize() {
 }
 
 function doGet() {
-  const key = PropertiesService.getScriptProperties().getProperty('NEXORA_AI_GRANT_KEY');
+  const properties = PropertiesService.getScriptProperties();
+  const key = properties.getProperty('NEXORA_AI_GRANT_KEY');
+  const initialized = Boolean(properties.getProperty('DATABASE_ID'));
   return response_({ ok: true, version: API_VERSION, rental_sync: true, hidden_qa_profiles: true,
-    ai_profile_grants: typeof key === 'string' && SECRET.test(key) });
+    initialized, image_storage_initialized: initialized && Boolean(properties.getProperty('IMAGE_FOLDER_ID')),
+    ai_profile_grants: initialized && typeof key === 'string' && SECRET.test(key) });
 }
 
 function doPost(event) {
@@ -743,7 +746,7 @@ function imageRequest_(db, owner, request) {
   const id = request.id.toLowerCase();
   const folderId = PropertiesService.getScriptProperties().getProperty('IMAGE_FOLDER_ID');
   const images = db.getSheetByName('Images');
-  if (!folderId || !images) return { ok: false, error: 'not_initialized' };
+  if (!folderId || !images) return { ok: false, error: 'image_storage_not_initialized' };
   const record = rows_(images, 4).find(row => row[0] === owner && row[1] === id);
   if (request.action === 'image_get') {
     if (!record) return { ok: false, error: 'missing_image' };

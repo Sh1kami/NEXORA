@@ -85,6 +85,7 @@ function fixture(options = {}) {
   }
   call.context = context;
   call.files = files;
+  call.properties = properties;
   return call;
 }
 
@@ -103,6 +104,22 @@ test('authenticated nickname change preserves owner and accepts an old recovery 
   assert.equal(renamed.nickname, 'Carol');
   assert.equal(call('authenticate', rename).nickname, 'Carol');
   assert.equal(call('profile_nickname', { ...rename, next_nickname: 'Carol' }).owner, original.owner);
+});
+
+test('health reports database and image initialization without exposing identifiers', () => {
+  const call = fixture();
+  const status = () => JSON.parse(call.context.doGet());
+  assert.equal(status().initialized,true);
+  assert.equal(status().image_storage_initialized,true);
+  call.properties.delete('IMAGE_FOLDER_ID');
+  assert.equal(status().image_storage_initialized,false);
+  call.properties.delete('DATABASE_ID');
+  const down = status();
+  assert.equal(down.ok,true);
+  assert.equal(down.version,1);
+  assert.equal(down.initialized,false);
+  assert.equal(down.ai_profile_grants,false);
+  assert.equal(call('authenticate',alice).error,'not_initialized');
 });
 
 test('AI grants require a real profile, expire, and bind the exact request digest', () => {

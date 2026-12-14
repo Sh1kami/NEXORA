@@ -16,6 +16,11 @@ const SOURCES: &[(&str, &str, &str)] = &[
         "https://forum.majestic-rp.ru/forums/general-server-rules/",
     ),
     (
+        "",
+        "Список серверов Majestic RP",
+        "https://wiki.majestic-rp.ru/ru/posts/servery-gta-5-rp/",
+    ),
+    (
         "Portland",
         "Форум Portland",
         "https://forum.majestic-rp.ru/forums/portland.1390/",
@@ -129,6 +134,21 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Match> {
     })
 }
 
+fn article_number(query: &str) -> Option<&str> {
+    let query = query.trim();
+    let number = ["§", "№", "ст.", "статья ", "стаття ", "article ", "бап "]
+        .iter()
+        .find_map(|prefix| query.strip_prefix(prefix))
+        .unwrap_or(query)
+        .trim()
+        .trim_end_matches('.');
+    (number.len() <= 32
+        && number
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit())))
+    .then_some(number)
+}
+
 pub fn search(
     db: &Connection,
     server: &str,
@@ -136,6 +156,20 @@ pub fn search(
     favorites: bool,
     limit: usize,
 ) -> Result<Vec<Match>> {
+    let limit = limit.min(100);
+    if let Some(section) = article_number(query) {
+        let mut statement = db
+            .prepare(
+                "SELECT id,server,title,section,source,substr(text,1,300),favorite FROM documents
+             WHERE rtrim(trim(section),'.')=?1 AND (server='' OR server=?2) AND (?3=0 OR favorite=1)
+             ORDER BY server<>?2,title,id LIMIT ?4",
+            )
+            .map_err(err)?;
+        let rows = statement
+            .query_map(params![section, server, favorites, limit], row)
+            .map_err(err)?;
+        return rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err);
+    }
     let terms: Vec<_> = query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|term| !term.is_empty())
@@ -145,7 +179,6 @@ pub fn search(
             format!("\"{short}\"*")
         })
         .collect();
-    let limit = limit.min(100);
     if terms.is_empty() {
         let mut statement = db.prepare("SELECT id,server,title,section,source,substr(text,1,300),favorite FROM documents
             WHERE (server='' OR server=?1) AND (?2=0 OR favorite=1) ORDER BY server<>'',title,section LIMIT ?3").map_err(err)?;
@@ -165,10 +198,10 @@ pub fn search(
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)
 }
 
-pub fn document(db: &Connection, id: i64) -> Result<Match> {
+fn document(db: &Connection, server: &str, id: i64) -> Result<Match> {
     db.query_row(
-        "SELECT id,server,title,section,source,text,favorite FROM documents WHERE id=?1",
-        [id],
+        "SELECT id,server,title,section,source,text,favorite FROM documents WHERE id=?1 AND (server='' OR server=?2)",
+        params![id,server],
         row,
     )
     .optional()
@@ -192,9 +225,11 @@ pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) ->
                 }
                 Ok(json!(search(&db,&server,&query,data["favorites"].as_bool().unwrap_or(false),75)?))
             }
-            "get" => Ok(json!(document(&db,id)?)),
+            "get" => Ok(json!(document(&db,&server,id)?)),
             "favorite" => {
-                db.execute("UPDATE documents SET favorite=?1 WHERE id=?2",params![data["favorite"].as_bool().unwrap_or(false),id]).map_err(err)?;
+                let updated=db.execute("UPDATE documents SET favorite=?1 WHERE id=?2 AND (server='' OR server=?3)",
+                    params![data["favorite"].as_bool().unwrap_or(false),id,server]).map_err(err)?;
+                if updated==0 { return Err("Документ не найден".into()); }
                 Ok(Value::Null)
             }
             "history" => {
@@ -203,8 +238,9 @@ pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) ->
                 Ok(json!(rows))
             }
             "revisions" => {
-                let mut stmt = db.prepare("SELECT title,text,saved FROM revisions WHERE document=?1 ORDER BY rowid DESC LIMIT 12").map_err(err)?;
-                let rows = stmt.query_map([id],|r|Ok(json!({"title":r.get::<_,String>(0)?,"text":r.get::<_,String>(1)?,"saved":r.get::<_,i64>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+                let mut stmt = db.prepare("SELECT r.title,r.text,r.saved FROM revisions r JOIN documents d ON d.id=r.document
+                    WHERE r.document=?1 AND (d.server='' OR d.server=?2) ORDER BY r.rowid DESC LIMIT 12").map_err(err)?;
+                let rows = stmt.query_map(params![id,server],|r|Ok(json!({"title":r.get::<_,String>(0)?,"text":r.get::<_,String>(1)?,"saved":r.get::<_,i64>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
                 Ok(json!(rows))
             }
             "sources" => Ok(json!(SOURCES.iter().filter(|(scope,_,_)|scope.is_empty()||*scope==server)
@@ -254,8 +290,16 @@ fn index_preserves_history_and_server_boundaries() -> Result<()> {
         )?;
         let game = search(&db, "Phoenix", "парков", false, 10)?;
         assert_eq!(game.len(), 1);
+        assert_eq!(
+            search(&db, "Phoenix", "ст. 12.1.", false, 10)?[0].id,
+            game[0].id
+        );
+        assert!(search(&db, "Phoenix", "12", false, 10)?.is_empty());
+        assert!(document(&db, "Denver", game[0].id).is_err());
         import(&mut db, vec![create("Phoenix", "Парковка разрешена")])?;
-        assert!(document(&db, game[0].id)?.text.contains("разрешена"));
+        assert!(document(&db, "Phoenix", game[0].id)?
+            .text
+            .contains("разрешена"));
         let n: i64 = db
             .query_row("SELECT count(*) FROM revisions", [], |row| row.get(0))
             .map_err(err)?;

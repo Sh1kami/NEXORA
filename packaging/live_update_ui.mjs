@@ -15,7 +15,35 @@ try {
         if (!main) await new Promise(resolve => setTimeout(resolve, 150));
     }
     assert.ok(main, 'The application WebView2 window was not found');
-    if (phase === 'legacy-301' || phase === 'stable-current') {
+    if (phase === 'stable-cloud') {
+        const endpoint=process.env.NEXORA_QA_ENDPOINT;
+        const nickname=process.env.NEXORA_QA_NICK;
+        assert.ok(endpoint&&nickname?.startsWith('NEXORA_QA_'));
+        await main.getByRole('heading',{name:'Добро пожаловать'}).waitFor();
+        await main.getByLabel('Игровой сервер').selectOption('Phoenix');
+        await main.getByLabel('Игровой никнейм').fill(nickname);
+        await main.getByRole('button',{name:'Продолжить без облака'}).click();
+        await main.getByRole('heading',{name:'Привет, '+nickname+'!'}).waitFor();
+        const result=await main.evaluate(async({endpoint,nickname})=>{
+            const invoke=window.__TAURI_INTERNALS__.invoke;
+            const cloud=(name,data={})=>invoke('cloud',{name,data});
+            await cloud('endpoint',{endpoint});
+            await cloud('enable');
+            const workspace=await invoke('workspace');
+            const account=workspace.accounts[0].id;
+            await invoke('action',{name:'entry',data:{type:'income',account,amount:417000,
+              date:new Date().toISOString().slice(0,10),category:'NEXORA QA',comment:'Published 0.5.3'}});
+            const synced=await cloud('sync');
+            const status=await cloud('status');
+            const updated=await invoke('workspace');
+            return {nickname,account,pending:synced.pending,balance:updated.accounts.find(row=>row.id===account).balance,connected:status.connected};
+        },{endpoint,nickname});
+        assert.equal(result.balance,417000);
+        assert.equal(result.pending,0);
+        assert.equal(result.connected,true);
+        writeFileSync(join(output,'stable-cloud.json'),JSON.stringify(result,null,2));
+        await main.screenshot({path:join(output,'stable-cloud.png')});
+    } else if (phase === 'legacy-301' || phase === 'stable-current') {
         await main.getByRole('button', { name: 'Настройки', exact: true }).click();
         const button = main.getByRole('button', { name: 'Проверить обновления', exact: true });
         await button.click();

@@ -31,6 +31,10 @@ pub enum CloudError {
     StockConflict,
     #[error("API отклонил запрос")]
     Rejected,
+    #[error("Развёртывание Apps Script не привязано к таблице. Запустите initialize в редакторе проекта.")]
+    NotInitialized,
+    #[error("Хранилище фотографий не настроено. Запустите initializeImageStorage в Apps Script.")]
+    ImageStorageNotInitialized,
     #[error("Невозможно создать или прочитать ключ профиля")]
     Credential,
     #[error("Эта база связана с другим профилем")]
@@ -195,6 +199,9 @@ impl Api {
         if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true)
             && value.get("version").and_then(serde_json::Value::as_u64) == Some(1)
         {
+            if value["initialized"] == false {
+                return Err(CloudError::NotInitialized);
+            }
             Ok(())
         } else {
             Err(CloudError::InvalidResponse)
@@ -416,6 +423,8 @@ fn parse_ok<T: DeserializeOwned>(value: serde_json::Value) -> Result<T> {
             Some("quota") => CloudError::Quota,
             Some("conflict") => CloudError::Conflict,
             Some("invalid_stock") => CloudError::StockConflict,
+            Some("not_initialized") => CloudError::NotInitialized,
+            Some("image_storage_not_initialized") => CloudError::ImageStorageNotInitialized,
             _ => CloudError::Rejected,
         },
     )
