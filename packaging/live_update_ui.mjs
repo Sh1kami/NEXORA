@@ -7,6 +7,31 @@ const { chromium } = createRequire(new URL('../ui/package.json', import.meta.url
 const [, , port, phase, version, output] = process.argv;
 const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 15000 });
 const context = browser.contexts()[0];
+const fixturePath = join(output, 'photo-fixture.json');
+async function createPhotoFixture(page) {
+    const photo = await page.evaluate(async () => {
+        const invoke = window.__TAURI_INTERNALS__.invoke;
+        const goal = await invoke('action', {name:'goal-add',data:{title:'QA photo for release transition',amount:1200}});
+        const canvas = document.createElement('canvas');
+        canvas.width = 48;
+        canvas.height = 32;
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#805bd6';
+        context.fillRect(0, 0, 48, 32);
+        const bytes = canvas.toDataURL('image/png').split(',')[1];
+        await invoke('photo',{name:'put',entity:'goal',id:goal,bytes});
+        return {goal,preview:await invoke('photo',{name:'thumb',entity:'goal',id:goal})};
+    });
+    assert.ok(photo.preview.startsWith('data:image/webp;base64,'));
+    writeFileSync(fixturePath, JSON.stringify(photo));
+}
+
+async function verifyPhotoFixture(page) {
+    const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
+    const photo = await page.evaluate(goal => window.__TAURI_INTERNALS__.invoke('photo', {name:'thumb',entity:'goal',id:goal}), fixture.goal);
+    assert.equal(photo, fixture.preview);
+}
+
 try {
     const deadline = Date.now() + 20000;
     let main;
@@ -49,21 +74,7 @@ try {
         await button.click();
         await main.getByRole('status').filter({ hasText: phase==='legacy-301'?'HTTP 301':'Установлена последняя версия.' }).waitFor();
         await main.screenshot({path:join(output,phase+'.png')});
-        if(phase==='stable-current'){
-            const photo=await main.evaluate(async()=>{
-                const invoke=window.__TAURI_INTERNALS__.invoke;
-                const goal=await invoke('action',{name:'goal-add',data:{title:'QA photo for release transition',amount:1200}});
-                const canvas=document.createElement('canvas');
-                canvas.width=48; canvas.height=32;
-                const context=canvas.getContext('2d');
-                context.fillStyle='#805bd6'; context.fillRect(0,0,48,32);
-                const bytes=canvas.toDataURL('image/png').split(',')[1];
-                await invoke('photo',{name:'put',entity:'goal',id:goal,bytes});
-                return {goal,preview:await invoke('photo',{name:'thumb',entity:'goal',id:goal})};
-            });
-            assert.ok(photo.preview.startsWith('data:image/webp;base64,'));
-            writeFileSync(join(output,'photo-fixture.json'),JSON.stringify(photo));
-        }
+        if (phase === 'stable-current') await createPhotoFixture(main);
     } else if (phase === 'candidate-success') {
         await main.getByText('NEXORA обновлена до '+version,{exact:true}).waitFor();
         const language=main.locator('#startup-language');
@@ -72,9 +83,7 @@ try {
         await language.selectOption('ru');
         await main.getByRole('button',{name:'Продолжить',exact:true}).click();
         await main.getByText('Upgrade profile',{exact:false}).first().waitFor();
-        const fixture=JSON.parse(readFileSync(join(output,'photo-fixture.json'),'utf8'));
-        const photo=await main.evaluate(goal=>window.__TAURI_INTERNALS__.invoke('photo',{name:'thumb',entity:'goal',id:goal}),fixture.goal);
-        assert.equal(photo,fixture.preview);
+        await verifyPhotoFixture(main);
         await main.screenshot({path:join(output,'candidate-upgraded.png')});
     } else if (phase === 'repair-files') {
         await main.getByRole('button', { name: 'Настройки', exact: true }).click();
@@ -85,12 +94,20 @@ try {
     } else if (phase === 'install') {
         const banner = main.locator('aside.update-banner[aria-label="Доступно обновление"]');
         await banner.filter({ hasText: version }).waitFor({ timeout: 55000 });
+        await createPhotoFixture(main);
         await main.screenshot({ path: join(output, 'offer.png') });
         await banner.getByRole('button', { name: 'Обновить сейчас' }).click();
     } else {
         const banner = main.locator('aside.update-banner[aria-label="Обновление установлено"]');
         await banner.filter({ hasText: version }).waitFor({ timeout: 25000 });
+        const language = main.locator('#startup-language');
+        if (await language.isVisible()) {
+            await main.screenshot({ path: join(output, 'upgrade-language.png') });
+            await language.selectOption('ru');
+            await main.getByRole('button', { name: 'Продолжить', exact: true }).click();
+        }
         await main.getByText('Upgrade profile', { exact: false }).first().waitFor();
+        await verifyPhotoFixture(main);
         await main.screenshot({ path: join(output, 'updated.png') });
     }
     console.log(JSON.stringify({ phase, version, notification: true }));

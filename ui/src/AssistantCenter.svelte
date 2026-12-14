@@ -6,6 +6,7 @@
   type Setup={ram:number;threads:number;running:boolean;cloud:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;models:{id:string;gb:number;min:number;installed:boolean}[]};
   type Quota={limit:number;remaining:number;reserved:number;used?:number;cost:number;resetsAt:string;available?:boolean};
   type Answer={answer:string|null;sources:{id:number;title:string;section:string;source:string}[]};
+  type ModelTest={ok:boolean;loadMs:number|null;contextMs:number|null;firstTokenMs:number|null;elapsedMs:number;tokensPerSecond:number|null};
   let {locale,game}: {locale:Locale;game:boolean}=$props();
   const t=(key:string)=>tr(locale,key);
   let setup=$state<Setup|null>(null);
@@ -20,7 +21,7 @@
   let busy=$state(false);
   let error=$state('');
   let progress=$state<{status:string;total?:number;completed?:number}|null>(null);
-  let testStatus=$state<boolean|null>(null);
+  let modelTest=$state<ModelTest|null>(null);
   let selected=$derived(setup?.models.find(entry=>entry.id===model));
   let gameAllowsAnswer=$derived(!game||(setup?.lowGame&&model==='qwen2.5:1.5b'));
   async function refresh(){
@@ -38,8 +39,8 @@
         answer=null;
         answer=await api.assistant<Answer>(name,{provider,consent,question,model});
       }else if(name==='model_test'){
-        testStatus=null;
-        testStatus=(await api.assistant<{ok:boolean}>(name,{model})).ok;
+        modelTest=null;
+        modelTest=await api.assistant<ModelTest>(name,{model});
       }else if(name!=='refresh'){
         await api.assistant(name,{model,...options});
       }
@@ -61,7 +62,7 @@
       <p class="muted">RAM {setup.ram} GiB · CPU {setup.threads}{#if setup.freeGiB!==null} · {t('freeDisk')} {setup.freeGiB} GiB{/if}</p>
       {#if !setup.running}<button class="secondary" disabled={busy} onclick={()=>command('install_runtime')}>{t('runtime')}</button>{/if}
       <label>Qwen2.5
-        <select bind:value={model} disabled={busy} onchange={()=>{testStatus=null;void command('select_model')}}>
+        <select bind:value={model} disabled={busy} onchange={()=>{modelTest=null;void command('select_model')}}>
           {#each setup.models as item (item.id)}
             <option value={item.id} disabled={item.min>setup.ram}>{item.id} · ~{item.gb} GB{item.installed?' · '+t('installed'):''}{item.id===setup.recommended?' · '+t('recommended'):''}</option>
           {/each}
@@ -75,7 +76,16 @@
         <button class="primary" disabled={busy||game||!setup.running||!selected||selected.installed||(setup.freeGiB!==null&&setup.freeGiB<selected.gb)} onclick={()=>command('pull')}>{t('download')}</button>
         <button class="secondary" disabled={busy||game||!selected?.installed} onclick={()=>command('model_test')}>{t('testModel')}</button>
       </div>
-      {#if testStatus!==null}<p role="status" class:positive={testStatus} class:negative={!testStatus}>{t(testStatus?'testPassed':'testFailed')}</p>{/if}
+      {#if modelTest}
+        <p role="status" class:positive={modelTest.ok} class:negative={!modelTest.ok}>{t(modelTest.ok?'testPassed':'testFailed')}</p>
+        <ul class="muted">
+          {#if modelTest.loadMs!==null}<li>{t('modelLoadTime')} · {Math.round(modelTest.loadMs)} ms</li>{/if}
+          {#if modelTest.contextMs!==null}<li>{t('modelContextTime')} · {Math.round(modelTest.contextMs)} ms</li>{/if}
+          {#if modelTest.firstTokenMs!==null}<li>{t('modelFirstToken')} · {modelTest.firstTokenMs} ms</li>{/if}
+          <li>{t('modelTotalTime')} · {modelTest.elapsedMs} ms</li>
+          {#if modelTest.tokensPerSecond!==null}<li>{t('modelGenerationSpeed')} · {modelTest.tokensPerSecond.toFixed(1)}</li>{/if}
+        </ul>
+      {/if}
       {#if progress}
         <p role="status">{progress.status}</p>
         {#if progress.total&&progress.completed!==undefined}<progress max={progress.total} value={progress.completed}></progress>{:else}<progress></progress>{/if}

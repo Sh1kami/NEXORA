@@ -4,16 +4,17 @@ use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read},
     sync::{atomic::Ordering, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::Emitter;
 
 const OLLAMA: &str = "http://127.0.0.1:11434";
 const LOCAL_INFERENCE_TIMEOUT_SECONDS: u64 = 150;
-const MODELS: [(&str, u64, u64); 3] = [
+const MODELS: [(&str, u64, u64); 4] = [
     ("qwen2.5:1.5b", 1, 6),
     ("qwen2.5:3b", 2, 12),
     ("qwen2.5:7b", 5, 20),
+    ("qwen2.5:14b", 10, 31),
 ];
 static LOCAL_JOB: Mutex<()> = Mutex::new(());
 
@@ -142,7 +143,7 @@ pub async fn assistant(
                 let ram = memory_gib();
                 let models = client(3,true)?.get(format!("{OLLAMA}/api/tags")).send().map_err(err).and_then(read_json);
                 let installed = models.as_ref().ok().and_then(|v|v["models"].as_array());
-                let recommended = MODELS.iter().rev().find(|(_,_,min)|ram>=*min).map(|(id,_,_)|id);
+                let recommended = MODELS[..3].iter().rev().find(|(_,_,min)|ram>=*min).map(|(id,_,_)|id);
                 let ledger = open(&state.path)?;
                 let saved = setting(&ledger,"ai_local_model")?;
                 let cpu_only = setting(&ledger,"ai_compute")?.as_deref()==Some("cpu");
@@ -207,10 +208,33 @@ pub async fn assistant(
                     return Err("Выберите установленную подходящую модель".into());
                 }
                 let cpu_only=setting(&open(&state.path)?,"ai_compute")?.as_deref()==Some("cpu");
-                let response=read_json(client(LOCAL_INFERENCE_TIMEOUT_SECONDS,true)?.post(format!("{OLLAMA}/api/generate"))
-                    .json(&json!({"model":model,"stream":false,"keep_alive":0,"prompt":"Return exactly: NEXORA",
-                        "options":{"num_predict":24,"num_ctx":512,"num_thread":2,"num_gpu":if cpu_only {0} else {-1},"temperature":0}})).send().map_err(err)?)?;
-                Ok(json!({"ok":response["done"]==true&&response["response"].as_str().is_some_and(|text|text.contains("NEXORA"))}))
+                let start = Instant::now();
+                let response=client(LOCAL_INFERENCE_TIMEOUT_SECONDS,true)?.post(format!("{OLLAMA}/api/generate"))
+                    .json(&json!({"model":model,"stream":true,"keep_alive":0,"prompt":"Return exactly: NEXORA",
+                        "options":{"num_predict":24,"num_ctx":512,"num_thread":2,"num_gpu":if cpu_only {0} else {-1},"temperature":0}}))
+                    .send().map_err(err)?.error_for_status().map_err(err)?;
+                let mut answer = String::new();
+                let mut first_token_ms = None;
+                for line in BufReader::new(response.take(256_000)).lines() {
+                    if state.game.load(Ordering::Relaxed) {
+                        return Err("GTA запущена. Локальный ИИ приостановлен".into());
+                    }
+                    let step: Value = serde_json::from_str(&line.map_err(err)?).map_err(err)?;
+                    if let Some(error) = step["error"].as_str() { return Err(error.into()); }
+                    if let Some(token) = step["response"].as_str().filter(|token| !token.is_empty()) {
+                        first_token_ms.get_or_insert_with(||start.elapsed().as_millis());
+                        answer.push_str(token);
+                    }
+                    if step["done"] == true {
+                        let load_ms = step["load_duration"].as_u64().map(|ns| ns as f64 / 1e6);
+                        let context_ms = step["prompt_eval_duration"].as_u64().map(|ns| ns as f64 / 1e6);
+                        let tokens_per_second = step["eval_duration"].as_u64().filter(|ns| *ns > 0)
+                            .zip(step["eval_count"].as_u64()).map(|(ns,tokens)| tokens as f64 * 1e9 / ns as f64);
+                        return Ok(json!({"ok":answer.contains("NEXORA"),"loadMs":load_ms,"contextMs":context_ms,
+                            "firstTokenMs":first_token_ms,"elapsedMs":start.elapsed().as_millis(),"tokensPerSecond":tokens_per_second}));
+                    }
+                }
+                Err("Проверка модели прервалась".into())
             }
             "ask" => {
                 let provider = data["provider"].as_str().unwrap_or("");
