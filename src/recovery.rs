@@ -39,6 +39,20 @@ impl Drop for Data {
 
 impl Ledger {
     pub fn save_cloud_recovery(&self, path: &Path) -> Result<Zeroizing<String>> {
+        let (file, code) = self.cloud_recovery_bytes()?;
+        let mut writer = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|_| CloudError::RecoveryIo)?;
+        writer
+            .write_all(&file)
+            .and_then(|_| writer.sync_all())
+            .map_err(|_| CloudError::RecoveryIo)?;
+        Ok(code)
+    }
+
+    pub fn cloud_recovery_bytes(&self) -> Result<(Vec<u8>, Zeroizing<String>)> {
         if self.cloud_key_change_pending()? {
             return Err(CloudError::KeyChangePending);
         }
@@ -53,16 +67,7 @@ impl Ledger {
         };
         let code = recovery_code()?;
         let file = seal(&data, &code)?;
-        let mut writer = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|_| CloudError::RecoveryIo)?;
-        writer
-            .write_all(&file)
-            .and_then(|_| writer.sync_all())
-            .map_err(|_| CloudError::RecoveryIo)?;
-        Ok(code)
+        Ok((file, code))
     }
 
     pub fn restore_cloud_profile(&mut self, path: &Path, code: &str) -> Result<()> {
@@ -75,10 +80,15 @@ impl Ledger {
         file.take(MAX_FILE + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| CloudError::RecoveryIo)?;
+        self.restore_cloud_recovery_bytes(&bytes, code)
+    }
+
+    pub fn restore_cloud_recovery_bytes(&mut self, bytes: &[u8], code: &str) -> Result<()> {
+        self.ensure_empty_cloud()?;
         if bytes.len() as u64 > MAX_FILE {
             return Err(CloudError::RecoveryFile);
         }
-        let data = unseal(&bytes, code.trim())?;
+        let data = unseal(bytes, code.trim())?;
         let api = Api::new(&data.endpoint)?;
         let secret = Secret::from_hex(Zeroizing::new(data.secret.clone()))?;
         let remote = api.authenticate_owner(&data.nickname, &secret, data.owner)?;

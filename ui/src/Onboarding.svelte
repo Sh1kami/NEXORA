@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { ArrowLeft, ArrowRight, ChevronDown, KeyRound, Server, ShieldCheck, UserRound } from 'lucide-svelte';
   import { api, message, servers, type Boot } from './api';
   import Logo from './Logo.svelte';
@@ -10,6 +11,13 @@
   let busy=$state(false);
   let error=$state('');
   let nicknameInput=$state<HTMLInputElement>();
+  let googleAvailable=$state(false);
+  onMount(()=>{void api.googleDrive<{available:boolean}>('status').then(result=>googleAvailable=result.available).catch(()=>{});});
+  async function restoreGoogle(){
+    error='';busy=true;
+    try{await api.googleDrive('restore');await onDone();}
+    catch(cause){error=message(cause)}finally{busy=false}
+  }
   async function start(cloud:boolean) {
     if (!server) { error='Выберите игровой сервер.'; return; }
     if (nick.trim().length<3) {
@@ -49,6 +57,7 @@
         <div class="input-wrap"><KeyRound size={17}/><input id="recovery-code" type="password" autocomplete="off" bind:value={code} maxlength="32" required /></div>
         {#if error}<p class="notice error" role="alert">{error}</p>{/if}
         <button class="primary full" type="submit" disabled={busy}>{busy?'Восстанавливаем…':'Выбрать файл и восстановить'} <ArrowRight size={17}/></button>
+        {#if googleAvailable}<button class="secondary full" type="button" disabled={busy} onclick={restoreGoogle}>Восстановить с Google Диска</button>{/if}
         <button class="text-button back" type="button" onclick={()=>{restore=false;error=''}}><ArrowLeft size={16}/> К первому запуску</button>
       </form>
     {:else}

@@ -5,6 +5,7 @@
 - `python packaging/start_menu_smoke.py dist/0.5.3/Nexora.exe` прошёл на отдельном Win32 Desktop. Проверены закрытие в трей и два последовательных открытия уже работающего экземпляра через EXE ярлыка. Физическое нажатие Alt+N в этом прогоне не тестировалось.
 - `python packaging/tauri_native_test.py dist/0.5.3/Nexora.exe appearance auxiliary modes modes-reopen offline` проверяет явный выбор сервера, смену локального ника, палитру, непрозрачность, флажок виджета и основные сценарии клиента.
 - Тест Rust проверяет, что ярлык сохраняет AppUserModelID `com.nexora.desktop` после повторной записи. Проверка проводит запись только во временной папке.
+- В `main` тест OAuth проверяет отклонение чужого `state` и неверного пути возврата. Живой вход Google не проверен. Требуются параметры Desktop OAuth. [Настройка](docs/GOOGLE_SETUP.md#копия-доступа-к-профилю-в-личном-google-drive)
 
 ## Производственный канал GitHub Releases
 

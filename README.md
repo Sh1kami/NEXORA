@@ -29,3 +29,5 @@ NEXORA помогает сверять баланс, копить на цели,
 ## Разработка
 
 Клиент использует Rust, Tauri 2, Svelte 5, TypeScript и SQLite. Windows-клиенту требуется Microsoft Edge WebView2 Runtime. [Сборка](docs/BUILD.md) · [Архитектура](docs/ARCHITECTURE.md) · [Безопасность](docs/SECURITY.md) · [Тестирование](TESTING.md) · [Ход разработки](PROGRESS.md) · [Подписанные обновления](UPDATER.md)
+
+В ветке разработки добавлена копия доступа к профилю на личном Google Диске. Для включения нужен настольный OAuth-клиент. [Настройка Google](docs/GOOGLE_SETUP.md#копия-доступа-к-профилю-в-личном-google-drive)

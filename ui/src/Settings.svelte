@@ -14,6 +14,7 @@
   let widgets=$state<Widget[]>(widgetTitles.map(defaults));
   let prefs=$state<Record<string,string|boolean|null>>({});
   let info=$state<CloudInfo|null>(null);
+  let google=$state<{available:boolean;connected:boolean}|null>(null);
   let server=$state('');
   let nickname=$state('');
   let endpoint=$state('');
@@ -43,6 +44,7 @@
     nickname=w.nickname??'';
     void preferences().catch(cause=>error=message(cause));
     if(page==='settings') void cloudInfo().catch(cause=>error=message(cause));
+    if(page==='settings') void googleStatus().catch(()=>{});
     const listener=page==='widgets'?listen('nexora-widgets-changed',()=>void preferences().catch(cause=>error=message(cause))):null;
     return ()=>{void listener?.then(stop=>stop()).catch(()=>{});};
   });
@@ -57,6 +59,10 @@
   function appearance(key:string,value:string){
     applyAppearance({...prefs,[key]:value});
     void set(key,value);
+  }
+  async function googleStatus(){google=await api.googleDrive('status');}
+  async function drive(action:string,caption:string){
+    await run(async()=>{await api.googleDrive(action);await googleStatus();},caption);
   }
   async function saveWidgets(){
     await run(async()=>{await api.action('preference',{key:'widgets_layout',value:JSON.stringify(widgets)});await api.native('widgets',{show:true})});
@@ -144,6 +150,18 @@
       {#if info?.connected}<button class="secondary" disabled={busy} onclick={()=>cloudTask('recovery-export')}><KeyRound size={16}/> Файл восстановления</button>{/if}
     </div>
     {#if exported}<div class="quote"><p>Сохраните код отдельно от файла профиля.</p><code>{exported}</code><button class="text-button" onclick={()=>exported=''}>Скрыть код</button></div>{/if}
+    {#if google?.available}
+      <h3>Копия профиля в Google Диске</h3>
+      <p class="muted">Сохраните ключ профиля в своём аккаунте Google и восстановите вход на другом компьютере.</p>
+      <div class="actions">
+        {#if google.connected}
+          <button class="secondary" disabled={busy||!info?.connected} onclick={()=>drive('backup','Копия профиля сохранена в Google Диске')}>Сохранить копию профиля</button>
+          <button class="text-button" disabled={busy} onclick={()=>drive('disconnect','Аккаунт Google отключён на этом компьютере')}>Отключить Google</button>
+        {:else}
+          <button class="secondary" disabled={busy} onclick={()=>drive('connect','Аккаунт Google подключён')}>Войти в Google</button>
+        {/if}
+      </div>
+    {/if}
     {#if info?.connected&&info.enabled}<details class="disclosure"><summary>Видимость профиля</summary>
       <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(async()=>{visibility=await api.cloud('privacy')},'Видимость загружена')}>Загрузить настройки</button></div>
       {#each Object.entries(privacyOptions) as [key,label]}<label class="check"><input type="checkbox" bind:checked={visibility[key]}/>{label}</label>{/each}

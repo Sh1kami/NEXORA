@@ -28,6 +28,7 @@ export const api={
   history:(kind=0,query='',offset=0,sort='newest')=>invoke<Row[]>('history',{kind,query,offset,sort}),
   action:<T=unknown>(name:string,data:Payload={})=>invoke<T>('action',{name,data}),
   cloud:<T=unknown>(name:string,data:Payload={})=>invoke<T>('cloud',{name,data}),
+  googleDrive:<T=unknown>(name:string)=>invoke<T>('google_drive',{name}),
   storage:<T=unknown>(name:string,data:Payload={})=>invoke<T>('storage',{name,data}),
   photo:(name:string,entity:string,id:string,bytes?:string)=>invoke<string|null>('photo',{name,entity,id,bytes}),
   native:(name:string,data:Payload={})=>invoke<void>('native',{name,data}),

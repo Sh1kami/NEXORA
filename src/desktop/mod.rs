@@ -7,6 +7,7 @@ use std::{
 };
 
 pub mod actions;
+pub mod google_drive;
 pub mod media;
 pub mod native;
 

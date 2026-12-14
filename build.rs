@@ -1,6 +1,8 @@
 fn main() {
     println!("cargo:rerun-if-env-changed=NEXORA_UPDATE_PUBLIC_KEY");
     println!("cargo:rerun-if-env-changed=NEXORA_CLOUD_ENDPOINT");
+    println!("cargo:rerun-if-env-changed=NEXORA_GOOGLE_CLIENT_ID");
+    println!("cargo:rerun-if-env-changed=NEXORA_GOOGLE_DESKTOP_SECRET");
     println!("cargo:rerun-if-changed=cloud/endpoint.txt");
     if std::env::var("NEXORA_CLOUD_ENDPOINT").map_or(true, |value| value.trim().is_empty()) {
         let production = include_str!("cloud/endpoint.txt").trim();
