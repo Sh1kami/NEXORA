@@ -13,6 +13,13 @@ const base = `https://api.github.com/repos/${repository}`;
 const preview = tag.includes('-');
 const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'NEXORA-Signed-Release' };
+const labels = {
+    'Nexora-Setup.exe': 'NEXORA · Windows x64 · Setup',
+    'Nexora.exe': 'NEXORA · Windows x64 · Portable',
+};
+const downloadLinks = '### Скачать для Windows x64\n\n' + Object.entries(labels)
+    .map(([name, label]) => `- [${label}](https://github.com/${repository}/releases/download/${tag}/${name})`)
+    .join('\n');
 
 async function api(url, method = 'GET', body, content = 'application/json') {
     const response = await fetch(url, { method, body, headers: { ...headers, 'Content-Type': content },
@@ -31,7 +38,7 @@ if (!release) {
         || entry.startsWith(`${tag.slice(1)}\r\n`));
     assert.ok(notes, `Missing CHANGELOG.md section for ${tag}`);
     release = await api(`${base}/releases`, 'POST', JSON.stringify({ tag_name: tag, name: `NEXORA ${tag.slice(1)} · Windows x64`,
-        body: notes.split(/\r?\n/).slice(1).join('\n').trim(), draft: true, prerelease: preview }));
+        body: downloadLinks + '\n\n' + notes.split(/\r?\n/).slice(1).join('\n').trim(), draft: true, prerelease: preview }));
 }
 assert.equal(release.prerelease, preview);
 const names = readdirSync(folder, { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name);
@@ -45,6 +52,8 @@ for (const name of names) {
     if (!item) {
         assert.ok(release.draft, 'A published release is missing an asset');
         upload.searchParams.set('name', name);
+        if (labels[name]) upload.searchParams.set('label', labels[name]);
+        else upload.searchParams.delete('label');
         item = await api(upload, 'POST', payload, 'application/octet-stream');
     }
     assert.equal(item.size, payload.length, name);

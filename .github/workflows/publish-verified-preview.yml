@@ -1,0 +1,53 @@
+name: Publish verified 0.6.0 preview
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency: nexora-preview-060rc1
+
+jobs:
+  preview:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    env:
+      NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check the source of the signed package
+        shell: pwsh
+        run: |
+          $data=gh api repos/Sh1kami/NEXORA/actions/runs/49283096884 | ConvertFrom-Json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($data.conclusion -ne 'success' -or $data.head_sha -ne '987a681f438881d0de5c2bf35681f467949399ad' -or $data.path -ne '.github/workflows/release.yml') { throw 'Unexpected candidate workflow.' }
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-release-candidate
+          repository: Sh1kami/NEXORA
+          run-id: 49283096884
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify the package and publish only the preview
+        shell: pwsh
+        run: |
+          node packaging/verify-release.mjs candidate --version 0.6.0-rc.1 --runtime
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $tag='v0.6.0-rc.1'
+          $commit='987a681f438881d0de5c2bf35681f467949399ad'
+          $current=gh api "repos/Sh1kami/NEXORA/git/ref/tags/$tag" --jq .object.sha 2>$null
+          if ($LASTEXITCODE) {
+            gh api repos/Sh1kami/NEXORA/git/refs -f "ref=refs/tags/$tag" -f "sha=$commit" --jq .ref
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } elseif ($current -cne $commit) { throw 'Preview tag points to different source.' }
+          node packaging/publish-release.mjs $tag candidate
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $stable=gh api repos/Sh1kami/NEXORA/releases/latest --jq .tag_name
+          if ($LASTEXITCODE -or $stable -ne 'v0.5.3') { throw 'The stable release changed unexpectedly.' }
