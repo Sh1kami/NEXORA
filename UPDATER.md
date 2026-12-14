@@ -4,7 +4,7 @@
 
 Если обновлятор прежнего выпуска перестал находить версии после переименования репозитория, установите [актуальный Setup](https://github.com/Sh1kami/NEXORA/releases/latest/download/Nexora-Setup.exe) поверх текущей установки. Для Portable замените три EXE при закрытом приложении и сохраните папку `nexora-data`.
 
-Стабильная сборка опубликована как [NEXORA 0.5.0](https://github.com/Sh1kami/NEXORA_2/releases/tag/v0.5.0). Сквозной переход на [0.5.1-rc.1](https://github.com/Sh1kami/NEXORA_2/releases/tag/v0.5.1-rc.1) подтверждён на Windows в [проверке производственного обновления](https://github.com/Sh1kami/NEXORA_2/actions/runs/49171165906). Предварительная версия требует явного включения канала в настройках.
+Текущий стабильный выпуск — [NEXORA 0.5.3](https://github.com/Sh1kami/NEXORA/releases/tag/v0.5.3). Обновлятор использует канонический репозиторий `Sh1kami/NEXORA`. Старый адрес `Sh1kami/NEXORA_2` возвращает ту же ветку через перенаправление GitHub. Сквозной переход с 0.5.0 на [0.5.1-rc.1](https://github.com/Sh1kami/NEXORA/releases/tag/v0.5.1-rc.1) подтверждён в [проверке производственного обновления](https://github.com/Sh1kami/NEXORA/actions/runs/49171165906). Предварительная версия требует явного включения канала в настройках.
 
 ## Первый переход с 0.4.0
 

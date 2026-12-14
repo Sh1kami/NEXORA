@@ -17,3 +17,7 @@ python packaging/tauri_native_test.py
 - Для проверки обновления передайте --previous с директорией, в которой лежат оба EXE предыдущей версии. Нативный тест создаёт отдельный рабочий стол Win32 и временные данные. [Проверка Windows](../packaging/smoke_windows.py) · [Проверка WebView2](../packaging/tauri_native_test.py)
 
 [Windows x64 в GitHub Actions](../.github/workflows/windows.yml) читает переменную репозитория `NEXORA_CLOUD_ENDPOINT` и собирает артефакт `nexora-windows-x64`. Переменная находится в Settings → Secrets and variables → Actions → Variables.
+
+## Переводы интерфейса
+
+Ресурсы в [ui/src/i18n.ts](../ui/src/i18n.ts) идут в порядке `ru`, `uk`, `en`, `kk`. При добавлении строки укажите четыре значения и используйте `tr(locale, key)` из компонента. Проверка `npm --prefix ui run check` обнаруживает неполный набор переводов. Оставшиеся встроенные строки учтены в [PROGRESS.md](../PROGRESS.md).

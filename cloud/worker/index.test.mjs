@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import worker from './index.mjs';
 
-function fixture() {
+function fixture(usage) {
   const db = new DatabaseSync(':memory:');
   db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
   const env = {
@@ -15,7 +15,7 @@ function fixture() {
     AI: { async run(model, request) {
       assert.match(model, /glm-4\.7-flash$/);
       assert.equal(request.max_completion_tokens, 512);
-      return { choices: [{ message: { content: '{"answer":"Sample","citations":[1,1,999]}' } }] };
+      return { usage, choices: [{ message: { content: '{"answer":"Sample","citations":[1,1,999]}' } }] };
     }},
   };
   const good = { question: 'Where can I park?', language: 'en', sources: [{id:1,text:'Fixture rules'}] };
@@ -50,4 +50,11 @@ test('parallel requests share one daily quota and an IP cannot consume it alone'
   const result = await app.quota();
   assert.equal(result.reserved,9900);
   assert.equal(result.remaining,100);
+});
+
+test('a completed request with token usage returns the unused reservation', async (t) => {
+  const app = fixture({ prompt_tokens: 1000, completion_tokens: 100 });
+  t.after(app.close);
+  assert.equal((await app.ask('192.0.2.1')).status,200);
+  assert.equal((await app.quota()).reserved,10);
 });

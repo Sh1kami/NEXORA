@@ -151,7 +151,50 @@ try{
       }
     }
   }
-  if(mode==='profile-rules'){
+  if(mode==='assistant-local'){
+    await onboard('NEXORA_QA_Assistant');
+    await navigate('NEXORA AI');
+    const invokeAssistant=(name,data={})=>command('assistant',{name,data});
+    const model='qwen2.5:1.5b';
+    await invokeAssistant('load_options',{cpuOnly:true});
+    const status=await invokeAssistant('setup');
+    assert.equal(status.running,true);
+    if(!status.models.find(entry=>entry.id===model)?.installed){
+      assert.equal(process.env.NEXORA_QA_ALLOW_OLLAMA_PULL,'1','Offline check requires the model to be present');
+      await invokeAssistant('pull',{model});
+    }
+    assert.equal((await invokeAssistant('model_test',{model})).ok,true);
+    await command('legal',{name:'sources',data:{}});
+    execFileSync('python',['-c',`
+import sqlite3, sys
+from pathlib import Path
+with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db:
+    db.execute("INSERT INTO documents(id,server,title,section,source,text) VALUES (1,'Phoenix','Fixture parking rule','QA','https://forum.majestic-rp.ru/','For this test scenario, all visitors must park at Blue Lot.')")
+    db.execute("INSERT INTO documents(id,server,title,section,source,text) VALUES (2,'Denver','Fixture parking rule','QA','https://forum.majestic-rp.ru/','For this test scenario, all visitors must park at Orange Lot.')")
+`,database],{windowsHide:true});
+    await action('locale',{locale:'en'});
+    const answer=await invokeAssistant('ask',{provider:'local',model,question:'Where must visitors park in this test?'});
+    assert.match(answer.answer??'',/Blue Lot/i);
+    assert.deepEqual(answer.sources.map(source=>source.id),[1]);
+    assert.equal((await invokeAssistant('ask',{provider:'local',model,question:'Saxophone frequency'})).answer,null);
+    await action('preference',{key:'game_processes',value:'ollama.exe'});
+    const gameDeadline=Date.now()+12000;
+    while(!(await command('workspace')).game&&Date.now()<gameDeadline)await new Promise(resolve=>setTimeout(resolve,200));
+    assert.equal((await command('workspace')).game,true);
+    await assert.rejects(invokeAssistant('ask',{provider:'local',model,question:'Where must visitors park?'}),
+      cause=>String(cause).includes('GTA'));
+    await invokeAssistant('load_options',{lowGame:true});
+    const lowLoad=await invokeAssistant('ask',{provider:'local',model,question:'Where must visitors park in this test?'});
+    assert.match(lowLoad.answer??'',/Blue Lot/i);
+    const deadline=Date.now()+5000;
+    let loaded;
+    do{
+      loaded=(await (await fetch('http://127.0.0.1:11434/api/ps')).json()).models;
+      if(loaded.length)await new Promise(resolve=>setTimeout(resolve,150));
+    }while(loaded.length&&Date.now()<deadline);
+    assert.deepEqual(loaded,[]);
+    console.log('Native Ollama offline answer, server isolation, GTA pause, CPU profile and unload passed');
+  }else if(mode==='profile-rules'){
     await page.getByRole('button',{name:'Мій профіль',exact:true}).click();
     await page.getByRole('heading',{name:'Мій профіль'}).waitFor();
     await page.getByLabel('Мова інтерфейсу').selectOption('kk');

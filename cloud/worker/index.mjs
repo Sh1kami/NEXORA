@@ -1,5 +1,7 @@
 const LIMIT = 10000;
 const RESERVATION = 300;
+const INPUT_NEURONS_PER_MILLION = 5500;
+const OUTPUT_NEURONS_PER_MILLION = 36400;
 const MAX_BYTES = 16000;
 const MODEL = '@cf/zai-org/glm-4.7-flash';
 const languages = new Set(['ru', 'uk', 'en', 'kk']);
@@ -72,9 +74,22 @@ export default {
         ],
         max_completion_tokens: 512,
         temperature: 0.1,
+        store: false,
         chat_template_kwargs: { enable_thinking: false },
         response_format: { type: 'json_object' },
       });
+      const inputTokens = generated.usage?.prompt_tokens;
+      const outputTokens = generated.usage?.completion_tokens;
+      if (Number.isSafeInteger(inputTokens) && inputTokens > 0 &&
+          Number.isSafeInteger(outputTokens) && outputTokens >= 0) {
+        const estimated = Math.ceil((inputTokens * INPUT_NEURONS_PER_MILLION +
+          outputTokens * OUTPUT_NEURONS_PER_MILLION) / 1000000);
+        const refund = RESERVATION - estimated;
+        if (refund > 0) {
+          await env.QUOTA.prepare('UPDATE quota SET reserved=reserved-? WHERE day=? RETURNING reserved')
+            .bind(refund, day).first();
+        }
+      }
       const choice = generated.choices?.[0]?.message?.content ?? generated.response;
       let decoded;
       try { decoded = typeof choice === 'string' ? JSON.parse(choice) : choice; } catch { /* incomplete generation */ }
