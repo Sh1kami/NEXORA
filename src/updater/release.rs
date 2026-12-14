@@ -28,12 +28,14 @@ pub const MAX_FILE: u64 = 120_000_000;
 pub struct Failure {
     pub status: &'static str,
     pub message: String,
+    pub retry_at: Option<u64>,
 }
 impl Failure {
     pub fn new(status: &'static str, message: impl Into<String>) -> Self {
         Self {
             status,
             message: message.into(),
+            retry_at: None,
         }
     }
 }
@@ -93,6 +95,30 @@ pub struct Offer {
     pub date: Option<String>,
     pub notes: String,
     pub tag: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Resource {
+    checked: u64,
+    etag: Option<String>,
+    body: String,
+    signature: Option<String>,
+}
+
+const CHECK_CACHE_SECONDS: u64 = 90;
+
+fn cached<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    if !paths::safe(path, false).ok()? {
+        return None;
+    }
+    let bytes = read_limit(fs::File::open(path).ok()?, 2_000_000).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn save_cache(path: &Path, value: &impl Serialize) {
+    if let Ok(bytes) = serde_json::to_vec(value) {
+        let _ = install::atomic_write(path, &bytes);
+    }
 }
 
 fn network(e: reqwest::Error) -> Failure {
@@ -182,6 +208,8 @@ fn redirects_keep_release_metadata_and_downloads_in_trusted_routes() {
     let canonical = url("https://api.github.com/repositories/1493284579/releases?per_page=30");
     let download =
         url("https://github.com/Sh1kami/NEXORA/releases/download/v0.5.3/update-manifest.sig");
+    let latest =
+        url("https://github.com/Sh1kami/NEXORA/releases/latest/download/update-manifest.sig");
     let cdn = url("https://release-assets.githubusercontent.com/github-production-release-asset/1493284579/fixture");
     assert!(allowed_redirect(&old, &canonical));
     assert!(allowed_redirect(
@@ -189,6 +217,7 @@ fn redirects_keep_release_metadata_and_downloads_in_trusted_routes() {
         &url("https://api.github.com/repositories/1493284579/releases/tags/v0.5.3")
     ));
     assert!(allowed_redirect(&download, &cdn));
+    assert!(allowed_redirect(&latest, &download));
     assert!(allowed_redirect(
         &url("https://github.com/Sh1kami/NEXORA_2/releases/download/v0.5.3/update.exe"),
         &download
@@ -207,22 +236,92 @@ fn redirects_keep_release_metadata_and_downloads_in_trusted_routes() {
     assert!(!allowed_redirect(&cdn, &url("https://github.com/login")));
 }
 
+#[cfg(test)]
+#[test]
+fn computes_rate_limit_deadline_from_github_headers() {
+    let mut headers = header::HeaderMap::new();
+    headers.insert("retry-after", "120".parse().unwrap());
+    headers.insert("x-ratelimit-reset", "1080".parse().unwrap());
+    assert_eq!(retry_at(&headers, 1000), Some(1120));
+    headers.insert(
+        "retry-after",
+        "Thu, 01 Jan 1970 00:20:00 GMT".parse().unwrap(),
+    );
+    assert_eq!(retry_at(&headers, 1000), Some(1200));
+    assert_eq!(retry_at(&headers, 1200), None);
+}
+
+fn retry_at(headers: &header::HeaderMap, now: u64) -> Option<u64> {
+    let get = |name| headers.get(name).and_then(|value| value.to_str().ok());
+    let retry = get("retry-after").and_then(|value| {
+        value.parse::<u64>().ok().and_then(|seconds| now.checked_add(seconds)).or_else(|| {
+            let format = time::macros::format_description!("[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT");
+            time::PrimitiveDateTime::parse(value, format).ok()
+                .and_then(|date| date.assume_utc().unix_timestamp().try_into().ok())
+        })
+    });
+    let reset = (retry.is_none() || get("x-ratelimit-remaining") == Some("0"))
+        .then(|| get("x-ratelimit-reset").and_then(|v| v.parse::<u64>().ok()))
+        .flatten();
+    retry
+        .into_iter()
+        .chain(reset)
+        .filter(|&date| date > now)
+        .max()
+}
+
+fn rate_failure(until: u64) -> Failure {
+    let date = i64::try_from(until)
+        .ok()
+        .and_then(|epoch| time::OffsetDateTime::from_unix_timestamp(epoch).ok())
+        .and_then(|date| {
+            date.format(time::macros::format_description!(
+                "[day].[month].[year] [hour]:[minute]:[second] UTC"
+            ))
+            .ok()
+        });
+    let message = match date {
+        Some(date) => {
+            format!("GitHub временно ограничил частоту проверок. Следующая проверка после {date}.")
+        }
+        None => "GitHub временно ограничил частоту проверок.".to_owned(),
+    };
+    let mut failure = Failure::new("rate_limited", message);
+    failure.retry_at = Some(until);
+    failure
+}
+
 fn response(value: Response) -> Result<Response> {
     let status = value.status().as_u16();
     if value.status().is_success() {
         return Ok(value);
     }
+    let headers = value.headers();
     if status == 429
         || status == 403
-            && value
-                .headers()
-                .get("x-ratelimit-remaining")
-                .is_some_and(|v| v == "0")
+            && (headers.contains_key("retry-after")
+                || headers
+                    .get("x-ratelimit-remaining")
+                    .is_some_and(|v| v == "0"))
     {
-        return Err(Failure::new(
-            "rate_limited",
-            "GitHub временно ограничил частоту проверок.",
-        ));
+        let now = install::epoch();
+        return Err(rate_failure(retry_at(headers, now).unwrap_or(now + 60)));
+    }
+    if status == 403 && value.url().host_str() == Some("api.github.com") {
+        let now = install::epoch();
+        let until = retry_at(headers, now).unwrap_or(now + 60);
+        if read_limit(value, 8192)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|value| {
+                value["message"]
+                    .as_str()
+                    .map(|message| message.to_ascii_lowercase())
+            })
+            .is_some_and(|message| message.contains("rate limit"))
+        {
+            return Err(rate_failure(until));
+        }
     }
     if matches!(status, 301 | 302 | 303 | 307 | 308) {
         return Err(Failure::new(
@@ -337,112 +436,215 @@ pub fn verify(raw: &[u8], signature: &[u8], installed: &Version, repair: bool) -
     Ok(manifest)
 }
 
-fn remote(o: &Options, repair: bool, cache: &Path) -> Result<Option<Offer>> {
-    let client = client()?;
-    let url = if repair {
-        format!(
-            "https://api.github.com/repos/{REPO}/releases/tags/v{}",
-            o.current
-        )
-    } else {
-        format!("https://api.github.com/repos/{REPO}/releases?per_page=30")
-    };
-    let etag = cache.join("releases.etag");
-    let cached = cache.join("releases.json");
-    let mut request = client
-        .get(url)
-        .header(header::ACCEPT, "application/vnd.github+json");
-    if !repair && paths::safe(&etag, false)? && paths::safe(&cached, false)? {
-        if let Ok(text) = fs::read_to_string(&etag) {
-            if text.len() < 512 {
-                request = request.header(header::IF_NONE_MATCH, text);
-            }
-        }
+fn fetch_resource(
+    client: &Client,
+    url: &str,
+    path: &Path,
+    limit: u64,
+    github_api: bool,
+) -> Result<Resource> {
+    let mut previous = cached::<Resource>(path);
+    let now = install::epoch();
+    if previous
+        .as_ref()
+        .is_some_and(|value| value.checked <= now && now - value.checked < CHECK_CACHE_SECONDS)
+    {
+        return Ok(previous.take().expect("fresh resource"));
+    }
+    let cooldown = path.with_extension("retry.json");
+    if let Some(until) = cached::<u64>(&cooldown).filter(|until| *until > now) {
+        return Err(rate_failure(until));
+    }
+    let mut request = client.get(url);
+    if github_api {
+        request = request.header(header::ACCEPT, "application/vnd.github+json");
+    }
+    if let Some(etag) = previous
+        .as_ref()
+        .and_then(|v| v.etag.as_ref())
+        .and_then(|v| {
+            (v.len() < 512)
+                .then(|| header::HeaderValue::from_str(v).ok())
+                .flatten()
+        })
+    {
+        request = request.header(header::IF_NONE_MATCH, etag);
     }
     let reply = request.send().map_err(network)?;
-    if reply.status().as_u16() == 404 && repair {
-        return Err(Failure::new(
-            "incompatible",
-            "Пакет установленной версии недоступен. Можно проверить более новую версию.",
-        ));
-    }
-    let bytes = if reply.status().as_u16() == 304 && !repair {
-        read_limit(fs::File::open(&cached)?, 1_000_000)?
-    } else {
-        let reply = response(reply)?;
-        let tag = reply
-            .headers()
-            .get(header::ETAG)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        let bytes = read_limit(reply, 1_000_000)?;
-        if !repair {
-            let _ = install::atomic_write(&cached, &bytes);
-            if let Some(tag) = tag {
-                let _ = install::atomic_write(&etag, tag.as_bytes());
-            }
+    if reply.status().as_u16() == 304 {
+        if let Some(mut previous) = previous {
+            previous.checked = now;
+            return Ok(previous);
         }
-        bytes
-    };
-    let releases: Vec<Release> = if repair {
-        serde_json::from_slice(&bytes).map(|r| vec![r])
-    } else {
-        serde_json::from_slice(&bytes)
     }
-    .map_err(|_| Failure::new("error", "Некорректное описание релизов."))?;
-    let best = releases
-        .into_iter()
-        .filter(|r| !r.draft && (o.preview || !r.prerelease || repair))
-        .filter_map(|r| tag_version(&r.tag_name).map(|version| (version, r)))
-        .filter(|(v, _)| {
-            if repair {
-                v == &o.current
-            } else {
-                v > &o.current && (o.preview || v.pre.is_empty())
-            }
-        })
-        .max_by(|a, b| a.0.cmp(&b.0));
-    let Some((version, release)) = best else {
-        return Ok(None);
+    let reply = response(reply).map_err(|error| {
+        if let Some(until) = error.retry_at {
+            save_cache(&cooldown, &until);
+        }
+        error
+    })?;
+    let etag = reply
+        .headers()
+        .get(header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let body = String::from_utf8(read_limit(reply, limit)?)
+        .map_err(|_| Failure::new("error", "Ответ GitHub не в UTF-8."))?;
+    let signature = previous
+        .filter(|v| v.body == body)
+        .and_then(|v| v.signature);
+    Ok(Resource {
+        checked: now,
+        etag,
+        body,
+        signature,
+    })
+}
+
+fn manifest_offer(
+    client: &Client,
+    cache: &Path,
+    tag: Option<&str>,
+    current: &Version,
+    repair: bool,
+) -> Result<Option<Offer>> {
+    let (url, path) = match tag {
+        Some(tag) => (
+            asset(tag, MANIFEST),
+            cache.join(format!("manifest-{tag}.json")),
+        ),
+        None => (
+            format!("https://github.com/{REPO}/releases/latest/download/{MANIFEST}"),
+            cache.join("manifest-stable.json"),
+        ),
     };
-    let raw = read_limit(
-        response(
-            client
-                .get(asset(&release.tag_name, MANIFEST))
-                .send()
-                .map_err(network)?,
-        )?,
-        32_768,
-    )?;
-    let signature = read_limit(
-        response(
-            client
-                .get(asset(&release.tag_name, SIGNATURE))
-                .send()
-                .map_err(network)?,
-        )?,
-        512,
-    )?;
-    let manifest = verify(&raw, &signature, &o.current, repair)?;
-    if manifest.version != version {
-        return Err(Failure::new(
+    let mut resource = fetch_resource(client, &url, &path, 32_768, false)?;
+    let error = || {
+        Failure::new(
             "invalid_signature",
             "Версия релиза отличается от подписанной версии.",
-        ));
+        )
+    };
+    // The parsed version only selects a public signature URL. Trust starts after Ed25519 verification.
+    let unverified: Manifest = serde_json::from_str(&resource.body).map_err(|_| error())?;
+    let resolved = tag
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("v{}", unverified.version));
+    if tag_version(&resolved).as_ref() != Some(&unverified.version)
+        || (tag.is_none() && !unverified.version.pre.is_empty())
+    {
+        return Err(error());
+    }
+    if resource.signature.is_none() {
+        let signature = response(
+            client
+                .get(asset(&resolved, SIGNATURE))
+                .send()
+                .map_err(network)?,
+        )?;
+        resource.signature =
+            Some(String::from_utf8(read_limit(signature, 512)?).map_err(|_| error())?);
+    }
+    let signature = resource
+        .signature
+        .as_ref()
+        .expect("signature assigned")
+        .as_bytes();
+    // Verify even if GitHub reports an older release, then enforce the no-downgrade rule.
+    let manifest = verify(
+        resource.body.as_bytes(),
+        signature,
+        &Version::new(0, 0, 0),
+        true,
+    )?;
+    save_cache(&path, &resource);
+    if !repair && manifest.version <= *current {
+        return Ok(None);
+    }
+    if repair && manifest.version != *current {
+        return Err(error());
     }
     Ok(Some(Offer {
         manifest,
-        raw,
-        signature,
-        date: release.published_at,
-        notes: release
+        raw: resource.body.as_bytes().to_vec(),
+        signature: signature.to_vec(),
+        date: None,
+        notes: String::new(),
+        tag: resolved,
+    }))
+}
+
+fn previews(client: &Client, cache: &Path) -> Result<Vec<Release>> {
+    let path = cache.join("preview-releases.json");
+    let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=30");
+    let resource = fetch_resource(client, &url, &path, 1_000_000, true)?;
+    let releases = serde_json::from_str(&resource.body)
+        .map_err(|_| Failure::new("error", "Некорректное описание релизов."))?;
+    save_cache(&path, &resource);
+    Ok(releases)
+}
+
+fn remote(o: &Options, repair: bool, cache: &Path) -> Result<Option<Offer>> {
+    let lock = cache.join("release-check.lock");
+    paths::safe(&lock, false)?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock)?;
+    fs2::FileExt::try_lock_exclusive(&lock)
+        .map_err(|_| Failure::new("busy", "Проверка обновлений уже выполняется."))?;
+    let client = client()?;
+    if repair {
+        return manifest_offer(
+            &client,
+            cache,
+            Some(&format!("v{}", o.current)),
+            &o.current,
+            true,
+        );
+    }
+    let stable = manifest_offer(&client, cache, None, &o.current, false);
+    if !o.preview {
+        return stable;
+    }
+    let releases = match previews(&client, cache) {
+        Ok(releases) => releases,
+        Err(error) => {
+            return stable
+                .ok()
+                .flatten()
+                .map_or(Err(error), |offer| Ok(Some(offer)))
+        }
+    };
+    let stable_version = stable
+        .as_ref()
+        .ok()
+        .and_then(|offer| offer.as_ref())
+        .map(|offer| &offer.manifest.version);
+    let candidate = releases
+        .into_iter()
+        .filter(|r| !r.draft && r.prerelease)
+        .filter_map(|r| tag_version(&r.tag_name).map(|version| (version, r)))
+        .filter(|(v, _)| {
+            !v.pre.is_empty() && v > &o.current && stable_version.is_none_or(|stable| v > stable)
+        })
+        .max_by(|a, b| a.0.cmp(&b.0));
+    let Some((_, release)) = candidate else {
+        return stable;
+    };
+    let mut offer = manifest_offer(&client, cache, Some(&release.tag_name), &o.current, false)?;
+    if let Some(ref mut offer) = offer {
+        offer.date = release.published_at;
+        offer.notes = release
             .body
             .unwrap_or_default()
             .chars()
             .take(12000)
-            .collect(),
-        tag: release.tag_name,
-    }))
+            .collect();
+    }
+    Ok(offer)
 }
 
 pub fn offer(o: &Options, repair: bool, cache: &Path) -> Result<Option<Offer>> {
@@ -503,10 +705,11 @@ pub fn verify_local_package(o: &Options) -> Result<Version> {
 pub fn check(o: &Options) -> Value {
     let result = (|| {
         let cache = install::control(&o.root)?;
-        let offer = offer(o, false, &cache)?;
+        let repair = o.has("--repair");
+        let offer = offer(o, repair, &cache)?;
         Ok::<_, Failure>(match offer {
             Some(offer) => {
-                json!({"status":"update_available","latest_version":offer.manifest.version,
+                json!({"status":if repair {"repair_available"} else {"update_available"},"latest_version":offer.manifest.version,
                 "release_notes":offer.notes,"release_date":offer.date,
                 "download_size":offer.manifest.files.iter().map(|x|x.size).sum::<u64>()})
             }

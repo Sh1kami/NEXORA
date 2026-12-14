@@ -8,8 +8,16 @@ use std::{
 };
 use tauri::{AppHandle, Emitter};
 
-pub fn sync(state: &State) -> Result<Value> {
-    let _guard = state.cloud.lock().map_err(err)?;
+pub fn sync(state: &State, background: bool) -> Result<Value> {
+    let _guard = if background {
+        match state.cloud.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(Value::Null),
+            Err(error) => return Err(err(error)),
+        }
+    } else {
+        state.cloud.lock().map_err(err)?
+    };
     let _file = sync_lock(&state.path)?;
     let mut ledger = open(&state.path)?;
     if setting(&ledger, "cloud_disabled")?.as_deref() != Some("1")
@@ -43,7 +51,7 @@ pub async fn cloud(
     let state = state.inner().clone();
     blocking(move || {
         if name=="sync" {
-            let status=sync(&state)?;
+            let status=sync(&state,false)?;
             if status["refreshed"].as_bool()==Some(true) {
                 let _=app.emit("nexora-refresh",());
                 let _=app.emit("nexora-photo-refresh",());
@@ -116,6 +124,21 @@ pub async fn cloud(
                 require_cloud(&ledger)?;
                 json!(ledger.public_directory(data["metric"].as_str(),get("server"),get("period"),
                     data["offset"].as_u64().unwrap_or(0).min(100000) as usize).map_err(err)?)
+            }
+            "public-static" => {
+                require_cloud(&ledger)?;
+                let update = match data.get("staticId") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(value) => {
+                        let digits = value.as_str().unwrap_or("");
+                        if digits.is_empty() || digits.len() > 12 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                            return Err("Укажите от 1 до 12 цифр игрового статика".into());
+                        }
+                        Some(Some(digits))
+                    }
+                };
+                json!(ledger.public_static(update).map_err(err)?)
             }
             "public-image" => {
                 require_cloud(&ledger)?;
@@ -324,6 +347,9 @@ pub async fn preferences(state: tauri::State<'_, State>) -> Result<Value> {
             "ui_reduced_motion",
             "ui_effects",
             "ui_experimental_glass",
+            "ui_glass_adaptive",
+            "ui_glass_system_blur",
+            "ui_glass_blur",
             "updates_start",
             "updates_background",
             "updates_notifications",

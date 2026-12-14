@@ -66,7 +66,7 @@ fn emit_stdout(value: Value) {
 }
 
 fn report(error: &release::Failure) -> Value {
-    json!({"status":error.status,"message":error.message})
+    json!({"status":error.status,"message":error.message,"retry_at":error.retry_at})
 }
 
 #[derive(Clone)]

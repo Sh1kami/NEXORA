@@ -198,10 +198,14 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                 "game_hotkey",
                 "game_processes",
                 "close_to_tray",
+                "cloud_prompt_dismissed",
                 "ui_zoom",
                 "ui_reduced_motion",
                 "ui_effects",
                 "ui_experimental_glass",
+                "ui_glass_adaptive",
+                "ui_glass_system_blur",
+                "ui_glass_blur",
                 "ui_theme",
                 "ui_background",
                 "ui_window_opacity",
@@ -228,7 +232,9 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                 "ui_background" => matches!(value, "gradient" | "solid"),
                 "ui_window_opacity" => value
                     .parse::<u8>()
-                    .is_ok_and(|value| (55..=100).contains(&value)),
+                    .is_ok_and(|value| value <= 100),
+                "ui_glass_blur" => value.parse::<u8>().is_ok_and(|value| value <= 100),
+                "ui_glass_adaptive" | "ui_glass_system_blur" => matches!(value, "0" | "1"),
                 _ => true,
             };
             if !allowed {

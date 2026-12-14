@@ -38,7 +38,7 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
     linear-gradient(145deg,rgb(46 51 71 / var(--tint-alpha)),rgb(26 33 47 / var(--tint-alpha)));
 }
 :root[data-liquid=on] :is(.glass-home .simple-balance,.glass-home .sidebar,.glass-home .bottom-nav,.liquid-surface){
-  --liquid-tint:linear-gradient(135deg,#3b3e5829,#1c203765 70%,#2c294558);backdrop-filter:blur(12px) saturate(145%);
+  --liquid-tint:linear-gradient(135deg,#3b3e5829,#1c203765 70%,#2c294558);backdrop-filter:blur(var(--liquid-blur,12px)) saturate(138%);
 }
 :root[data-liquid=on] .updater-window{
   background:radial-gradient(ellipse at var(--glass-x) var(--glass-y),#604f8250,transparent 63%),linear-gradient(140deg,#2d314abd,#151a29af);
@@ -48,11 +48,12 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
 :root[data-liquid=on] .glass-home .bottom-nav{outline-offset:-3px}
 :root[data-liquid=on] .glass-home .bottom-nav::before{background:linear-gradient(135deg,#bc9deb74,#584b788a 45%,#383e6170);box-shadow:inset 0 1px #e9d6ff50,inset 0 -1px #b59cf059,0 3px 13px #b29af033}
 @supports(backdrop-filter:url("#nexora-refraction")){
-  :root[data-liquid=on]:not([data-effects=minimal]) :is(.glass-home .simple-balance,.glass-home .bottom-nav,.glass-home .sidebar,.update-banner,.updater-progress){
-    backdrop-filter:url("#nexora-refraction") blur(6px) saturate(145%);
+  :root[data-liquid=on]:not([data-effects=minimal]):not([data-glass-idle="1"]):not([data-glass-adaptive="1"][data-glass-game="1"]) :is(.glass-home .simple-balance,.updater-progress){
+    backdrop-filter:url("#nexora-refraction") blur(calc(var(--liquid-blur,12px) * .5)) saturate(145%);
   }
-  :root[data-liquid=on][data-effects=high] :is(.glass-home .finance-chart,.updater-progress){backdrop-filter:url("#nexora-refraction") blur(4px) saturate(155%)}
+  :root[data-liquid=on][data-effects=high]:not([data-glass-idle="1"]):not([data-glass-adaptive="1"][data-glass-game="1"]) .glass-home .finance-chart{backdrop-filter:url("#nexora-refraction") blur(calc(var(--liquid-blur,12px) * .34)) saturate(155%)}
 }
+:root[data-liquid=on]:is([data-glass-idle="1"],[data-glass-adaptive="1"][data-glass-game="1"]) :is(.glass-home .simple-balance,.glass-home .sidebar,.glass-home .bottom-nav,.liquid-surface){backdrop-filter:blur(calc(var(--liquid-blur,12px) * .35)) saturate(128%)}
 :root[data-liquid=on][data-effects=minimal] :is(.shell .glass,.glass-toggle,.liquid-surface){
   --liquid-tint:linear-gradient(142deg,rgb(var(--material) / .48),rgb(var(--canvas) / .4));backdrop-filter:none;
   box-shadow:inset 0 1px #dfd0ff24,0 6px 16px #1115214d;

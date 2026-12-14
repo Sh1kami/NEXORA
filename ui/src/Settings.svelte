@@ -26,6 +26,8 @@
   let exported=$state('');
   let confirmRevoke=$state(false);
   let visibility=$state<Record<string,boolean>>({});
+  let staticId=$state('');
+  let staticAvailable=$state(false);
   let helper=$state<HTMLDialogElement>();
   let restore=$state<HTMLDialogElement>();
   const privacyOptions={capital:'Капитал',earnings:'Заработок',trade:'Прибыль перекупа',goals:'Цели',achievements:'Достижения',farmSeconds:'Время фарма',lastWork:'Последняя работа',lastSync:'Последнее обновление'};
@@ -44,7 +46,7 @@
     server=w.server;
     nickname=w.nickname??'';
     void preferences().catch(cause=>error=message(cause));
-    if(page==='settings') void cloudInfo().catch(cause=>error=message(cause));
+    if(page==='settings') void cloudInfo().then(loadVisibility).catch(cause=>error=message(cause));
     if(page==='settings') void googleStatus().catch(()=>{});
     const listener=page==='widgets'?listen('nexora-widgets-changed',()=>void preferences().catch(cause=>error=message(cause))):null;
     return ()=>{void listener?.then(stop=>stop()).catch(()=>{});};
@@ -61,7 +63,26 @@
     applyAppearance({...prefs,[key]:value});
     void set(key,value);
   }
+  function previewAppearance(key:string,value:string){
+    prefs[key]=value;
+    applyAppearance(prefs);
+  }
+  async function changeGlass(key:string,enabled:boolean){
+    const value=enabled?'1':'0';
+    if(key==='ui_experimental_glass')document.documentElement.dataset.liquid=enabled?'on':'off';
+    await set(key,value);
+    if(key==='ui_experimental_glass'||key==='ui_glass_system_blur'){
+      try{await api.native('system-blur',{enabled:prefs.ui_experimental_glass!=='0'&&prefs.ui_glass_system_blur==='1'});}
+      catch(cause){error=message(cause);}
+    }
+  }
   async function googleStatus(){google=await api.googleDrive('status');}
+  async function loadVisibility(){
+    if(!info?.connected||!info.enabled)return;
+    visibility=await api.cloud('privacy');
+    try{staticId=(await api.cloud<string|null>('public-static'))??'';staticAvailable=true;}
+    catch{staticAvailable=false;}
+  }
   async function drive(action:string,caption:string){
     await run(async()=>{
       try{await api.googleDrive(action);confirmRevoke=false}
@@ -76,6 +97,7 @@
       const result=await api.cloud(name,data);
       if(name==='recovery-export')exported=String(result);
       await cloudInfo();
+      if(name==='enable'||name==='restore')await loadVisibility();
       if(['enable','disable','sync','restore'].includes(name))await refresh();
       if(name==='restore'){recoveryCode='';restore?.close()}
       if(name==='rotate'){
@@ -139,12 +161,20 @@
       {#each Object.entries(palettes) as [id,label]}<option value={id}>{label}</option>{/each}</select></div>
     <div class="field-line"><label for="background">Фон окна</label><select id="background" value={String(prefs.ui_background??'gradient')} onchange={(event)=>appearance('ui_background',event.currentTarget.value)}>
       <option value="gradient">Градиент</option><option value="solid">Однотонный</option></select></div>
-    <div class="field-line"><label for="window-opacity">Непрозрачность окна</label><input id="window-opacity" type="range" min="55" max="100" step="1" value={String(prefs.ui_window_opacity??'73')}
-      oninput={(event)=>applyAppearance({...prefs,ui_window_opacity:event.currentTarget.value})} onchange={(event)=>appearance('ui_window_opacity',event.currentTarget.value)}/>
-      <output for="window-opacity">{prefs.ui_window_opacity??'73'}%</output></div>
+    <div class="field-line"><label for="window-opacity">Прозрачность фона окна</label><input id="window-opacity" type="range" min="0" max="100" step="1" value={100-Number(prefs.ui_window_opacity??73)}
+      oninput={(event)=>previewAppearance('ui_window_opacity',String(100-event.currentTarget.valueAsNumber))}
+      onchange={(event)=>appearance('ui_window_opacity',String(100-event.currentTarget.valueAsNumber))}/>
+      <output for="window-opacity">{100-Number(prefs.ui_window_opacity??73)}%</output></div>
     <label class="switch-row"><span>Уменьшить анимацию</span><input type="checkbox" role="switch" checked={prefs.ui_reduced_motion==='1'} onchange={(event)=>{document.documentElement.classList.toggle('reduce-motion',event.currentTarget.checked);void set('ui_reduced_motion',event.currentTarget.checked)}}/></label>
     <label class="switch-row"><span>Экспериментальный Liquid Glass</span><input type="checkbox" role="switch" checked={prefs.ui_experimental_glass!=='0'}
-      onchange={(event)=>{document.documentElement.dataset.liquid=event.currentTarget.checked?'on':'off';void set('ui_experimental_glass',event.currentTarget.checked)}}/></label>
+      onchange={(event)=>changeGlass('ui_experimental_glass',event.currentTarget.checked)}/></label>
+    <label class="switch-row"><span>Размытие рабочего стола и окон Windows</span><input type="checkbox" role="switch" checked={prefs.ui_glass_system_blur==='1'} disabled={prefs.ui_experimental_glass==='0'}
+      onchange={(event)=>changeGlass('ui_glass_system_blur',event.currentTarget.checked)}/></label>
+    <div class="field-line"><label for="liquid-blur">Размытие поверхностей интерфейса</label><input id="liquid-blur" type="range" min="0" max="100" value={Number(prefs.ui_glass_blur??65)} disabled={prefs.ui_experimental_glass==='0'}
+      oninput={(event)=>previewAppearance('ui_glass_blur',event.currentTarget.value)} onchange={(event)=>appearance('ui_glass_blur',event.currentTarget.value)}/>
+      <output for="liquid-blur">{prefs.ui_glass_blur??'65'}%</output></div>
+    <label class="switch-row"><span>Снижать нагрузку стекла при запущенной GTA</span><input type="checkbox" role="switch" checked={prefs.ui_glass_adaptive==='1'}
+      onchange={(event)=>{document.documentElement.dataset.glassAdaptive=event.currentTarget.checked?'1':'0';void set('ui_glass_adaptive',event.currentTarget.checked)}}/></label>
     <div class="field-line"><label for="effects-quality">Качество эффектов</label><select id="effects-quality" value={String(prefs.ui_effects??'balanced')}
       onchange={(event)=>{document.documentElement.dataset.effects=event.currentTarget.value;void set('ui_effects',event.currentTarget.value)}}>
       <option value="high">Высокое</option><option value="balanced">Сбалансированное</option><option value="minimal">Минимальное</option>
@@ -156,6 +186,7 @@
   <section class="glass card settings-card">
     <h2><Cloud size={19}/> Облачный профиль</h2>
     <p class="muted">{info?.connected&&info.enabled?'Профиль подключён':info?.staged&&info.enabled?'Ожидает синхронизации':info?.available?'Можно синхронизировать данные между компьютерами':'Данные сохраняются локально'}</p>
+    {#if info?.enabled&&info.staged}<p class="muted">Синхронизация выполняется при запуске, затем раз в минуту.</p>{/if}
     <div class="actions">
       {#if info?.staged&&info.enabled}<button class="primary" disabled={busy} onclick={()=>cloudTask('sync')}>Синхронизировать</button><button class="secondary" disabled={busy} onclick={()=>cloudTask('disable')}>Локальный режим</button>
       {:else if info?.available}<button class="primary" disabled={busy} onclick={()=>cloudTask('enable')}>Подключить облако</button>{/if}
@@ -184,9 +215,17 @@
       {/if}
     {/if}
     {#if info?.connected&&info.enabled}<details class="disclosure"><summary>Видимость профиля</summary>
-      <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(async()=>{visibility=await api.cloud('privacy')},'Видимость загружена')}>Загрузить настройки</button></div>
+      <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(loadVisibility,'Видимость загружена')}>Обновить настройки</button></div>
       {#each Object.entries(privacyOptions) as [key,label]}<label class="check"><input type="checkbox" bind:checked={visibility[key]}/>{label}</label>{/each}
       <button class="secondary" disabled={busy} onclick={()=>cloudTask('privacy',{options:visibility})}>Сохранить видимость</button>
+      {#if staticAvailable}
+        <form class="field-line" onsubmit={(event)=>{event.preventDefault();void cloudTask('public-static',{staticId:staticId.trim()||null})}}>
+          <label for="public-static">Публичный статик · {w.server}</label>
+          <input id="public-static" inputmode="numeric" pattern={'[0-9]{1,12}'} maxlength="12" placeholder="Например, 12345" bind:value={staticId}/>
+          <button class="secondary" type="submit" disabled={busy}>Сохранить статик</button>
+        </form>
+        <p class="muted">Статик будет виден рядом с ником. Чтобы скрыть его, очистите поле и сохраните.</p>
+      {/if}
     </details>{/if}
   </section>
   <section class="glass card settings-card">

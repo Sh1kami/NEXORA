@@ -20,6 +20,8 @@
 
 ## 2. Вход Google и восстановление доступа с личного Диска
 
+Публичный статик персонажа доступен после развёртывания актуального `cloud/Code.gs` по существующему адресу `/exec`. Отдельная таблица и изменение колонок не нужны. Сначала проверьте действие `public_static` на QA-развёртывании. В NEXORA откройте **Настройки → Облачный профиль → Видимость профиля**, сохраните тестовый номер, найдите его в карточке игрока с выбранным сервером, затем очистите поле и сохраните снова. Профили с префиксом `NEXORA_QA_` из публичной выдачи исключены. Для сквозной проверки публичной выдачи используйте только отдельную QA-таблицу с тестовыми пользователями.
+
 1. Откройте [Google Cloud Console](https://console.cloud.google.com/) и выберите проект NEXORA. Включите [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com).
 2. Настройте название NEXORA и контакт в [Branding](https://console.cloud.google.com/auth/branding). В [Audience](https://console.cloud.google.com/auth/audience) выберите внешний тип, если приложением могут пользоваться обычные аккаунты Google. В режиме Testing добавьте аккаунты для проверки. В [Data Access](https://console.cloud.google.com/auth/scopes) добавьте только `https://www.googleapis.com/auth/drive.appdata`. [Описание области доступа](https://developers.google.com/workspace/drive/api/guides/appdata)
 3. В [Clients](https://console.cloud.google.com/auth/clients) создайте OAuth-клиент типа **Desktop app**. Приложение использует PKCE и loopback на `127.0.0.1` со свободным портом. [Инструкция Google](https://developers.google.com/identity/protocols/oauth2/native-app)

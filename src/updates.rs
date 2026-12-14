@@ -83,6 +83,8 @@ fn enabled(state: &State, key: &str, default: bool) -> bool {
 }
 
 fn check(state: &State) -> Result<Value> {
+    static CHECK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = CHECK.lock().map_err(desktop::err)?;
     invoke(
         "--check",
         if enabled(state, "updates_preview", false) {

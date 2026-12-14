@@ -232,10 +232,19 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByText('Никнейм сохранён',{exact:true}).waitFor();
     await page.getByLabel('Цветовая гамма').selectOption('ocean');
     await page.getByLabel('Фон окна').selectOption('solid');
-    await page.getByLabel('Непрозрачность окна').fill('100');
+    assert.equal(await page.getByRole('switch',{name:'Сворачивать в трей при закрытии'}).isChecked(),true);
+    await page.getByLabel('Прозрачность фона окна').fill('0');
     assert.deepEqual(await page.evaluate(()=>[document.documentElement.dataset.theme,document.documentElement.dataset.background,
       getComputedStyle(document.body).backgroundColor,getComputedStyle(document.body).backgroundImage]),['ocean','solid','rgb(12, 26, 40)','none']);
     await screenshot('settings-ocean-opaque');
+    await page.getByLabel('Прозрачность фона окна').fill('35');
+    await page.getByLabel('Размытие поверхностей интерфейса').fill('80');
+    await page.getByLabel('Снижать нагрузку стекла при запущенной GTA').check();
+    assert.deepEqual(await page.evaluate(()=>{
+      const root=document.documentElement;
+      return [root.style.getPropertyValue('--window-alpha'),parseFloat(root.style.getPropertyValue('--liquid-blur')).toFixed(1),root.dataset.glassAdaptive];
+    }),['0.65','14.4','1']);
+    await page.getByLabel('Прозрачность фона окна').fill('0');
     await navigate('Виджеты');
     const popup=context.waitForEvent('page');
     const widgetSwitch=page.getByRole('switch').first();

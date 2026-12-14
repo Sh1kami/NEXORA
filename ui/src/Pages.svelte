@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Archive, Boxes, ChevronLeft, ChevronRight, Clock, Filter, Image, MoreHorizontal, Plus, Search, Target, Trophy, Wallet } from 'lucide-svelte';
-  import { api, amount, date, duration, kinds, message, money, net, progress, signed, type Day, type Money, type Row, type Workspace } from './api';
+  import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Archive, Boxes, ChevronLeft, ChevronRight, Clock, Filter, Image, MoreHorizontal, Plus, RefreshCw, Search, Target, Trophy, UserRound, Wallet } from 'lucide-svelte';
+  import { api, amount, date, duration, kinds, message, money, net, progress, servers, signed, type Day, type Money, type Row, type Workspace } from './api';
   import * as forms from './forms';
   import type { FormSpec } from './forms';
   import Chart from './Chart.svelte';
@@ -27,13 +27,17 @@
   let to=$state('');
   let publicPhoto=$state<string|null>(null);
   let photoDialog=$state<HTMLDialogElement>();
-  type Player={nickname:string;server:string;stats:Record<string,string>;goals:{id:string;title:string;percent:number|null;photo:boolean}[];last_work:string|null};
+  type Player={nickname:string;server:string;static_id?:string|null;stats:Record<string,string>;goals:{id:string;title:string;percent:number|null;photo:boolean}[];last_work:string|null;last_sync:number|null};
   let players=$state<Player[]>([]);
   let directoryMore=$state(false);
   let directoryPage=$state(0);
   let rank=$state('capital');
   let rankPeriod=$state('week');
   let directoryServer=$state('');
+  let selectedPlayer=$state<Player|null>(null);
+  let profileDialog=$state<HTMLDialogElement>();
+  let directoryRequest=0;
+  const directoryPageSize=50;
   let forecast=$state<Record<string,Money>>({});
   let payments=$state<Record<string,{date:number;amount:Money;expense:boolean;account:string;note:string}[]>>({});
   async function checkForecast(id:string,days:number){
@@ -76,11 +80,22 @@
     return ()=>{live=false};
   });
   async function directory(index=0) {
+    const request=++directoryRequest;
     loading=true;error='';
     try {
       const data=await api.cloud<{players:Player[];more:boolean}>('directory',{metric:page==='rankings'?rank:null,server:directoryServer,period:rankPeriod,offset:index});
-      players=data.players;directoryMore=data.more;directoryPage=index;
-    }catch(cause){error=message(cause)}finally{loading=false}
+      if(request===directoryRequest){players=data.players;directoryMore=data.more;directoryPage=index;}
+    }catch(cause){if(request===directoryRequest)error=message(cause)}finally{if(request===directoryRequest)loading=false}
+  }
+  $effect(()=>{
+    if(!['players','rankings'].includes(page)||!w.cloudActive)return;
+    const filter=[directoryServer,rank,rankPeriod];
+    const task=setTimeout(()=>{if(filter[0]===directoryServer)void directory()},0);
+    return ()=>{clearTimeout(task);directoryRequest++;};
+  });
+  function statValue(key:string,value:string){
+    if(key==='farmSeconds')return duration(Number(value));
+    return ['goals','achievements'].includes(key)?value:money(value);
   }
   async function showPublic(nickname:string,id:string){
     try{publicPhoto=await api.cloud('public-image',{nickname,id});photoDialog?.showModal()}catch(cause){error=message(cause)}
@@ -315,20 +330,37 @@
   {@render heading(page==='players'?'Игроки':'Рейтинги',page==='players'?'Публичные профили и цели сообщества.':'Цифры, которыми игроки решили поделиться.')}
   {#if !w.cloudActive}{@render empty(Target,'Облако не подключено','Подключи профиль в настройках, чтобы открыть данные сообщества.')}
   {:else}
-    <div class="toolbar"><input placeholder="Все серверы" aria-label="Сервер" bind:value={directoryServer}/>
+    <div class="toolbar"><select aria-label="Сервер" bind:value={directoryServer}>
+      <option value="">Все серверы</option>{#each servers as server}<option value={server}>{server}</option>{/each}</select>
       {#if page==='rankings'}<select aria-label="Показатель" bind:value={rank}>{#each Object.entries(statNames) as [key,label]}<option value={key}>{label}</option>{/each}</select>
         <select aria-label="Период" bind:value={rankPeriod}><option value="day">День</option><option value="week">7 дней</option><option value="month">30 дней</option><option value="all">Всё время</option></select>{/if}
-      <button class="primary" disabled={loading} onclick={()=>directory()}>{loading?'Загружаем…':'Загрузить'}</button></div>
-    {#each players as player,index (player.nickname)}
-      <article class="glass card">
-        <div class="between"><h2>{page==='rankings'?(directoryPage+index+1)+'. ':''}{player.nickname}</h2><span class="pill">{player.server}</span></div>
-        <div class="actions">{#each Object.entries(player.stats) as [key,value]}<span class="pill">{statNames[key]??key} · {['goals','achievements','farmSeconds'].includes(key)?value:money(value)}</span>{/each}</div>
-        {#each player.goals as goal}<div class="between"><span>{goal.title}{goal.percent==null?'':' · '+goal.percent+'%'}</span>{#if goal.photo}<button class="icon-button" aria-label="Фото цели" onclick={()=>showPublic(player.nickname,goal.id)}><Image size={18}/></button>{/if}</div>{/each}
-      </article>
-    {:else}<p class="muted">Здесь появятся данные выбранного сервера и периода.</p>{/each}
-    {#if directoryPage>0||directoryMore}<div class="actions"><button class="secondary" disabled={loading||!directoryPage} onclick={()=>directory(Math.max(0,directoryPage-20))}>Назад</button>
-      <button class="secondary" disabled={loading||!directoryMore} onclick={()=>directory(directoryPage+20)}>Далее</button></div>{/if}
+      <button class="secondary" disabled={loading} onclick={()=>directory(directoryPage)}><RefreshCw size={16}/>{loading?'Загружаем…':'Обновить'}</button></div>
+    <div class="stack directory-grid" aria-busy={loading}>
+      {#each players as player,index (player.nickname)}
+        <button class="glass player-card" onclick={()=>{selectedPlayer=player;profileDialog?.showModal()}}>
+          <span class="entry-icon"><UserRound size={20}/></span>
+          <span class="player-title"><strong>{page==='rankings'?(directoryPage+index+1)+'. ':''}{player.nickname}</strong>
+            <small>{player.server}{player.static_id?' · #'+player.static_id:''}</small></span>
+          {#if page==='rankings'&&player.stats[rank]}<strong class="accent">{statValue(rank,player.stats[rank])}</strong>{/if}
+          <ChevronRight size={17}/>
+        </button>
+      {:else}<p class="muted">{loading?'Загружаем профили…':'На выбранном сервере нет опубликованных профилей.'}</p>{/each}
+    </div>
+    {#if directoryPage>0||directoryMore}<div class="actions"><button class="secondary" disabled={loading||!directoryPage} onclick={()=>directory(Math.max(0,directoryPage-directoryPageSize))}>Назад</button>
+      <button class="secondary" disabled={loading||!directoryMore} onclick={()=>directory(directoryPage+directoryPageSize)}>Далее</button></div>{/if}
   {/if}
+  <dialog class="dialog glass" bind:this={profileDialog} onclose={()=>selectedPlayer=null}>
+    {#if selectedPlayer}
+      {@const player=selectedPlayer}
+      <header class="dialog-header"><div><h2>{player.nickname}</h2><p>{player.server}{player.static_id?' · #'+player.static_id:''}</p></div><button class="secondary" onclick={()=>profileDialog?.close()}>Закрыть</button></header>
+      <div class="stack">
+        {#each Object.entries(player.stats) as [key,value]}<div class="player-detail between"><span>{statNames[key]??key}</span><strong>{statValue(key,value)}</strong></div>{/each}
+        {#if player.last_work}<div class="player-detail between"><span>Последняя работа</span><strong>{player.last_work}</strong></div>{/if}
+        {#each player.goals as goal}<div class="player-detail between"><span>{goal.title}{goal.percent==null?'':' · '+goal.percent+'%'}</span>{#if goal.photo}<button class="icon-button" aria-label="Фото цели" onclick={()=>showPublic(player.nickname,goal.id)}><Image size={18}/></button>{/if}</div>{/each}
+        {#if !Object.keys(player.stats).length&&!player.goals.length&&!player.last_work}<p class="muted">Игрок оставил финансовые данные приватными.</p>{/if}
+      </div>
+    {/if}
+  </dialog>
   <dialog class="dialog glass" bind:this={photoDialog}><header class="dialog-header"><h2>Фото цели</h2><button class="secondary" onclick={()=>photoDialog?.close()}>Закрыть</button></header>{#if publicPhoto}<img class="public-photo" src={publicPhoto} alt="Фото публичной цели"/>{/if}</dialog>
 {/if}
 {#if listing}<Listing card={listing.card} title={listing.title} nickname={w.nickname??''} onClose={()=>listing=null}/>{/if}

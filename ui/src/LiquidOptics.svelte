@@ -23,24 +23,37 @@
     ctx.putImageData(image,0,0);
     map=canvas.toDataURL();
     let frame=0;
+    let lastPaint=0;
     let target:HTMLElement|null=null;
+    const root=document.documentElement;
+    const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+    function reset(){
+      if(frame){cancelAnimationFrame(frame);frame=0;}
+      target?.style.removeProperty('--glass-x');
+      target?.style.removeProperty('--glass-y');
+      target=null;
+    }
     const move=(event:PointerEvent)=>{
-      const root=document.documentElement;
-      if(root.dataset.liquid!=='on'||root.dataset.effects==='minimal'||root.classList.contains('reduce-motion')||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
-      const panel=event.target instanceof Element?event.target.closest<HTMLElement>('.liquid-surface,.glass-home .glass,.glass-toggle'):null;
-      if(!panel)return;
-      if(target!==panel){target?.style.removeProperty('--glass-x');target?.style.removeProperty('--glass-y');}
+      const adaptive=root.dataset.glassAdaptive==='1'&&root.dataset.glassGame==='1';
+      if(document.hidden||!document.hasFocus()||adaptive||root.dataset.liquid!=='on'||root.dataset.effects!=='high'||root.classList.contains('reduce-motion')||reduced.matches)return;
+      const panel=event.target instanceof Element?event.target.closest<HTMLElement>('.simple-balance,.finance-chart,.updater-window'):null;
+      if(!panel){if(target)reset();return;}
+      if(target!==panel)reset();
       target=panel;
-      if(frame)cancelAnimationFrame(frame);
-      frame=requestAnimationFrame(()=>{
+      if(frame||event.timeStamp-lastPaint<32)return;
+      frame=requestAnimationFrame((stamp)=>{
         frame=0;
+        lastPaint=stamp;
         const bounds=panel.getBoundingClientRect();
-        panel.style.setProperty('--glass-x',100*(event.clientX-bounds.left)/bounds.width+'%');
-        panel.style.setProperty('--glass-y',100*(event.clientY-bounds.top)/bounds.height+'%');
+        if(!bounds.width||!bounds.height)return;
+        panel.style.setProperty('--glass-x',Math.round(50*(event.clientX-bounds.left)/bounds.width)*2+'%');
+        panel.style.setProperty('--glass-y',Math.round(50*(event.clientY-bounds.top)/bounds.height)*2+'%');
       });
     };
     document.addEventListener('pointermove',move,{passive:true});
-    return ()=>{document.removeEventListener('pointermove',move);if(frame)cancelAnimationFrame(frame);};
+    document.addEventListener('visibilitychange',reset);
+    window.addEventListener('blur',reset);
+    return ()=>{document.removeEventListener('pointermove',move);document.removeEventListener('visibilitychange',reset);window.removeEventListener('blur',reset);reset();};
   });
 </script>
 {#if map}

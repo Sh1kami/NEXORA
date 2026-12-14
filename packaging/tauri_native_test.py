@@ -86,6 +86,7 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
                 settings=dict(conn.execute('SELECT key,value FROM local_settings'))
                 assert settings['profile_nickname']=='NEXORA_QA_Renamed'
                 assert settings['ui_theme']=='ocean' and settings['ui_background']=='solid' and settings['ui_window_opacity']=='100'
+                assert settings['ui_glass_blur']=='80' and settings['ui_glass_adaptive']=='1'
                 assert not json.loads(settings['widgets_layout'])[0]['enabled']
             else:
                 assert conn.execute("SELECT value FROM local_settings WHERE key='cloud_disabled'").fetchone()==('1',)

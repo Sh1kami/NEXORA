@@ -182,6 +182,7 @@ pub async fn bootstrap(state: tauri::State<'_, State>) -> Result<Value> {
             "locale": setting(&ledger, "ui_locale")?, "server": ledger.active_server().map_err(err)?,
             "nickname": profile.as_ref().map(|p|p.nickname.clone()).or(setting(&ledger,"profile_nickname")?),
             "cloudAvailable": endpoint(&ledger).ok().flatten().is_some(),
+            "cloudPromptDismissed": setting(&ledger, "cloud_prompt_dismissed")?.as_deref() == Some("1"),
             "cloudActive": profile.is_some() && setting(&ledger, "cloud_disabled")?.as_deref() != Some("1"),
         }))
     }).await

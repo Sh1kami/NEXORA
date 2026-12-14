@@ -92,6 +92,12 @@ progress::-webkit-progress-bar{background:#515569}progress::-webkit-progress-val
 .account-grid,.achievement-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .account-card>strong{display:block;font-size:1.62rem;letter-spacing:-.034em}
 .stack{display:grid;gap:8px}
+.directory-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px}
+.player-card{display:flex;align-items:center;text-align:left;gap:12px;min-width:0;padding:14px;border-radius:16px;color:var(--text);cursor:pointer}
+.player-card:hover{border-color:var(--accent)}
+.player-title{display:grid;gap:4px;min-width:0;flex:1;overflow-wrap:anywhere}
+.player-title small,.player-card>svg{color:var(--muted)}
+.player-detail{gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:11px}
 .list-row,.goal-item{display:flex;align-items:center;gap:13px;border-radius:17px;padding:11px 14px;min-height:65px}
 .list-row.tall{min-height:84px}.list-row.bare{padding:0}.goal-item{padding:14px;min-height:132px}
 .item-body{flex:1;min-width:0;overflow-wrap:anywhere}.item-body p{font-size:.9rem;margin-top:2px}

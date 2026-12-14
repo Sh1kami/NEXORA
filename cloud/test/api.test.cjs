@@ -255,6 +255,26 @@ test('directory and rankings apply opt-in privacy and exclude opening balances f
   assert.deepEqual(call('rankings', { ...bob, metric: 'capital' }).players, []);
 });
 
+test('published character number is opt-in, scoped to the active server and independent of privacy toggles', () => {
+  const call = fixture();
+  call('register', alice);
+  call('register', bob);
+  const summary = () => call('players', { ...bob, server: '' }).players.find(player => player.nickname === alice.nickname);
+  assert.equal(summary().static_id, undefined);
+  assert.equal(call('public_static', { ...alice, server: 'Other', static_id: '4321' }).error, 'invalid_server');
+  assert.equal(call('public_static', { ...alice, static_id: '=4321' }).error, 'invalid_static_id');
+  assert.equal(call('public_static', { ...alice, static_id: '004321' }).static_id, '004321');
+  assert.ok(call('privacy_set', { ...alice, options: { lastSync: true } }).ok);
+  assert.deepEqual(call('privacy_get', alice).options, { lastSync: true });
+  assert.equal(summary().static_id, '004321');
+  assert.ok(call('profile_server', { ...alice, server: 'Other' }).ok);
+  assert.equal(summary().static_id, undefined);
+  assert.ok(call('profile_server', alice).ok);
+  assert.equal(summary().static_id, '004321');
+  assert.equal(call('public_static', { ...alice, static_id: null }).static_id, null);
+  assert.equal(summary().static_id, undefined);
+});
+
 test('private image upload is idempotent and cannot be read by another account', () => {
   const call = fixture();
   call('register', alice);

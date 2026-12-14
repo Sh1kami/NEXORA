@@ -40,6 +40,11 @@
   let updatesNotifications=$state(true);
   let updatesQuietGame=$state(true);
   let focused=$state(document.hasFocus());
+  let visible=$state(!document.hidden);
+  let cloudPrompt=$state<HTMLDialogElement>();
+  let cloudPromptBusy=$state(false);
+  let cloudPromptError=$state('');
+  let cloudAttempted=false;
   let dismissed='';
   let selectedMode: boolean | undefined;
   let error=$state('');
@@ -76,6 +81,7 @@
       locale=next;
       document.documentElement.lang=next;
       error='';
+      offerCloud();
     }catch(cause){error=message(cause)}
   }
   $effect(()=>{document.documentElement.lang=locale});
@@ -84,19 +90,28 @@
     const options=await api.preferences();
     applyAppearance(options);
     document.documentElement.dataset.liquid=options.ui_experimental_glass==='0'?'off':'on';
+    document.documentElement.dataset.glassAdaptive=options.ui_glass_adaptive==='1'?'1':'0';
     updatesNotifications=options.updates_notifications!=='0';
     updatesQuietGame=options.updates_quiet_game!=='0';
     dismissed=String(options.updates_skipped??'');
     document.documentElement.dataset.effects=String(options.ui_effects??'balanced');
     document.documentElement.classList.toggle('reduce-motion',options.ui_reduced_motion==='1');
     if(view==='main'){
+      if(options.ui_glass_system_blur==='1'&&options.ui_experimental_glass!=='0'){
+        await api.native('system-blur',{enabled:true});
+      }
       document.documentElement.style.setProperty('--ui-scale',String(options.ui_zoom??'1'));
       sidebarCollapsed=options.ui_sidebar_collapsed==='1';
     }
   }
+  $effect(()=>{
+    document.documentElement.dataset.glassGame=w?.game?'1':'0';
+    document.documentElement.dataset.glassIdle=!visible||!focused?'1':'0';
+  });
   onMount(()=>{
     void initialize().then(showPreferences).then(async()=>{
       if(view!=='main')return;
+      offerCloud();
       await update('ready');
       successOffer=await update('success')??null;
     }).catch(cause=>error=message(cause));
@@ -110,6 +125,7 @@
     void listen<string>('nexora-navigate',event=>navigate(event.payload)).then(keep).catch(()=>{});
     void listen('nexora-hotkey-error',()=>{if(view==='main')error='Не удалось зарегистрировать горячую клавишу. Измени её в настройках.'}).then(keep).catch(()=>{});
     const ticker=setInterval(()=>{
+      if(document.hidden)return;
       if(w?.farm.some(s=>s.state==='Running'&&!s.needsConfirmation)&&(view==='widget'||page==='farm'||page==='home')){
         w={...w,farm:w.farm.map(item=>item.state==='Running'&&!item.needsConfirmation?{...item,active_seconds:item.active_seconds+1}:item)};
       }
@@ -119,6 +135,23 @@
   });
   function notify(text:string){
     clearTimeout(toastTimer);toast=text;toastTimer=setTimeout(()=>toast='',2800);
+  }
+  function offerCloud(){
+    if(view==='main'&&boot?.server&&boot.locale&&boot.cloudAvailable&&!boot.cloudActive&&!boot.recovery&&!boot.cloudPromptDismissed&&!cloudPrompt?.open){
+      cloudPrompt?.showModal();
+    }
+  }
+  async function decideCloud(connect:boolean){
+    if(cloudPromptBusy)return;
+    cloudPromptBusy=true;cloudPromptError='';
+    try{
+      if(connect){cloudAttempted=true;await api.cloud('enable');}
+      else if(cloudAttempted){await api.cloud('disable');}
+      await api.action('preference',{key:'cloud_prompt_dismissed',value:'1'});
+      if(boot)boot={...boot,cloudPromptDismissed:true};
+      cloudPrompt?.close();
+      if(connect)await refresh();
+    }catch(cause){cloudPromptError=message(cause)}finally{cloudPromptBusy=false}
   }
   async function updateNow(){
     try{await update('install');offer=null;}catch(cause){error=message(cause);}
@@ -177,7 +210,16 @@
   }
 </script>
 <svelte:window onfocus={()=>focused=true} onblur={()=>focused=false}/>
+<svelte:document onvisibilitychange={()=>{visible=!document.hidden;if(visible)void refresh()}}/>
 {#if view==='main'}<LiquidOptics/>{/if}
+{#if view==='main'}
+  <dialog class="dialog glass" bind:this={cloudPrompt} oncancel={(event)=>{event.preventDefault();void decideCloud(false)}}>
+    <header class="dialog-header"><div><h2>Подключить облако NEXORA?</h2><p>Операции, цели и фотографии будут доступны на подключённых устройствах.</p></div></header>
+    {#if cloudPromptError}<p class="notice error" role="alert">{cloudPromptError}</p>{/if}
+    <footer class="dialog-actions"><button class="secondary" disabled={cloudPromptBusy} onclick={()=>decideCloud(false)}>Позже</button>
+      <button class="primary" disabled={cloudPromptBusy} onclick={()=>decideCloud(true)}>{cloudPromptBusy?'Подключаем…':'Подключить облако'}</button></footer>
+  </dialog>
+{/if}
 
 {#if view!=='main'}
   {#if w}<Overlay {view} {widget} {w} {refresh}/>{:else}<section class="overlay glass"><Logo size={33}/><p>{error||'Загрузка…'}</p><button class="secondary" onclick={()=>api.native('close')}>Закрыть</button></section>{/if}

@@ -205,6 +205,17 @@ pub async fn native(
             }
         }
         "close" => window.close().map_err(err)?,
+        "system-blur" if window.label() == "main" => {
+            #[cfg(windows)]
+            {
+                use tauri::{utils::config::WindowEffectsConfig, window::Effect};
+                let effects = data["enabled"].as_bool().unwrap_or(false).then(|| WindowEffectsConfig {
+                    effects: vec![Effect::Acrylic],
+                    ..Default::default()
+                });
+                window.set_effects(effects).map_err(err)?;
+            }
+        }
         #[cfg(windows)]
         "start-menu" => {
             blocking(|| {
@@ -271,7 +282,7 @@ pub fn setup(
                 let state = app.state::<State>().inner().clone();
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = blocking(move || super::media::sync(&state)).await;
+                    let _ = blocking(move || super::media::sync(&state, false)).await;
                     let _ = app.emit("nexora-refresh", ());
                     let _ = app.emit("nexora-photo-refresh", ());
                 });
@@ -393,7 +404,7 @@ fn monitor(app: AppHandle, state: State, tray_start: bool) {
             let state = state.clone();
             let app = app.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                if let Ok(status) = super::media::sync(&state) {
+                if let Ok(status) = super::media::sync(&state, true) {
                     if status["refreshed"].as_bool() == Some(true) {
                         let _ = app.emit("nexora-refresh", ());
                         let _ = app.emit("nexora-photo-refresh", ());

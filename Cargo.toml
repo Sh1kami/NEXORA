@@ -1,6 +1,6 @@
 [package]
 name = "nexora"
-version = "0.6.0-rc.1"
+version = "0.6.0-rc.2"
 edition = "2021"
 default-run = "nexora"
 
@@ -28,7 +28,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 arboard = "3.7"
 ab_glyph = "0.2"
 base64 = "0.22"
-time = { version = "0.3.55", features = ["parsing", "macros"] }
+time = { version = "0.3.55", features = ["formatting", "parsing", "macros"] }
 
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.15", default-features = false }

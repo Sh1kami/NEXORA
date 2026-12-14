@@ -481,6 +481,7 @@ pub struct PublicPlayer {
     pub goals: Vec<PublicGoal>,
     pub last_work: Option<String>,
     pub last_sync: Option<i64>,
+    pub static_id: Option<String>,
 }
 
 #[derive(Deserialize, serde::Serialize)]
@@ -565,6 +566,19 @@ impl crate::Ledger {
             )?
         };
         parse_ok::<Reply>(response).map(|reply| reply.options)
+    }
+
+    pub fn public_static(&self, update: Option<Option<&str>>) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        struct Reply {
+            static_id: Option<String>,
+        }
+        let auth = self.cloud_credentials()?.ok_or(CloudError::Unauthorized)?;
+        let api = Api::new(&auth.profile.endpoint)?;
+        let server = self.active_server()?.ok_or(CloudError::Rejected)?;
+        let payload = update.map_or_else(|| serde_json::json!({"server":server}), |value| serde_json::json!({"server":server,"static_id":value}));
+        let response = api.post("public_static", &auth.profile.nickname, &auth.secret, payload)?;
+        parse_ok::<Reply>(response).map(|reply| reply.static_id)
     }
 }
 

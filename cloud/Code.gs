@@ -166,8 +166,9 @@ function dispatch_(db, request) {
     return imageRequest_(db, owner, request);
   }
   if (request.action === 'public_goal_image') return publicGoalImage_(db, allUsers, log, request);
-  if (request.action === 'privacy_get') return { ok: true, options: privacy_(db, owner) };
+  if (request.action === 'privacy_get') return { ok: true, options: visiblePrivacy_(privacy_(db, owner)) };
   if (request.action === 'privacy_set') return savePrivacy_(db, owner, request.options);
+  if (request.action === 'public_static') return staticId_(db, owner, JSON.parse(person[2]), request);
   if (request.action === 'players' || request.action === 'rankings') {
     return publicDirectory_(db, users, log, owner, request);
   }
@@ -398,14 +399,41 @@ function savePrivacy_(db, owner, options) {
       || Object.keys(options).some(key => !PRIVACY_KEYS.includes(key) || typeof options[key] !== 'boolean')) {
     return { ok: false, error: 'invalid_options' };
   }
+  const stored = privacy_(db, owner);
+  const payload = Object.assign({}, options);
+  if (stored.staticByServer) payload.staticByServer = stored.staticByServer;
+  return writePrivacy_(db, owner, payload) ? { ok: true, options } : { ok: false, error: 'not_initialized' };
+}
+
+function visiblePrivacy_(stored) {
+  const result = {};
+  for (const key of PRIVACY_KEYS) if (typeof stored[key] === 'boolean') result[key] = stored[key];
+  return result;
+}
+
+function staticId_(db, owner, server, request) {
+  if (request.server !== server) return { ok: false, error: 'invalid_server' };
+  const stored = privacy_(db, owner);
+  const ids = Object.assign(Object.create(null), stored.staticByServer || {});
+  if (request.static_id !== undefined) {
+    if (request.static_id === null) delete ids[server];
+    else if (typeof request.static_id === 'string' && /^[0-9]{1,12}$/.test(request.static_id)) ids[server] = request.static_id;
+    else return { ok: false, error: 'invalid_static_id' };
+    stored.staticByServer = ids;
+    if (!writePrivacy_(db, owner, stored)) return { ok: false, error: 'not_initialized' };
+  }
+  return { ok: true, static_id: ids[server] || null };
+}
+
+function writePrivacy_(db, owner, stored) {
   const tab = db.getSheetByName('PublicProfiles');
-  if (!tab) return { ok: false, error: 'not_initialized' };
+  if (!tab) return false;
   const row = rows_(tab, 2).findIndex(item => item[0] === owner);
-  const payload = JSON.stringify(options);
+  const payload = JSON.stringify(stored);
   if (row < 0) tab.appendRow([owner, payload]);
   else tab.getRange(row + 2, 2, 1, 1).setValue(payload);
   SpreadsheetApp.flush();
-  return { ok: true, options };
+  return true;
 }
 
 function collectPublicState_(log, lookup) {
@@ -495,6 +523,8 @@ function publicDirectory_(db, users, log, owner, request) {
       if (options[key] === true) stats[key] = totals[key].toString();
     }
     const summary = { nickname: player.nickname, server: player.server, self: owner === player.owner, stats };
+    const staticId = (options.staticByServer || {})[player.server];
+    if (typeof staticId === 'string' && /^[0-9]{1,12}$/.test(staticId)) summary.static_id = staticId;
     if (!ranking) {
       summary.goals = publicGoals_(player.entities, options.goalProgress === true ? totals.available : null);
       if (options.lastSync === true && player.lastSync) summary.last_sync = player.lastSync;

@@ -38,26 +38,11 @@ Filename: "{app}\nexora-installed"; Section: "NEXORA"; Key: "Installed"; String:
 Type: files; Name: "{app}\nexora-installed"
 
 [Icons]
-Name: "{userprograms}\NEXORA\NEXORA"; Filename: "{app}\Nexora.exe"; WorkingDir: "{app}"; IconFilename: "{app}\Nexora.exe"; AppUserModelID: "com.nexora.desktop"; Comment: "NEXORA — финансовый помощник Majestic RP"
-Name: "{group}\Восстановление NEXORA"; Filename: "{app}\update-recovery.exe"
 Name: "{autodesktop}\NEXORA"; Filename: "{app}\Nexora.exe"; Tasks: desktopicon
-
-[Run]
-Filename: "{win}\explorer.exe"; Parameters: "/select,""{userprograms}\NEXORA\NEXORA.lnk"""; Description: "Открыть ярлык NEXORA для закрепления в меню «Пуск»"; Flags: postinstall unchecked skipifsilent runasoriginaluser nowait; Check: PinShortcutExists; BeforeInstall: ExplainPinning
 
 [Code]
 const
   WebViewKey = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
-
-function PinShortcutExists: Boolean;
-begin
-  Result := FileExists(ExpandConstant('{userprograms}\NEXORA\NEXORA.lnk'));
-end;
-
-procedure ExplainPinning;
-begin
-  MsgBox('Нажмите правой кнопкой на выделенный ярлык и выберите «Закрепить на начальном экране». Эту команду также можно найти, набрав NEXORA в поиске Windows.', mbInformation, MB_OK);
-end;
 
 function HasWebView2: Boolean;
 var

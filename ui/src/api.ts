@@ -20,7 +20,7 @@ export type Workspace={
   farm:Farm[];assets:Asset[];days:Day[];achievements:Achievement[];lastReconciliation:number|null;
   game:boolean;advanced:boolean;lastAccount:string|null;cloudActive:boolean;templates:{title:string;amount:string;category:string;comment:string}[];
 };
-export type Boot={locale?:import('./i18n').Locale;server:string|null;nickname:string|null;cloudAvailable:boolean;cloudActive:boolean;recovery?:string;recoveryWritable?:boolean;backups?:string[]};
+export type Boot={locale?:import('./i18n').Locale;server:string|null;nickname:string|null;cloudAvailable:boolean;cloudActive:boolean;cloudPromptDismissed?:boolean;recovery?:string;recoveryWritable?:boolean;backups?:string[]};
 export type Payload=Record<string, unknown>;
 export const api={
   boot:()=>invoke<Boot>('bootstrap'),
