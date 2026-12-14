@@ -110,6 +110,14 @@ def run_case(desktop, package, previous, work, evidence, installed, candidate=Fa
     original_db, original_photo = digest(db_file), digest(photo)
     original_app, original_engine = digest(app), digest(updater)
     assert call(recovery, env, "--verify-package", "--package", str(package))[0]["version"] == target_version
+    if candidate and not installed:
+        blocked_webview = work / "blocked-webview"
+        blocked_webview.write_text("QA: use a file where WebView2 needs its data directory",encoding="utf-8")
+        rollback_env = dict(env, WEBVIEW2_USER_DATA_FOLDER=str(blocked_webview))
+        rollback, _ = call(recovery,rollback_env,"--apply","--package",str(package),"--no-restart",success=False)
+        assert rollback["status"] == "rolled_back", rollback
+        assert digest(app) == original_app and digest(updater) == original_engine
+        assert digest(db_file) == original_db and digest(photo) == original_photo
     if installed and not candidate:
         script = Path(__file__).with_name("Update-Repair.ps1")
         result, _ = call("pwsh", env, "-NoProfile", "-NonInteractive", "-File", str(script),
@@ -165,6 +173,7 @@ def run_case(desktop, package, previous, work, evidence, installed, candidate=Fa
         verify_upgrade_state(db_file,baseline)
     return {"from":old_version, "to":target_version, "installed_layout":installed,
             "manual_and_start_301":not candidate,"original_recovery_applied":True,"unchanged_sqlite_photo_and_dpapi":True,
+            "candidate_rollback_tested":candidate and not installed,
             "repair_button_tested":installed and not candidate,"check_after_repair":current["status"]}
 
 
@@ -173,6 +182,7 @@ def main():
     parser.add_argument("assets", type=Path)
     parser.add_argument("evidence", type=Path)
     parser.add_argument("--candidate", type=Path, help="Unpublished candidate, applied offline with the published 0.5.3 engine")
+    parser.add_argument("--layout", choices=["portable","installed","both"], default="both")
     args = parser.parse_args()
     assets, evidence = args.assets.resolve(), args.evidence.resolve()
     evidence.mkdir(parents=True, exist_ok=True)
@@ -180,6 +190,8 @@ def main():
     with Desktop() as desktop, tempfile.TemporaryDirectory(prefix="nexora-signed-repair-",ignore_cleanup_errors=True) as temp:
         cases = (("0.5.3",False),("0.5.3",True)) if args.candidate else (("0.5.0",False),("0.5.0",True),("0.5.1-rc.1",False))
         for version, installed in cases:
+            if args.layout != "both" and installed != (args.layout == "installed"):
+                continue
             run_dir = Path(temp) / f"{version}-{installed}"
             run_dir.mkdir()
             screenshots = evidence / run_dir.name
