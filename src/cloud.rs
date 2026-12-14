@@ -243,6 +243,26 @@ impl Api {
         )?)
     }
 
+    pub(crate) fn ai_grant(
+        &self,
+        nick: &str,
+        secret: &Secret,
+        owner: Uuid,
+        body_hash: &str,
+    ) -> Result<zeroize::Zeroizing<String>> {
+        #[derive(Deserialize)]
+        struct Grant {
+            token: String,
+        }
+        let result: Grant = parse_ok(self.post(
+            "ai_grant",
+            nick,
+            secret,
+            serde_json::json!({"owner":owner,"body_hash":body_hash}),
+        )?)?;
+        Ok(zeroize::Zeroizing::new(result.token))
+    }
+
     pub(crate) fn rotate_key(&self, nick: &str, old: &Secret, new: &Secret) -> Result<Uuid> {
         #[derive(Deserialize)]
         struct Receipt {

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { createHash, randomUUID } = require('node:crypto');
+const { createHash, createHmac, randomUUID } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const test = require('node:test');
 const vm = require('node:vm');
@@ -68,6 +68,7 @@ function fixture(options = {}) {
         .update(typeof input === 'string' ? input : Buffer.from(input), encoding).digest()),
       base64Decode: input => Array.from(Buffer.from(input, 'base64')),
       base64Encode: bytes => Buffer.from(bytes).toString('base64'),
+      computeHmacSha256Signature: (input,key) => Array.from(createHmac('sha256',key).update(input).digest()),
       newBlob: (bytes, type, name) => ({ name, type, getBytes: () => bytes })
     },
     console,
@@ -102,6 +103,27 @@ test('authenticated nickname change preserves owner and accepts an old recovery 
   assert.equal(renamed.nickname, 'Carol');
   assert.equal(call('authenticate', rename).nickname, 'Carol');
   assert.equal(call('profile_nickname', { ...rename, next_nickname: 'Carol' }).owner, original.owner);
+});
+
+test('AI grants require a real profile, expire, and bind the exact request digest', () => {
+  const now = 1780000000000;
+  const call = fixture({now});
+  const {owner}=call('register',alice);
+  const body_hash='b'.repeat(64);
+  const request={...alice,owner,body_hash};
+  assert.equal(call('ai_grant',request).error,'ai_unavailable');
+  const key='a'.repeat(64);
+  call.context.PropertiesService.getScriptProperties().setProperty('NEXORA_AI_GRANT_KEY',key);
+  assert.equal(call('ai_grant',{...request,secret:bob.secret}).error,'unauthorized');
+  assert.equal(call('ai_grant',{...request,body_hash:'other'}).error,'invalid_request');
+  const {token}=call('ai_grant',request);
+  const [aud,sub,id,exp,digest,mac]=token.split('.');
+  assert.equal(aud,'nexora-ai-v1');
+  assert.equal(sub,owner);
+  assert.match(id,/^[0-9a-f-]{36}$/);
+  assert.equal(Number(exp),now/1000+90);
+  assert.equal(digest,body_hash);
+  assert.equal(mac,createHmac('sha256',key).update([aud,sub,id,exp,digest].join('.')).digest('hex'));
 });
 
 test('an interrupted commit can be retried without posting twice', () => {

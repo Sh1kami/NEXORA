@@ -19,6 +19,17 @@ pub(crate) struct CloudCredentials {
 }
 
 impl Ledger {
+    pub fn request_ai_grant(&self, body_hash: &str) -> Result<zeroize::Zeroizing<String>> {
+        let auth = self.cloud_credentials()?.ok_or(CloudError::Credential)?;
+        let owner = auth.profile.owner.ok_or(CloudError::Credential)?;
+        Api::new(&auth.profile.endpoint)?.ai_grant(
+            &auth.profile.nickname,
+            &auth.secret,
+            owner,
+            body_hash,
+        )
+    }
+
     pub fn rename_profile(&mut self, nickname: &str) -> Result<()> {
         let nickname = nickname.trim();
         if !(3..=32).contains(&nickname.chars().count())

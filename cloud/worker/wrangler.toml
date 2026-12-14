@@ -9,7 +9,7 @@ binding = "AI"
 [[d1_databases]]
 binding = "QUOTA"
 database_name = "nexora-ai-quota"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "5e4f497a-c141-47aa-a6d9-1d6b2dcc4e1d"
 
 [triggers]
 crons = ["15 0 * * *"]

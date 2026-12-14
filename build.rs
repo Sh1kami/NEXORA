@@ -5,6 +5,9 @@ fn main() {
     println!("cargo:rerun-if-env-changed=NEXORA_GOOGLE_CLIENT_ID");
     println!("cargo:rerun-if-env-changed=NEXORA_GOOGLE_DESKTOP_SECRET");
     println!("cargo:rerun-if-changed=cloud/endpoint.txt");
+    if std::env::var("NEXORA_AI_ENDPOINT").map_or(true, |value| value.trim().is_empty()) {
+        println!("cargo:rustc-env=NEXORA_AI_ENDPOINT=https://nexora-ai.nexora-shikami.workers.dev");
+    }
     if std::env::var("NEXORA_CLOUD_ENDPOINT").map_or(true, |value| value.trim().is_empty()) {
         let production = include_str!("cloud/endpoint.txt").trim();
         println!("cargo:rustc-env=NEXORA_CLOUD_ENDPOINT={production}");

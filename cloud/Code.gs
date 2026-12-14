@@ -50,7 +50,9 @@ function initialize() {
 }
 
 function doGet() {
-  return response_({ ok: true, version: API_VERSION, rental_sync: true, hidden_qa_profiles: true });
+  const key = PropertiesService.getScriptProperties().getProperty('NEXORA_AI_GRANT_KEY');
+  return response_({ ok: true, version: API_VERSION, rental_sync: true, hidden_qa_profiles: true,
+    ai_profile_grants: typeof key === 'string' && SECRET.test(key) });
 }
 
 function doPost(event) {
@@ -94,7 +96,7 @@ function dispatch_(db, request) {
   const nicknameKey = "nick:" + nickname.toLowerCase();
   const users = db.getSheetByName('Users');
   const allUsers = rows_(users, 5);
-  const byOwner = ['authenticate', 'profile_nickname'].includes(request.action) && typeof request.owner === 'string';
+  const byOwner = ['authenticate', 'profile_nickname', 'ai_grant'].includes(request.action) && typeof request.owner === 'string';
   const personOffset = allUsers.findIndex(row => byOwner ? row[3] === request.owner : row[0] === nicknameKey);
   const person = allUsers[personOffset];
   const hash = digest_(request.secret);
@@ -116,6 +118,18 @@ function dispatch_(db, request) {
   if (!permit_('account:' + owner, 120)) return { ok: false, error: 'quota' };
   if (request.action === 'register' || request.action === 'authenticate') {
     return { ok: true, owner, nickname: JSON.parse(person[1]), server: JSON.parse(person[2]), rental_sync: true };
+  }
+  if (request.action === 'ai_grant') {
+    if (request.owner !== owner || typeof request.body_hash !== 'string' || !SECRET.test(request.body_hash)) {
+      return { ok: false, error: 'invalid_request' };
+    }
+    const key = PropertiesService.getScriptProperties().getProperty('NEXORA_AI_GRANT_KEY');
+    if (typeof key !== 'string' || !SECRET.test(key)) return { ok: false, error: 'ai_unavailable' };
+    const exp = Math.floor(Date.now() / 1000) + 90;
+    const scope = ['nexora-ai-v1', owner, Utilities.getUuid(), exp, request.body_hash].join('.');
+    const signature = Utilities.computeHmacSha256Signature(scope, key, Utilities.Charset.UTF_8);
+    const proof = signature.map(byte => ('0' + (byte & 255).toString(16)).slice(-2)).join('');
+    return { ok: true, token: scope + '.' + proof };
   }
   if (request.action === 'rotate_key') {
     if (typeof request.next_secret !== 'string' || !SECRET.test(request.next_secret)

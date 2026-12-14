@@ -4,12 +4,14 @@
   import { api, message } from './api';
   import { tr, type Locale } from './i18n';
   type Setup={ram:number;threads:number;running:boolean;cloud:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;models:{id:string;gb:number;min:number;installed:boolean}[]};
-  type Quota={limit:number;remaining:number;reserved:number;cost:number;resetsAt:string};
+  type Quota={limit:number;remaining:number;reserved:number;used?:number;cost:number;resetsAt:string;available?:boolean};
   type Answer={answer:string|null;sources:{id:number;title:string;section:string;source:string}[]};
   let {locale,game}: {locale:Locale;game:boolean}=$props();
   const t=(key:string)=>tr(locale,key);
   let setup=$state<Setup|null>(null);
   let quota=$state<Quota|null>(null);
+  let quotaFailed=$state(false);
+  let localSection=$state<HTMLElement>();
   let provider=$state('local');
   let consent=$state(false);
   let question=$state('');
@@ -24,7 +26,10 @@
   async function refresh(){
     setup=await api.assistant<Setup>('setup');
     if(!model)model=setup.saved??setup.recommended??'';
-    if(setup.cloud)quota=await api.assistant<Quota>('quota').catch(()=>null);
+    if(setup.cloud){
+      quotaFailed=false;
+      quota=await api.assistant<Quota>('quota').catch(()=>{quotaFailed=true;return null});
+    }
   }
   async function command(name:string, options:Record<string,boolean>={}){
     busy=true;error='';
@@ -50,7 +55,7 @@
 </script>
 <header class="page-heading"><h1>NEXORA AI</h1><p>{t('legal')} · Majestic RP</p></header>
 <div class="more-grid legal-grid">
-  <section class="glass card">
+  <section class="glass card" bind:this={localSection} tabindex="-1">
     <h2>{t('local')} · Ollama</h2>
     {#if setup}
       <p class="muted">RAM {setup.ram} GiB · CPU {setup.threads}{#if setup.freeGiB!==null} · {t('freeDisk')} {setup.freeGiB} GiB{/if}</p>
@@ -80,20 +85,27 @@
   <section class="glass card">
     <h2>{t('quota')}</h2>
     {#if quota}
-      <p>{quota.reserved.toLocaleString(locale)} / {quota.limit.toLocaleString(locale)}</p>
-      <progress max={quota.limit} value={quota.reserved}></progress>
-      <p class="muted">UTC · {new Date(quota.resetsAt).toISOString().slice(0,16).replace('T',' ')}</p>
-    {:else}<p class="muted">{setup?.cloud?t('loading'):t('quotaUnavailable')}</p>{/if}
+      <p>{t('quotaTotal')} · {quota.limit.toLocaleString(locale)}</p>
+      {#if quota.used!==undefined}<p>{t('quotaUsed')} · {quota.used.toLocaleString(locale)}</p>{/if}
+      <p>{t('quotaReserved')} · {quota.reserved.toLocaleString(locale)}</p>
+      <p>{t('quotaRemaining')} · {quota.remaining.toLocaleString(locale)}</p>
+      <progress aria-label={t('quota')} max={quota.limit} value={quota.limit-quota.remaining}></progress>
+      <p>{new Intl.NumberFormat(locale,{style:'percent',maximumFractionDigits:1}).format((quota.limit-quota.remaining)/quota.limit)}</p>
+      <p class="muted">{t('quotaReset')} · {new Date(quota.resetsAt).toLocaleString(locale,{dateStyle:'short',timeStyle:'short'})}</p>
+      <p role="status">{t(quota.available!==true?'quotaUnavailable':quota.remaining<quota.cost?'quotaExhausted':'quotaReady')}</p>
+    {:else}<p class="muted">{setup?.cloud&&!quotaFailed?t('loading'):t('quotaUnavailable')}</p>{/if}
+    <p class="muted">{t('freeProject')}</p>
+    <button class="secondary" onclick={()=>{localSection?.scrollIntoView({block:'start'});localSection?.focus({preventScroll:true})}}>{t('downloadAssistant')}</button>
   </section>
 </div>
 <form class="glass card" onsubmit={event=>{event.preventDefault();void command('ask')}}>
   <div class="segment" role="group" aria-label="NEXORA AI">
     <button type="button" class:active={provider==='local'} disabled={busy} onclick={()=>{provider='local';consent=false}}>{t('local')}</button>
-    <button type="button" class:active={provider==='cloud'} disabled={busy||!setup?.cloud} onclick={()=>provider='cloud'}>{t('cloud')}</button>
+    <button type="button" class:active={provider==='cloud'} disabled={busy||quota?.available!==true} onclick={()=>provider='cloud'}>{t('cloud')}</button>
   </div>
   <label>{t('ask')}<textarea bind:value={question} minlength="3" maxlength="650" required></textarea></label>
   {#if provider==='cloud'}<label class="check"><input type="checkbox" bind:checked={consent}/> {t('consent')}</label>{/if}
-  <button class="primary" disabled={busy||(provider==='local'?(!gameAllowsAnswer||!selected?.installed):(!consent||!quota||quota.remaining<quota.cost))}>{busy?t('loading'):t('ask')}</button>
+  <button class="primary" disabled={busy||(provider==='local'?(!gameAllowsAnswer||!selected?.installed):(!consent||!quota||quota.available!==true||quota.remaining<quota.cost))}>{busy?t('loading'):t('ask')}</button>
 </form>
 {#if error}<p class="notice error" role="alert">{error}</p>{/if}
 {#if answer}

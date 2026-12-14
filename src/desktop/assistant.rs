@@ -239,7 +239,18 @@ pub async fn assistant(
                 let input = json!({"question":question,"language":language,"sources":evidence});
                 let output = if provider=="cloud" {
                     let base = cloud().ok_or("Облачный ИИ ожидает настройки")?;
-                    read_json(client(45,false)?.post(base.join("ask").map_err(err)?).json(&input).send().map_err(err)?)?
+                    use sha2::{Digest,Sha256};
+                    let body=serde_json::to_vec(&input).map_err(err)?;
+                    let hash=format!("{:x}",Sha256::digest(&body));
+                    let grant=open(&state.path)?.request_ai_grant(&hash).map_err(err)?;
+                    let result=client(45,false)?.post(base.join("ask").map_err(err)?)
+                        .bearer_auth(grant.as_str()).header(reqwest::header::CONTENT_TYPE,"application/json")
+                        .body(body).send().map_err(err)?;
+                    let status=result.status().as_u16();
+                    if status==401 { return Err("Облачный ИИ не подтвердил профиль NEXORA".into()); }
+                    if status==429 { return Err("Достигнут дневной лимит облачного ИИ".into()); }
+                    if status==409 { return Err("Запрос уже обработан сервисом".into()); }
+                    read_json(result)?
                 } else {
                     let _job=LOCAL_JOB.try_lock().map_err(|_|"Локальный ИИ уже занят")?;
                     if !MODELS.iter().any(|(id,_,min)|*id==model && memory_gib()>=*min) {

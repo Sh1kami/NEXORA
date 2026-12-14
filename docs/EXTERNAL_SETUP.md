@@ -23,6 +23,8 @@
 
 ## 3. Бесплатный Cloudflare Workers AI
 
+Для существующего развёртывания NEXORA привязка `QUOTA` и UUID базы уже сохранены в [wrangler.toml](../cloud/worker/wrangler.toml). Выполните шаги подраздела «Авторизация облачного ИИ» для перехода на защищённую генерацию.
+
 1. Откройте [Cloudflare Dashboard](https://dash.cloudflare.com/) и проверьте тариф **Workers Free**. Бесплатный Workers AI предоставляет 10 000 нейронов в сутки на аккаунт Cloudflare со сбросом в 00:00 UTC. Код NEXORA использует модель `@cf/zai-org/glm-4.7-flash` и отдельное ограничение резервов. [Тариф Workers AI](https://developers.cloudflare.com/workers-ai/platform/pricing/) · [Модель](https://developers.cloudflare.com/workers-ai/models/glm-4.7-flash/)
 2. В терминале с Node.js откройте каталог [cloud/worker](../cloud/worker) и выполните:
 
@@ -31,18 +33,31 @@
    npx wrangler d1 create nexora-ai-quota
    ```
 
-3. Подставьте выданный UUID базы вместо шаблона `database_id` в локальной копии [wrangler.toml](../cloud/worker/wrangler.toml). При запросе CLI зарегистрируйте поддомен `workers.dev`. Примените схему, разверните Worker и добавьте секрет:
+3. При настройке нового проекта укажите UUID своей базы в локальной копии [wrangler.toml](../cloud/worker/wrangler.toml). При запросе CLI зарегистрируйте поддомен `workers.dev`. Примените схему и разверните Worker:
 
    ```powershell
    npx wrangler d1 execute nexora-ai-quota --remote --file schema.sql
    npx wrangler deploy
-   npx wrangler secret put NEXORA_QUOTA_SALT
    ```
 
-   Введите случайное значение, созданное менеджером паролей. Оно используется при подсчёте дневного лимита по IP. Счётчик хранит дневные хеши, задания очистки удаляют старые записи. [Документация D1](https://developers.cloudflare.com/d1/get-started/) · [Секреты Worker](https://developers.cloudflare.com/workers/configuration/secrets/)
+   Включите авторизацию генерации по следующему подразделу. [Документация D1](https://developers.cloudflare.com/d1/get-started/) · [Секреты Worker](https://developers.cloudflare.com/workers/configuration/secrets/)
 
-4. Откройте `https://<worker>.<account>.workers.dev/quota`. Ответ содержит `limit`, `reserved`, `remaining`, `cost` и `resetsAt`. `reserved` включает расход по ответам с известным числом токенов и резерв запросов без этой статистики. Потребление всего аккаунта отображает Cloudflare. Подставьте базовый адрес Worker без пути в [переменную GitHub Actions](https://github.com/Sh1kami/NEXORA/settings/variables/actions) `NEXORA_AI_ENDPOINT`. Настройка подхватывается при следующей компиляции.
+4. Откройте [публичный счётчик](https://nexora-ai.nexora-shikami.workers.dev/quota). После включения авторизации он показывает `used` по счётчикам токенов модели и `reserved` для активных запросов и вызовов без подтверждённого расхода. Потребление всего аккаунта отображает Cloudflare. Базовый адрес приложения задаёт [переменная GitHub Actions](https://github.com/Sh1kami/NEXORA/settings/variables/actions) `NEXORA_AI_ENDPOINT`.
 5. Для проверки импортируйте разрешённый тестовый пакет правил, выберите облачный ИИ, подтвердите отправку текста и задайте вопрос с однозначным ответом. Сопоставьте ответ с источником и убедитесь, что общий резерв изменился. Проверьте доступность локального режима при отказе Worker.
+
+### Авторизация облачного ИИ
+
+1. Создайте в менеджере паролей случайное значение из 64 строчных шестнадцатеричных знаков. Используйте одно значение на двух серверах.
+2. Откройте [проект Apps Script](https://script.google.com/home/projects). В **Project Settings → Script properties** добавьте `NEXORA_AI_GRANT_KEY`. Обновите Code.gs и существующее развёртывание по шагам раздела 1. На рабочем `/exec` поле `ai_profile_grants` должно стать `true`.
+3. В каталоге `cloud/worker` примените дополнение схемы в существующей D1, затем сохраните то же значение как секрет Worker:
+
+   ```powershell
+   npx wrangler d1 execute nexora-ai-quota --remote --file schema.sql
+   npx wrangler secret put NEXORA_AI_GRANT_KEY
+   npx wrangler deploy
+   ```
+
+4. Откройте [публичный счётчик](https://nexora-ai.nexora-shikami.workers.dev/quota), проверьте поле `available`. Вызов `/ask` без подтверждения профиля должен возвращать HTTP 401. Клиент получает одноразовое разрешение от Apps Script после проверки профиля, а Worker проверяет подпись и хеш запроса. Срок разрешения — 90 секунд. Повтор того же разрешения возвращает 409 и не резервирует квоту повторно. Ключ остаётся в свойствах Apps Script и секретах Cloudflare.
 
 ## 4. Локальный ИИ и библиотека правил
 
