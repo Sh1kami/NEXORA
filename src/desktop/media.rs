@@ -99,6 +99,7 @@ pub async fn cloud(
                 json!(ledger.save_cloud_recovery(&path).map_err(err)?.as_str())
             }
             "rotate" => { ledger.rotate_cloud_key().map_err(err)?; Value::Null }
+            "rename" => { ledger.rename_profile(get("nickname")).map_err(err)?; Value::Null }
             "resolve" => {
                 let conflict=ledger.cloud_conflicts().map_err(err)?.into_iter()
                     .find(|item| item.id==get("id") && item.entity==get("entity")).ok_or("Конфликт уже обработан")?;
@@ -316,6 +317,9 @@ pub async fn preferences(state: tauri::State<'_, State>) -> Result<Value> {
             "game_hotkey",
             "game_processes",
             "close_to_tray",
+            "ui_theme",
+            "ui_background",
+            "ui_window_opacity",
             "ui_zoom",
             "ui_reduced_motion",
             "ui_effects",

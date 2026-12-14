@@ -17,7 +17,7 @@ pub enum CloudError {
     RequiresLogin,
     #[error("Некорректный ответ API")]
     InvalidResponse,
-    #[error("Ник уже занят")]
+    #[error("Ник уже занят. Если это ваш профиль, откройте его на прежнем компьютере или восстановите из файла и кода.")]
     NicknameUnavailable,
     #[error("Секрет профиля не принят")]
     Unauthorized,
@@ -214,6 +214,35 @@ impl Api {
         parse_ok(self.post("authenticate", nick, secret, serde_json::json!({}))?)
     }
 
+    pub(crate) fn authenticate_owner(
+        &self,
+        nick: &str,
+        secret: &Secret,
+        owner: Uuid,
+    ) -> Result<Identity> {
+        parse_ok(self.post(
+            "authenticate",
+            nick,
+            secret,
+            serde_json::json!({"owner":owner}),
+        )?)
+    }
+
+    pub(crate) fn rename_profile(
+        &self,
+        nick: &str,
+        secret: &Secret,
+        owner: Uuid,
+        next: &str,
+    ) -> Result<Identity> {
+        parse_ok(self.post(
+            "profile_nickname",
+            nick,
+            secret,
+            serde_json::json!({"owner":owner,"next_nickname":next}),
+        )?)
+    }
+
     pub(crate) fn rotate_key(&self, nick: &str, old: &Secret, new: &Secret) -> Result<Uuid> {
         #[derive(Deserialize)]
         struct Receipt {
@@ -244,7 +273,12 @@ impl Api {
     }
 
     pub fn pull(&self, nick: &str, secret: &Secret, cursor: u64) -> Result<Pull> {
-        parse_ok(self.post("pull", nick, secret, serde_json::json!({ "after": cursor, "rental_sync": true }))?)
+        parse_ok(self.post(
+            "pull",
+            nick,
+            secret,
+            serde_json::json!({ "after": cursor, "rental_sync": true }),
+        )?)
     }
 
     pub fn push(
@@ -438,7 +472,10 @@ pub struct Directory {
 pub type Privacy = std::collections::BTreeMap<String, bool>;
 
 fn hidden_qa(nickname: &str) -> bool {
-    nickname.trim().to_ascii_lowercase().starts_with("nexora_qa_")
+    nickname
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("nexora_qa_")
 }
 
 impl crate::Ledger {
@@ -470,7 +507,9 @@ impl crate::Ledger {
             if rank.is_some() { "rankings" } else { "players" }, &auth.profile.nickname, &auth.secret,
             serde_json::json!({ "metric": rank, "server": server, "period": period, "offset": offset }),
         )?)?;
-        directory.players.retain(|player| !hidden_qa(&player.nickname));
+        directory
+            .players
+            .retain(|player| !hidden_qa(&player.nickname));
         Ok(directory)
     }
 

@@ -204,11 +204,19 @@ pub async fn native(
                 window.maximize().map_err(err)?
             }
         }
-        "close" => {
-            if window.label().starts_with("widget-") {
-                remember_widgets(&app, &state, Some(window.label()));
-            }
-            window.close().map_err(err)?;
+        "close" => window.close().map_err(err)?,
+        #[cfg(windows)]
+        "start-menu" => {
+            blocking(|| {
+                use std::os::windows::process::CommandExt;
+                let shortcut = crate::start_menu::register().map_err(err)?;
+                std::process::Command::new("explorer.exe")
+                    .raw_arg(format!("/select,\"{}\"", shortcut.display()))
+                    .spawn()
+                    .map_err(err)?;
+                Ok(())
+            })
+            .await?;
         }
         "drag" => window.start_dragging().map_err(err)?,
         "quick" => overlay(&app, "quick", 460.0, 390.0)?,
@@ -329,7 +337,14 @@ fn monitor(app: AppHandle, state: State, tray_start: bool) {
                 use crate::game_monitor::Event;
                 match event {
                     Event::QuickMenu => {
-                        let _ = overlay(&app, "quick", 460.0, 390.0);
+                        let hidden = app
+                            .get_webview_window("main")
+                            .is_some_and(|window| matches!(window.is_visible(), Ok(false)));
+                        if hidden && !state.game.load(Ordering::Relaxed) {
+                            main_window(&app);
+                        } else {
+                            let _ = overlay(&app, "quick", 460.0, 390.0);
+                        }
                     }
                     Event::HotkeyUnavailable => {
                         let _ = app.emit("nexora-hotkey-error", ());

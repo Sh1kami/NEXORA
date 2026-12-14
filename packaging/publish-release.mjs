@@ -8,7 +8,7 @@ assert.match(tag, /^v\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/);
 const folder = resolve(directory);
 const token = process.env.GH_TOKEN;
 assert.ok(token, 'GitHub release token missing');
-const repository = 'Sh1kami/NEXORA_2';
+const repository = 'Sh1kami/NEXORA';
 const base = `https://api.github.com/repos/${repository}`;
 const preview = tag.includes('-');
 const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json',
@@ -26,15 +26,19 @@ assert.equal(tags.ref, `refs/tags/${tag}`);
 const all = await api(`${base}/releases?per_page=100`);
 let release = all.find(item => item.tag_name === tag);
 if (!release) {
-    release = await api(`${base}/releases`, 'POST', JSON.stringify({ tag_name: tag, name: `NEXORA ${tag.slice(1)}`,
-        draft: true, prerelease: preview, generate_release_notes: true }));
+    const changelog = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8');
+    const notes = changelog.split(/^## /m).find(entry => entry.startsWith(`${tag.slice(1)}\n`)
+        || entry.startsWith(`${tag.slice(1)}\r\n`));
+    assert.ok(notes, `Missing CHANGELOG.md section for ${tag}`);
+    release = await api(`${base}/releases`, 'POST', JSON.stringify({ tag_name: tag, name: `NEXORA ${tag.slice(1)} · Windows x64`,
+        body: notes.split(/\r?\n/).slice(1).join('\n').trim(), draft: true, prerelease: preview }));
 }
 assert.equal(release.prerelease, preview);
 const names = readdirSync(folder, { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name);
-assert.equal(names.length, 10, 'Unexpected set of release assets');
+assert.equal(names.length, 8, 'Unexpected set of release assets');
 const upload = new URL(release.upload_url.split('{')[0]);
 assert.equal(upload.origin, 'https://uploads.github.com');
-assert.match(upload.pathname, /^\/repos\/Sh1kami\/NEXORA_2\/releases\/\d+\/assets$/i);
+assert.match(upload.pathname, /^\/repos\/Sh1kami\/NEXORA\/releases\/\d+\/assets$/i);
 for (const name of names) {
     const payload = readFileSync(join(folder, name));
     let item = release.assets.find(entry => entry.name === name);

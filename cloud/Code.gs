@@ -94,7 +94,8 @@ function dispatch_(db, request) {
   const nicknameKey = "nick:" + nickname.toLowerCase();
   const users = db.getSheetByName('Users');
   const allUsers = rows_(users, 5);
-  const personOffset = allUsers.findIndex(row => row[0] === nicknameKey);
+  const byOwner = ['authenticate', 'profile_nickname'].includes(request.action) && typeof request.owner === 'string';
+  const personOffset = allUsers.findIndex(row => byOwner ? row[3] === request.owner : row[0] === nicknameKey);
   const person = allUsers[personOffset];
   const hash = digest_(request.secret);
   if (request.action === 'register' && !person) {
@@ -132,6 +133,16 @@ function dispatch_(db, request) {
     users.getRange(personOffset + 2, 3, 1, 1).setValue(JSON.stringify(request.server));
     SpreadsheetApp.flush();
     return { ok: true, owner, server: request.server };
+  }
+  if (request.action === 'profile_nickname') {
+    const next = typeof request.next_nickname === 'string' ? request.next_nickname.normalize('NFKC').trim() : '';
+    if (!/^[\p{L}\p{N}_ -]{3,32}$/u.test(next)) return { ok: false, error: 'invalid_credentials' };
+    const nextKey = 'nick:' + next.toLowerCase();
+    if (allUsers.some(row => row[0] === nextKey && row[3] !== owner)) return { ok: false, error: 'nickname_unavailable' };
+    if (hiddenQa_(nicknameKey) !== hiddenQa_(nextKey) || hiddenQa_(person[0]) !== hiddenQa_(nextKey)) return { ok: false, error: 'invalid_credentials' };
+    users.getRange(personOffset + 2, 1, 1, 2).setValues([[nextKey, JSON.stringify(next)]]);
+    SpreadsheetApp.flush();
+    return { ok: true, owner, nickname: next, server: JSON.parse(person[2]), rental_sync: true };
   }
   const log = db.getSheetByName('SyncChanges');
   if (request.action === 'image_put' || request.action === 'image_get') {

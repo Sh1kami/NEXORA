@@ -21,7 +21,7 @@ function writeSignature(bytes, path) {
 
 if (output === '--checksums') {
     const names = ['Nexora.exe', 'update.exe', 'update-recovery.exe', 'Nexora-Setup.exe',
-        `NEXORA-Portable-${version}.zip`, 'NEXORA-Update.zip', 'update-manifest.json', 'update-manifest.sig'];
+        'update-manifest.json', 'update-manifest.sig'];
     const sums = Buffer.from(names.map(name => `${hash(readFileSync(join(source, name)))}  ${name}\n`).join(''));
     writeFileSync(join(source, 'SHA256SUMS.txt'), sums);
     writeSignature(sums, join(source, 'SHA256SUMS.sig'));

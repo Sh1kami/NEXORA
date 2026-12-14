@@ -269,6 +269,15 @@ def run_app(desktop, exe, widget_titles=(), click_through=None, environment=None
         else:
             working_set, _ = child.sample()
             cpu_before, cpu_after, elapsed = 0, 0, 1
+        installed_profile = Path((environment or {}).get("LOCALAPPDATA", exe.parent)) / "Nexora" / "ledger.sqlite3"
+        portable_profile = exe.parent / "nexora-data" / "ledger.sqlite3"
+        database = installed_profile if (exe.parent / "nexora-installed").exists() else portable_profile
+        if database.exists():
+            try:
+                with closing(sqlite3.connect(database)) as db, db:
+                    db.execute("INSERT OR REPLACE INTO local_settings(key,value) VALUES('close_to_tray','0')")
+            except sqlite3.DatabaseError:
+                pass  # The corrupt / pre-migration fixtures deliberately lack these settings.
         check(post_message(windows["NEXORA"], 0x0010, 0, 0))  # WM_CLOSE, private desktop only
         child.wait(5000)
     cpu_core_percent = (cpu_after - cpu_before) / elapsed * 100

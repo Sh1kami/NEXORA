@@ -15,6 +15,7 @@
   import Overlay from './Overlay.svelte';
   import LiquidOptics from './LiquidOptics.svelte';
   import { update, type UpdateResult } from './update';
+  import { applyAppearance } from './appearance';
   import { moreGroups, routeGroups, routes, simpleRoutes } from './routes';
   const params=new URL(location.href).searchParams;
   const view=params.get('view')??'main';
@@ -63,6 +64,7 @@
   async function showPreferences(){
     if(!boot?.server||boot.recovery)return;
     const options=await api.preferences();
+    applyAppearance(options);
     document.documentElement.dataset.liquid=options.ui_experimental_glass==='0'?'off':'on';
     updatesNotifications=options.updates_notifications!=='0';
     updatesQuietGame=options.updates_quiet_game!=='0';

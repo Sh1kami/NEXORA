@@ -81,7 +81,7 @@ impl Ledger {
         let data = unseal(&bytes, code.trim())?;
         let api = Api::new(&data.endpoint)?;
         let secret = Secret::from_hex(Zeroizing::new(data.secret.clone()))?;
-        let remote = api.authenticate(&data.nickname, &secret)?;
+        let remote = api.authenticate_owner(&data.nickname, &secret, data.owner)?;
         if remote.owner != data.owner {
             return Err(CloudError::Unauthorized);
         }

@@ -33,6 +33,7 @@ function fixture(options = {}) {
         getRange(row, col, count, width) {
           return {
             setValue: value => { rows[row - 1][col - 1] = value; },
+            setValues: matrix => matrix.forEach((line, dy) => line.forEach((value, dx) => { rows[row - 1 + dy][col - 1 + dx] = value; })),
             getValues: () => rows.slice(row - 1, row - 1 + count)
               .map(cells => cells.slice(col - 1, col - 1 + width))
           };
@@ -88,6 +89,20 @@ function fixture(options = {}) {
 
 const alice = { nickname: 'Alice', server: 'Alpha', secret: 'a'.repeat(64) };
 const bob = { nickname: 'Bob', server: 'Alpha', secret: 'b'.repeat(64) };
+
+test('authenticated nickname change preserves owner and accepts an old recovery nickname', () => {
+  const call = fixture();
+  const original = call('register', alice);
+  call('register', bob);
+  const rename = { ...alice, owner: original.owner };
+  assert.equal(call('profile_nickname', { ...rename, next_nickname: 'Bob' }).error, 'nickname_unavailable');
+  assert.equal(call('profile_nickname', { ...rename, secret: bob.secret, next_nickname: 'Carol' }).error, 'unauthorized');
+  const renamed = call('profile_nickname', { ...rename, next_nickname: 'Carol' });
+  assert.equal(renamed.owner, original.owner);
+  assert.equal(renamed.nickname, 'Carol');
+  assert.equal(call('authenticate', rename).nickname, 'Carol');
+  assert.equal(call('profile_nickname', { ...rename, next_nickname: 'Carol' }).owner, original.owner);
+});
 
 test('an interrupted commit can be retried without posting twice', () => {
   const options = {};

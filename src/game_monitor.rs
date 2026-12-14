@@ -20,7 +20,7 @@ use windows_sys::Win32::{
 
 const RECONFIGURE: u32 = WM_APP + 17;
 const HOTKEY: i32 = 1;
-pub const GAME_PROCESSES: &str = "GTA5.exe, GTA5_Enhanced.exe, ragemp_v.exe";
+pub const GAME_PROCESSES: &str = "GTA5.exe, GTA5_Enhanced.exe";
 
 #[derive(Clone)]
 pub struct RootWake(AppHandle);

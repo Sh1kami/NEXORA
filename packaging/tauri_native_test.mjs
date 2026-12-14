@@ -133,7 +133,27 @@ with sqlite3.connect(sys.argv[1]) as db:
   await action('farm-edit',{id:session,title:'Контракты Los Santos'});
 }
 try{
-  if(mode==='auxiliary'){
+  if(mode==='appearance'){
+    await page.getByRole('heading',{name:'Добро пожаловать'}).waitFor();
+    assert.equal(await page.getByLabel('Игровой сервер').inputValue(),'');
+    await onboard('NEXORA_QA_Local');
+    await navigate('Настройки');
+    await page.getByLabel('Игровой никнейм').fill('NEXORA_QA_Renamed');
+    await page.getByRole('button',{name:'Сохранить никнейм'}).click();
+    await page.getByText('Никнейм сохранён',{exact:true}).waitFor();
+    await page.getByLabel('Цветовая гамма').selectOption('ocean');
+    await page.getByLabel('Фон окна').selectOption('solid');
+    await page.getByLabel('Непрозрачность окна').fill('100');
+    assert.deepEqual(await page.evaluate(()=>[document.documentElement.dataset.theme,document.documentElement.dataset.background,
+      getComputedStyle(document.body).backgroundColor,getComputedStyle(document.body).backgroundImage]),['ocean','solid','rgb(12, 26, 40)','none']);
+    await navigate('Виджеты');
+    const popup=context.waitForEvent('page');
+    const widgetSwitch=page.getByRole('switch').first();
+    await widgetSwitch.check();
+    const widgetWindow=await popup;
+    await widgetWindow.getByRole('button',{name:'Закрыть окно'}).click();
+    await page.waitForFunction(()=>!(document.querySelector('input[role="switch"]')?.checked));
+  }else if(mode==='auxiliary'){
     await onboard('NEXORA_QA_Windows');
     const {accounts}=await command('workspace');
     await action('entry',{type:'opening',account:accounts[0].id,amount:20850000,date:new Date().toISOString().slice(0,10)});

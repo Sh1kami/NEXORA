@@ -28,7 +28,7 @@
 
 [Склад](windows/16-stock.png) · [Доходы](windows/17-income.png) · [Расходы](windows/18-expense.png) · [Аренда](windows/19-rentals.png) · [Аналитика](windows/20-analytics.png) · [Игроки](windows/21-players.png) · [Рейтинги](windows/22-rankings.png) · [Достижения](windows/23-achievements.png) · [Виджеты](windows/24-widgets.png) · [Настройки](windows/25-settings.png) · [Сегодня в расширенном режиме](windows/26-home-advanced.png) · [Диагностика SQLite](windows/27-startup-recovery.png)
 
-Компоновку и общие компоненты проверяли по нативным кадрам. Для справки об устройстве компонентов и выбранном движке см. [дизайн-систему](../DESIGN.md).
+Компоновку и общие компоненты проверяли по нативным кадрам. Для справки об устройстве компонентов и выбранном движке см. [дизайн-систему](../docs/DESIGN.md).
 
 ## Размер окна и масштаб
 

@@ -65,6 +65,9 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
                 process.wait(8000)
                 continue
             if 'NEXORA' in windows:
+                if database.exists():
+                    with closing(sqlite3.connect(database)) as conn,conn:
+                        conn.execute("INSERT OR REPLACE INTO local_settings(key,value) VALUES('close_to_tray','0')")
                 smoke.check(smoke.post_message(windows['NEXORA'],0x0010,0,0))
                 process.wait(8000)
             time.sleep(0.8)
@@ -79,6 +82,11 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
                 assert conn.execute("SELECT owner FROM cloud_identity").fetchone()==(None,)
                 assert conn.execute("SELECT amount FROM entries WHERE kind=2").fetchone()==(500,)
                 assert conn.execute("SELECT COUNT(*) FROM sync_queue").fetchone()[0]>0
+            elif mode=='appearance':
+                settings=dict(conn.execute('SELECT key,value FROM local_settings'))
+                assert settings['profile_nickname']=='NEXORA_QA_Renamed'
+                assert settings['ui_theme']=='ocean' and settings['ui_background']=='solid' and settings['ui_window_opacity']=='100'
+                assert not json.loads(settings['widgets_layout'])[0]['enabled']
             else:
                 assert conn.execute("SELECT value FROM local_settings WHERE key='cloud_disabled'").fetchone()==('1',)
                 assert conn.execute('SELECT COUNT(*) FROM cloud_identity').fetchone()==(0,)

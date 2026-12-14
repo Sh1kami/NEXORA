@@ -17,7 +17,7 @@ from smoke_windows import (Desktop, bind, check, enum_callback, enumerate_window
                            post_message, run_app, seed_upgrade_state, verify_upgrade_state,
                            user, window_title, window_visible, w, c)
 
-REPOSITORY = "Sh1kami/NEXORA_2"
+REPOSITORY = "Sh1kami/NEXORA"
 EXECUTABLES = {"Nexora.exe", "update.exe", "update-recovery.exe"}
 
 
@@ -135,12 +135,17 @@ def main():
     root.mkdir()
     stable, preview = release(args.stable), release(args.preview)
     assert not stable["prerelease"] and preview["prerelease"]
-    portable = output / "stable-portable.zip"
-    portable.write_bytes(asset(stable, f"NEXORA-Portable-{args.stable}.zip"))
-    with ZipFile(portable) as archive:
-        assert set(archive.namelist()) == EXECUTABLES
+    portable_name = f"NEXORA-Portable-{args.stable}.zip"
+    if any(item["name"] == portable_name for item in stable["assets"]):
+        portable = output / "stable-portable.zip"
+        portable.write_bytes(asset(stable, portable_name))
+        with ZipFile(portable) as archive:
+            assert set(archive.namelist()) == EXECUTABLES
+            for name in EXECUTABLES:
+                (root / name).write_bytes(archive.read(name))
+    else:
         for name in EXECUTABLES:
-            (root / name).write_bytes(archive.read(name))
+            (root / name).write_bytes(asset(stable, name))
     exe = root / "Nexora.exe"
     updater = root / "update.exe"
     old = command(updater, "--check")

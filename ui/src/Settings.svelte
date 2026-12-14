@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { listen } from '@tauri-apps/api/event';
   import { Cloud, Database, ExternalLink, Gamepad2, KeyRound, LayoutGrid, Settings2, Shield, X } from 'lucide-svelte';
   import { api, message, money, servers, type Workspace } from './api';
   import UpdatePanel from './UpdatePanel.svelte';
+  import { applyAppearance, palettes } from './appearance';
 
   type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null};
   type CloudInfo={available:boolean;enabled:boolean;connected:boolean;staged:boolean;endpoint:string|null;status:{pending:number;conflicts:number};conflicts:{entity:string;id:string;local:string;remote:string}[];stockRejections:[string,string,number][]};
@@ -13,6 +15,7 @@
   let prefs=$state<Record<string,string|boolean|null>>({});
   let info=$state<CloudInfo|null>(null);
   let server=$state('');
+  let nickname=$state('');
   let endpoint=$state('');
   let busy=$state(false);
   let error=$state('');
@@ -37,8 +40,11 @@
   }
   onMount(()=>{
     server=w.server;
+    nickname=w.nickname??'';
     void preferences().catch(cause=>error=message(cause));
     if(page==='settings') void cloudInfo().catch(cause=>error=message(cause));
+    const listener=page==='widgets'?listen('nexora-widgets-changed',()=>void preferences().catch(cause=>error=message(cause))):null;
+    return ()=>{void listener?.then(stop=>stop()).catch(()=>{});};
   });
   async function run(job:()=>Promise<unknown>,caption='Настройки сохранены'){
     error='';status='';busy=true;
@@ -47,6 +53,10 @@
   async function set(key:string,value:string|boolean){
     prefs[key]=value;
     await run(()=>api.action('preference',{key,value:typeof value==='boolean'?(value?'1':'0'):value}));
+  }
+  function appearance(key:string,value:string){
+    applyAppearance({...prefs,[key]:value});
+    void set(key,value);
   }
   async function saveWidgets(){
     await run(async()=>{await api.action('preference',{key:'widgets_layout',value:JSON.stringify(widgets)});await api.native('widgets',{show:true})});
@@ -96,7 +106,23 @@
       {#if !servers.includes(w.server)}<option value={w.server}>{w.server}</option>{/if}
       {#each servers as option}<option value={option}>{option}</option>{/each}</select>
       <button class="secondary" disabled={server===w.server||busy} onclick={()=>run(async()=>{await api.action('server',{server});await refresh()})}>Переключить</button></div>
-    <label class="switch-row"><span>Сворачивать в трей при закрытии</span><input type="checkbox" role="switch" checked={prefs.close_to_tray==='1'} onchange={(event)=>set('close_to_tray',event.currentTarget.checked)}/></label>
+    <form class="field-line" onsubmit={(event)=>{event.preventDefault();void run(async()=>{await api.cloud('rename',{nickname});await refresh();},'Никнейм сохранён');}}>
+      <label for="settings-nickname">Игровой никнейм</label><input id="settings-nickname" bind:value={nickname} minlength="3" maxlength="32" required autocomplete="nickname"/>
+      <button class="secondary" type="submit" disabled={busy||nickname.trim()===w.nickname}>Сохранить никнейм</button>
+    </form>
+    <label class="switch-row"><span>Сворачивать в трей при закрытии</span><input type="checkbox" role="switch" checked={prefs.close_to_tray!=='0'} onchange={(event)=>set('close_to_tray',event.currentTarget.checked)}/></label>
+    <div class="actions"><button class="secondary" onclick={()=>helper?.showModal()}><Gamepad2 size={17}/> Игровой помощник</button>
+      <button class="secondary" disabled={busy} onclick={()=>run(()=>api.native('start-menu'),'Ярлык открыт. Нажмите его правой кнопкой и выберите закрепление в «Пуске».')}>Ярлык в меню «Пуск» <ExternalLink size={15}/></button></div>
+  </section>
+  <section class="glass card settings-card">
+    <h2><LayoutGrid size={19}/> Внешний вид</h2>
+    <div class="field-line"><label for="theme">Цветовая гамма</label><select id="theme" value={String(prefs.ui_theme??'violet')} onchange={(event)=>appearance('ui_theme',event.currentTarget.value)}>
+      {#each Object.entries(palettes) as [id,label]}<option value={id}>{label}</option>{/each}</select></div>
+    <div class="field-line"><label for="background">Фон окна</label><select id="background" value={String(prefs.ui_background??'gradient')} onchange={(event)=>appearance('ui_background',event.currentTarget.value)}>
+      <option value="gradient">Градиент</option><option value="solid">Однотонный</option></select></div>
+    <div class="field-line"><label for="window-opacity">Непрозрачность окна</label><input id="window-opacity" type="range" min="55" max="100" step="1" value={String(prefs.ui_window_opacity??'73')}
+      oninput={(event)=>applyAppearance({...prefs,ui_window_opacity:event.currentTarget.value})} onchange={(event)=>appearance('ui_window_opacity',event.currentTarget.value)}/>
+      <output for="window-opacity">{prefs.ui_window_opacity??'73'}%</output></div>
     <label class="switch-row"><span>Уменьшить анимацию</span><input type="checkbox" role="switch" checked={prefs.ui_reduced_motion==='1'} onchange={(event)=>{document.documentElement.classList.toggle('reduce-motion',event.currentTarget.checked);void set('ui_reduced_motion',event.currentTarget.checked)}}/></label>
     <label class="switch-row"><span>Экспериментальный Liquid Glass</span><input type="checkbox" role="switch" checked={prefs.ui_experimental_glass!=='0'}
       onchange={(event)=>{document.documentElement.dataset.liquid=event.currentTarget.checked?'on':'off';void set('ui_experimental_glass',event.currentTarget.checked)}}/></label>
@@ -106,7 +132,6 @@
     </select></div>
     <div class="field-line"><label for="scale">Масштаб интерфейса</label><select id="scale" value={String(prefs.ui_zoom??'1')} onchange={(event)=>{document.documentElement.style.setProperty('--ui-scale',event.currentTarget.value);void set('ui_zoom',event.currentTarget.value)}}>
       {#each ['0.85','1','1.15','1.3','1.5'] as scale}<option value={scale}>{Number(scale)*100}%</option>{/each}</select></div>
-    <div class="actions"><button class="secondary" onclick={()=>helper?.showModal()}><Gamepad2 size={17}/> Игровой помощник</button></div>
   </section>
   <UpdatePanel/>
   <section class="glass card settings-card">
@@ -150,7 +175,7 @@
     <label class="switch-row"><span>Запускать вместе с Windows</span><input type="checkbox" role="switch" checked={Boolean(prefs.autostart)} onchange={(event)=>{const enabled=event.currentTarget.checked;void run(async()=>{await api.native('autostart',{enabled});await preferences()})}}/></label>
     <label class="switch-row"><span>Показывать виджеты при запуске GTA</span><input type="checkbox" role="switch" checked={prefs.game_widgets==='1'} onchange={(event)=>set('game_widgets',event.currentTarget.checked)}/></label>
     <label for="hotkey">Комбинация Alt +</label><input id="hotkey" maxlength="1" value={String(prefs.game_hotkey??'N')} onchange={(event)=>set('game_hotkey',event.currentTarget.value.toUpperCase())}/>
-    <label for="processes">Игровые процессы</label><input id="processes" value={String(prefs.game_processes??'GTA5.exe, GTA5_Enhanced.exe, ragemp_v.exe')} onchange={(event)=>set('game_processes',event.currentTarget.value)}/>
+    <label for="processes">Игровые процессы</label><input id="processes" value={String(prefs.game_processes??'GTA5.exe, GTA5_Enhanced.exe')} onchange={(event)=>set('game_processes',event.currentTarget.value)}/>
     <div class="actions"><button class="secondary" onclick={()=>api.native('quick')}>Быстрое меню</button><button class="primary" onclick={()=>helper?.close()}>Готово</button></div>
   </dialog>
   <dialog class="dialog glass" bind:this={restore}><form onsubmit={(event)=>{event.preventDefault();void cloudTask('restore',{code:recoveryCode})}}>

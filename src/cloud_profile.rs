@@ -19,6 +19,46 @@ pub(crate) struct CloudCredentials {
 }
 
 impl Ledger {
+    pub fn rename_profile(&mut self, nickname: &str) -> Result<()> {
+        let nickname = nickname.trim();
+        if !(3..=32).contains(&nickname.chars().count())
+            || !nickname
+                .chars()
+                .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ' ' | '-'))
+        {
+            return Err(CloudError::Rejected);
+        }
+        if let Some(auth) = self.cloud_credentials()? {
+            let owner = auth.profile.owner.ok_or(CloudError::ProfileAlreadyBound)?;
+            if self.cloud_key_change_pending()? {
+                return Err(CloudError::KeyChangePending);
+            }
+            let identity = Api::new(&auth.profile.endpoint)?.rename_profile(
+                &auth.profile.nickname,
+                &auth.secret,
+                owner,
+                nickname,
+            )?;
+            if identity.owner != owner {
+                return Err(CloudError::Unauthorized);
+            }
+            self.save_profile_nickname(&identity.nickname)?;
+        } else {
+            self.set_local_setting("profile_nickname", nickname)?;
+        }
+        Ok(())
+    }
+
+    fn save_profile_nickname(&self, nickname: &str) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE cloud_identity SET nickname=?1 WHERE singleton=1",
+            [nickname],
+        )?;
+        tx.execute("INSERT INTO local_settings(key,value) VALUES('profile_nickname',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [nickname])?;
+        tx.commit()?;
+        Ok(())
+    }
     pub(crate) fn synchronize_profile_server(
         &mut self,
         api: &Api,
@@ -189,9 +229,12 @@ impl Ledger {
     pub(crate) fn verify_cloud(&self, api: &Api, settings: &CloudCredentials) -> Result<Identity> {
         let profile = &settings.profile;
         let identity = if let Some(owner) = profile.owner {
-            let identity = api.authenticate(&profile.nickname, &settings.secret)?;
+            let identity = api.authenticate_owner(&profile.nickname, &settings.secret, owner)?;
             if owner != identity.owner {
                 return Err(CloudError::Unauthorized);
+            }
+            if identity.nickname != profile.nickname {
+                self.save_profile_nickname(&identity.nickname)?;
             }
             identity
         } else {

@@ -3,7 +3,7 @@
   import { api, message, servers, type Boot } from './api';
   import Logo from './Logo.svelte';
   let { boot, onDone }: {boot:Boot;onDone:()=>Promise<void>}=$props();
-  let server=$state('Phoenix');
+  let server=$state('');
   let nick=$state('');
   let code=$state('');
   let restore=$state(false);
@@ -11,6 +11,7 @@
   let error=$state('');
   let nicknameInput=$state<HTMLInputElement>();
   async function start(cloud:boolean) {
+    if (!server) { error='Выберите игровой сервер.'; return; }
     if (nick.trim().length<3) {
       error='Укажите игровой никнейм, минимум 3 символа.';
       nicknameInput?.focus();
@@ -40,7 +41,7 @@
     </header>
     <div class="welcome-intro">
       <h1 id="welcome-title">{restore?'Восстановить профиль':'Добро пожаловать'}</h1>
-      <p>{restore?'Выберите защищённый файл профиля и введите код.':'Твой персональный финансовый помощник в GTA RP'}</p>
+      <p>{restore?'Нужны файл и код. Если профиль открыт на другом компьютере, экспортируйте их там в настройках.':'Твой персональный финансовый помощник в GTA RP'}</p>
     </div>
     {#if restore}
       <form class="welcome-card glass" onsubmit={restoreProfile}>
@@ -53,7 +54,8 @@
     {:else}
       <form class="welcome-card glass" onsubmit={(event)=>{event.preventDefault();void start(true)}}>
         <label for="server-select">Игровой сервер</label>
-        <div class="input-wrap select-wrap"><Server size={17}/><select id="server-select" bind:value={server}>
+        <div class="input-wrap select-wrap"><Server size={17}/><select id="server-select" bind:value={server} required>
+          <option value="" disabled>Выбрать сервер</option>
           {#each servers as option}<option value={option}>Majestic RP · {option}</option>{/each}
         </select><ChevronDown size={16} class="chevron"/></div>
         <label for="nickname">Игровой никнейм</label>

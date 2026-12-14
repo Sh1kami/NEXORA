@@ -169,6 +169,9 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                 "ui_reduced_motion",
                 "ui_effects",
                 "ui_experimental_glass",
+                "ui_theme",
+                "ui_background",
+                "ui_window_opacity",
                 "updates_start",
                 "updates_background",
                 "updates_notifications",
@@ -186,6 +189,14 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
             if text_at("value").len() > 16384 {
                 return Err("Значение слишком длинное".into());
             }
+            let value = text_at("value");
+            let allowed = match key {
+                "ui_theme" => matches!(value, "violet" | "ocean" | "forest" | "ember"),
+                "ui_background" => matches!(value, "gradient" | "solid"),
+                "ui_window_opacity" => value.parse::<u8>().is_ok_and(|value| (55..=100).contains(&value)),
+                _ => true,
+            };
+            if !allowed { return Err("Недопустимое значение оформления".into()); }
             ledger
                 .set_local_setting(key, text_at("value"))
                 .map_err(err)?;

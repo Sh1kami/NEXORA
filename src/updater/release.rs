@@ -16,7 +16,7 @@ use std::{
 };
 
 use crate::{install, paths, Options};
-const REPO: &str = "Sh1kami/NEXORA_2";
+const REPO: &str = "Sh1kami/NEXORA";
 const KEY: Option<&str> = option_env!("NEXORA_UPDATE_PUBLIC_KEY");
 pub const MANIFEST: &str = "update-manifest.json";
 pub const SIGNATURE: &str = "update-manifest.sig";
