@@ -88,6 +88,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let window =
                 tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
                     .build()?;
+            #[cfg(windows)]
+            if !probe {
+                start_menu::listen_for_activation(&window);
+            }
             if !probe && (!tray_start || desktop::open(&state.path).is_err()) {
                 window.show()?;
             }

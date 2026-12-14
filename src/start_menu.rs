@@ -2,6 +2,7 @@ use std::{
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
 };
+use tauri::Manager;
 use windows::{
     core::{Interface, HSTRING},
     Win32::{
@@ -19,9 +20,48 @@ use windows::{
 };
 
 const APP_ID: &str = "com.nexora.desktop";
+const ACTIVATE: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 31;
 
 pub fn identify() {
     let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(APP_ID)) };
+}
+
+pub fn listen_for_activation(window: &tauri::WebviewWindow) {
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::WM_NCDESTROY,
+        },
+    };
+    unsafe extern "system" fn dispatch(
+        hwnd: HWND,
+        message: u32,
+        w: usize,
+        l: isize,
+        subclass: usize,
+        data: usize,
+    ) -> isize {
+        let app = data as *mut tauri::AppHandle;
+        if message == ACTIVATE {
+            let owned = (*app).clone();
+            let _ = (*app).run_on_main_thread(move || crate::desktop::native::main_window(&owned));
+            return 0;
+        }
+        if message == WM_NCDESTROY {
+            RemoveWindowSubclass(hwnd, Some(dispatch), subclass);
+            drop(Box::from_raw(app));
+        }
+        DefSubclassProc(hwnd, message, w, l)
+    }
+    if let Ok(hwnd) = window.hwnd() {
+        let app = Box::into_raw(Box::new(window.app_handle().clone()));
+        unsafe {
+            if SetWindowSubclass(hwnd.0.cast(), Some(dispatch), 1, app as usize) == 0 {
+                drop(Box::from_raw(app));
+            }
+        }
+    }
 }
 
 pub fn activate_existing() -> bool {
@@ -31,13 +71,14 @@ pub fn activate_existing() -> bool {
             OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
         },
         UI::WindowsAndMessaging::{
-            EnumWindows, GetWindowTextW, GetWindowThreadProcessId, SetForegroundWindow,
-            ShowWindowAsync, SW_RESTORE,
+            AllowSetForegroundWindow, EnumWindows, GetWindowTextW, GetWindowThreadProcessId,
+            PostMessageW,
         },
     };
     struct Match {
         executable: PathBuf,
         window: HWND,
+        pid: u32,
     }
     unsafe extern "system" fn find(window: HWND, context: LPARAM) -> i32 {
         let candidate = &mut *(context as *mut Match);
@@ -68,6 +109,7 @@ pub fn activate_existing() -> bool {
                 == Some(&candidate.executable)
         {
             candidate.window = window;
+            candidate.pid = pid;
             return 0;
         }
         1
@@ -78,16 +120,16 @@ pub fn activate_existing() -> bool {
     let mut matched = Match {
         executable,
         window: std::ptr::null_mut(),
+        pid: 0,
     };
     unsafe {
         EnumWindows(Some(find), (&mut matched as *mut Match) as LPARAM);
         if matched.window.is_null() {
             return false;
         }
-        ShowWindowAsync(matched.window, SW_RESTORE);
-        SetForegroundWindow(matched.window);
+        AllowSetForegroundWindow(matched.pid);
+        PostMessageW(matched.window, ACTIVATE, 0, 0) != 0
     }
-    true
 }
 
 pub fn register() -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -118,8 +160,11 @@ fn write_shortcut(exe: &Path, path: &Path) -> Result<(), Box<dyn std::error::Err
         let file: IPersistFile = link.cast()?;
         let save_to = HSTRING::from(path.as_os_str());
         if path.is_file() {
-            let existing_link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
-            existing_link.cast::<IPersistFile>()?.Load(&save_to, STGM_READ)?;
+            let existing_link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            existing_link
+                .cast::<IPersistFile>()?
+                .Load(&save_to, STGM_READ)?;
             let mut target = [0u16; 32768];
             existing_link.GetPath(&mut target, std::ptr::null_mut(), 0)?;
             let len = target
