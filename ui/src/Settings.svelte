@@ -4,11 +4,12 @@
   import { Cloud, Database, ExternalLink, Gamepad2, KeyRound, LayoutGrid, Settings2, Shield, X } from 'lucide-svelte';
   import { api, message, money, servers, type Workspace } from './api';
   import UpdatePanel from './UpdatePanel.svelte';
+  import type { Locale } from './i18n';
   import { applyAppearance, backdropStrength, palettes } from './appearance';
 
   type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null};
   type CloudInfo={available:boolean;enabled:boolean;connected:boolean;staged:boolean;endpoint:string|null;status:{pending:number;conflicts:number};conflicts:{entity:string;id:string;local:string;remote:string}[];stockRejections:[string,string,number][]};
-  let { page,w,refresh }: {page:string;w:Workspace;refresh:()=>Promise<void>}=$props();
+  let { page,w,refresh,locale }: {page:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale}=$props();
   const widgetTitles=['Баланс','Цели','Фарм','Перекуп','Цель','Доходы и расходы','Заработок в час','Игроки','Рейтинги','График капитала'];
   const defaults=():Widget=>({enabled:false,pinned:true,passthrough:false,framed:false,opacity:244,zoom:1,size:[340,174],position:null});
   let widgets=$state<Widget[]>(widgetTitles.map(defaults));
@@ -197,7 +198,7 @@
     <div class="field-line"><label for="scale">Масштаб интерфейса</label><select id="scale" value={String(prefs.ui_zoom??'1')} onchange={(event)=>{document.documentElement.style.setProperty('--ui-scale',event.currentTarget.value);void set('ui_zoom',event.currentTarget.value)}}>
       {#each ['0.85','1','1.15','1.3','1.5'] as scale}<option value={scale}>{Number(scale)*100}%</option>{/each}</select></div>
   </section>
-  <UpdatePanel/>
+  <UpdatePanel {locale}/>
   <section class="glass card settings-card">
     <h2><Cloud size={19}/> Облачный профиль</h2>
     <p class="muted">{info?.connected&&info.enabled?'Профиль подключён':info?.staged&&info.enabled?'Ожидает синхронизации':info?.available?'Можно синхронизировать данные между компьютерами':'Данные сохраняются локально'}</p>

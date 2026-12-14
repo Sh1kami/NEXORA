@@ -34,10 +34,12 @@ try {
             game: false, advanced: false, templates: [], cloudActive: true,
         };
         window.__TAURI_INTERNALS__ = { transformCallback: () => 1, invoke: async (command, args) => {
-            if (command === 'bootstrap') return { locale: 'ru', server: 'Phoenix', cloudActive: true };
+            if (command === 'bootstrap') return { locale: new URL(location.href).searchParams.get('testLocale') ?? 'ru', server: 'Phoenix', cloudActive: true };
             if (command === 'workspace') return workspace;
             if (command === 'preferences') return {};
             if (command === 'update_command' && args.name === 'success') return { version, notes: 'QA changes' };
+            if (command === 'update_command' && args.name === 'status') return { current_version: '0.6.0-rc.3' };
+            if (command === 'update_command' && args.name === 'check') return { status: 'up_to_date', channel: 'stable' };
             if (command === 'cloud' && args.name === 'directory') return { players: [], more: false };
             return null;
         } };
@@ -68,7 +70,19 @@ try {
         const style = getComputedStyle(node);
         return [node.matches(':focus-visible'), style.outlineWidth, style.outlineOffset];
     }), [true, '2px', '-2px']);
-    console.log('PASS update banner spacing at 360/1280 pixels, 100/150% scale, and visible server selector focus');
+    for (const [locale, more, settings, close, check, current] of [
+        ['uk', 'Ще', 'Налаштування', 'Закрити', 'Перевірити оновлення', 'Встановлено актуальну версію стабільного каналу.'],
+        ['en', 'More', 'Settings', 'Close', 'Check for updates', 'The latest stable release is installed.'],
+        ['kk', 'Қосымша', 'Баптаулар', 'Жабу', 'Жаңартуларды тексеру', 'Тұрақты арнаның соңғы нұсқасы орнатылған.'],
+    ]) {
+        await page.goto(`http://127.0.0.1:${server.address().port}?testLocale=${locale}`);
+        await page.locator('.update-banner').getByRole('button', { name: close, exact: true }).click();
+        await page.getByRole('button', { name: more, exact: true }).click();
+        await page.getByRole('button', { name: settings, exact: true }).click();
+        await page.getByRole('button', { name: check, exact: true }).click();
+        await page.getByRole('status').filter({ hasText: current }).waitFor();
+    }
+    console.log('PASS notification spacing, server selector focus and localized stable update results');
 } finally {
     await browser?.close();
     server.close();

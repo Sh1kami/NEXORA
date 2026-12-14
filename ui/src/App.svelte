@@ -315,7 +315,7 @@
           {:else if page==='profile'||page==='about'}{#key page}<div class="page-enter"><ProfileCenter {page} {w} {locale} {saveLocale} {refresh} openSettings={()=>go('settings')}/></div>{/key}
           {:else if page==='settings'||page==='widgets'}{#key page}<div class="page-enter">
             {#if page==='settings'}<button class="secondary" onclick={()=>go('profile')}>{t('language')} · {languages[locale]}</button>{/if}
-            <Settings {page} {w} {refresh}/></div>{/key}
+            <Settings {page} {w} {refresh} {locale}/></div>{/key}
           {:else}{#key page}<div class="page-enter"><Pages {page} {w} {locale} open={(spec)=>form=spec} {run} {revision}/></div>{/key}{/if}
         </div>
       </main>
@@ -347,25 +347,25 @@
   {:else if toast}<div class="toast glass" role="status"><Check size={17}/><span>{toast}</span><button class="icon-button" aria-label="Закрыть уведомление" onclick={()=>toast=''}><X size={17}/></button></div>{/if}
 {/if}
 {#if successOffer?.version}
-  <aside class="update-banner liquid-surface glass" aria-label="Обновление установлено">
+  <aside class="update-banner liquid-surface glass" aria-label={t('updateInstalled')}>
     <header class="update-banner-header">
-      <h2 class="update-summary positive"><Check size={18}/><span>NEXORA обновлена до {successOffer.version}</span></h2>
+      <h2 class="update-summary positive"><Check size={18}/><span>{t('updateInstalledVersion')} {successOffer.version}</span></h2>
       <button class="icon-button update-dismiss" aria-label={t('close')} onclick={()=>successOffer=null}><X size={17}/></button>
     </header>
-    {#if successOffer.notes}<details><summary>Что нового</summary><p class="update-notes">{successOffer.notes}</p></details>{/if}
+    {#if successOffer.notes}<details><summary>{t('whatsNew')}</summary><p class="update-notes">{successOffer.notes}</p></details>{/if}
   </aside>
 {:else if offer&&updatesNotifications&&!(updatesQuietGame&&w?.game&&!focused)}
-  <aside class="update-banner liquid-surface glass" aria-label="Доступно обновление">
+  <aside class="update-banner liquid-surface glass" aria-label={t('updateAvailableTitle')}>
     <header class="update-banner-header">
-      <div class="update-summary"><Logo size={33}/><div><h2>Доступно обновление</h2><p class="muted">{offer.current_version} → {offer.latest_version}
+      <div class="update-summary"><Logo size={33}/><div><h2>{t('updateAvailableTitle')}</h2><p class="muted">{offer.current_version} → {offer.latest_version}
         {offer.download_size?' · '+(offer.download_size/1048576).toFixed(1)+' МБ':''}{offer.release_date?' · '+offer.release_date.slice(0,10):''}</p></div></div>
       <button class="icon-button update-dismiss" aria-label={t('close')} onclick={()=>dismissOffer()}><X size={17}/></button>
     </header>
-    {#if showReleaseNotes}<p class="update-notes">{offer.release_notes||'Список изменений отсутствует.'}</p>{/if}
-    <div class="actions"><button class="primary" onclick={updateNow}>Обновить сейчас</button>
-      <button class="secondary" onclick={()=>dismissOffer()}>Позже</button>
-      <button class="text-button" aria-expanded={showReleaseNotes} onclick={()=>showReleaseNotes=!showReleaseNotes}>Что нового</button>
-      <button class="text-button" onclick={()=>dismissOffer(true)}>Пропустить версию</button></div>
+    {#if showReleaseNotes}<p class="update-notes">{offer.release_notes||t('noReleaseNotes')}</p>{/if}
+    <div class="actions"><button class="primary" onclick={updateNow}>{t('updateNow')}</button>
+      <button class="secondary" onclick={()=>dismissOffer()}>{t('later')}</button>
+      <button class="text-button" aria-expanded={showReleaseNotes} onclick={()=>showReleaseNotes=!showReleaseNotes}>{t('whatsNew')}</button>
+      <button class="text-button" onclick={()=>dismissOffer(true)}>{t('skipVersion')}</button></div>
   </aside>
 {/if}
 </div>

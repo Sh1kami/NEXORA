@@ -3,10 +3,13 @@
   import { ArrowDownToLine, History, ShieldCheck } from 'lucide-svelte';
   import { api, message } from './api';
   import { update, messages, type UpdateResult } from './update';
+  import { tr, type Locale } from './i18n';
+  let {locale}: {locale:Locale}=$props();
+  const t=(label:string)=>tr(locale,label);
   const controls=[
-    ['updates_start','Проверять при запуске',true],['updates_background','Проверять каждые 6 часов',true],
-    ['updates_notifications','Показывать уведомления',true],['updates_quiet_game','Не беспокоить во время GTA',true],
-    ['updates_preview','Получать предварительные версии',false],
+    ['updates_start','updatesStartup',true],['updates_background','updatesPeriodic',true],
+    ['updates_notifications','updatesNotify',true],['updates_quiet_game','updatesGameQuiet',true],
+    ['updates_preview','updatesPreviews',false],
   ] as const;
   type HistoryRow={at:number;result:string;from?:string;to?:string;notes?:string};
   let result=$state<UpdateResult>();
@@ -17,10 +20,10 @@
   let checking=$state(false);
   let error=$state('');
   let manuallyChecked=false;
-  let statusText=$derived(result?.status==='up_to_date'?((result.channel?result.channel==='preview':prefs.updates_preview==='1')
-    ?'Установлена актуальная версия предварительного канала.'
-    :'Установлена актуальная версия стабильного канала.'):messages[result?.status??'']??messages.error);
-  const timestamp=(seconds:number)=>new Intl.DateTimeFormat('ru',{dateStyle:'medium',timeStyle:'short'}).format(seconds*1000);
+  let statusText=$derived(result?.status==='up_to_date'?t((result.channel?result.channel==='preview':prefs.updates_preview==='1')
+    ?'previewCurrent':'stableCurrent'):result?.status==='update_available'?t('updateReady')
+    :locale==='ru'?messages[result?.status??'']??messages.error:t('updateFailed'));
+  const timestamp=(seconds:number)=>new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'}).format(seconds*1000);
   onMount(()=>{
     void api.preferences().then(value=>prefs=value).catch(()=>{});
     void update('status').then(value=>{
@@ -48,27 +51,27 @@
   }
 </script>
 <section class="glass card settings-card">
-  <h2><ArrowDownToLine size={19}/> Обновления {version}</h2>
-  <p class="muted">{prefs.updates_preview==='1'?'Предварительный канал':'Стабильный канал'}{result?.checked_at?' · '+timestamp(result.checked_at):''}</p>
+  <h2><ArrowDownToLine size={19}/> {t('updatesTitle')} {version}</h2>
+  <p class="muted">{t(prefs.updates_preview==='1'?'channelPreview':'channelStable')}{result?.checked_at?' · '+timestamp(result.checked_at):''}</p>
   {#each controls as [key,label,initial]}
-    <label class="switch-row"><span>{label}</span><input type="checkbox" role="switch"
+    <label class="switch-row"><span>{t(label)}</span><input type="checkbox" role="switch"
       checked={prefs[key]==null?initial:prefs[key]==='1'} onchange={(event)=>void set(key,event.currentTarget.checked)}/></label>
   {/each}
   <div class="actions">
-    <button class="secondary" disabled={busy} onclick={()=>run('check')}>Проверить обновления</button>
-    {#if result?.status==='update_available'}<button class="primary" onclick={()=>run('install')}>Обновить до {result.latest_version}</button>{/if}
-    <button class="secondary" disabled={busy} onclick={()=>run('repair')}><ShieldCheck size={17}/> Восстановить файлы</button>
+    <button class="secondary" disabled={busy} onclick={()=>run('check')}>{t('checkUpdate')}</button>
+    {#if result?.status==='update_available'}<button class="primary" onclick={()=>run('install')}>{t('updateTo')} {result.latest_version}</button>{/if}
+    <button class="secondary" disabled={busy} onclick={()=>run('repair')}><ShieldCheck size={17}/> {t('repairFiles')}</button>
   </div>
   <div aria-live="polite" aria-atomic="true">
-    {#if checking}<p role="status">Проверяем обновления…</p>
+    {#if checking}<p role="status">{t('checkingUpdates')}</p>
     {:else if result}<p role="status">{statusText}{result.status==='update_available'&&result.latest_version?' '+result.latest_version:''}
       {#if result.message&&result.message!==messages[result.status]}<br/><small>{result.message}</small>{/if}
       {result.download_size?' · '+(result.download_size/1048576).toFixed(1)+' МБ':''}</p>{/if}
   </div>
   {#if error}<p class="notice error" role="alert">{error}</p>{/if}
-  {#if result?.release_notes}<details class="disclosure"><summary>Что нового</summary><p class="update-notes">{result.release_notes}</p></details>{/if}
-  <details class="disclosure"><summary><History size={16}/> История обновлений</summary>
+  {#if result?.release_notes}<details class="disclosure"><summary>{t('whatsNew')}</summary><p class="update-notes">{result.release_notes}</p></details>{/if}
+  <details class="disclosure"><summary><History size={16}/> {t('updateHistory')}</summary>
     {#each history as item}<p>{timestamp(item.at)} · {item.from??''}{item.to?' → '+item.to:''} · {({updated:'Обновлено',repaired:'Восстановлено',rollback:'Выполнен откат'} as Record<string,string>)[item.result]??item.result}</p>
-    {:else}<p class="muted">История пока пуста.</p>{/each}
+    {:else}<p class="muted">{t('updateHistoryEmpty')}</p>{/each}
   </details>
 </section>
