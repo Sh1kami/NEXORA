@@ -29,7 +29,7 @@ for (const { path, size, sha256 } of payload.files) {
 }
 const names = ['Nexora.exe', 'update.exe', 'update-recovery.exe', 'Nexora-Setup.exe',
     ...(sums.includes(Buffer.from(`NEXORA-Portable-${version}.zip`)) && ['0.5.0', '0.5.1-rc.1'].includes(version)
-        ? [`NEXORA-Portable-${version}.zip`, 'NEXORA-Update.zip`] : []),
+        ? [`NEXORA-Portable-${version}.zip`, 'NEXORA-Update.zip'] : []),
     'update-manifest.json', 'update-manifest.sig'];
 assert.equal(sums.toString(), names.map(name => `${hash(read(name))}  ${name}\n`).join(''));
 assert.equal(hash(read('update.exe')), hash(read('update-recovery.exe')));
