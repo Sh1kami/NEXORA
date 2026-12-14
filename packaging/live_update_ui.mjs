@@ -32,6 +32,14 @@ async function verifyPhotoFixture(page) {
     assert.equal(photo, fixture.preview);
 }
 
+async function dismissCloudPrompt(page) {
+    const prompt = page.getByRole('dialog').filter({ hasText: 'Подключить облако NEXORA?' });
+    if (await prompt.isVisible()) {
+        await prompt.getByRole('button', { name: 'Позже', exact: true }).click();
+        await prompt.waitFor({ state: 'hidden' });
+    }
+}
+
 try {
     const deadline = Date.now() + 20000;
     let main;
@@ -84,6 +92,7 @@ try {
         await main.getByRole('button',{name:'Продолжить',exact:true}).click();
         await main.getByText('Upgrade profile',{exact:false}).first().waitFor();
         await verifyPhotoFixture(main);
+        await dismissCloudPrompt(main);
         await main.screenshot({path:join(output,'candidate-upgraded.png')});
     } else if (phase === 'repair-files') {
         await main.getByRole('button', { name: 'Настройки', exact: true }).click();
@@ -108,6 +117,7 @@ try {
         }
         await main.getByText('Upgrade profile', { exact: false }).first().waitFor();
         await verifyPhotoFixture(main);
+        await dismissCloudPrompt(main);
         await main.screenshot({ path: join(output, 'updated.png') });
     }
     console.log(JSON.stringify({ phase, version, notification: true }));
