@@ -17,7 +17,7 @@
   let checking=$state(false);
   let error=$state('');
   let manuallyChecked=false;
-  let statusText=$derived(result?.status==='up_to_date'?(prefs.updates_preview==='1'
+  let statusText=$derived(result?.status==='up_to_date'?((result.channel?result.channel==='preview':prefs.updates_preview==='1')
     ?'Установлена актуальная версия предварительного канала.'
     :'Установлена актуальная версия стабильного канала.'):messages[result?.status??'']??messages.error);
   const timestamp=(seconds:number)=>new Intl.DateTimeFormat('ru',{dateStyle:'medium',timeStyle:'short'}).format(seconds*1000);

@@ -379,12 +379,30 @@ pub async fn google_drive(state: tauri::State<'_, State>, name: String) -> Resul
         }
         let token = read_token(Ok(response))?;
         let drive = Drive{client:&client,token:&token.access_token};
+        if name=="connect" {
+            // Confirm access to the app data folder before marking the Google account connected.
+            // The NEXORA profile and recovery copy can be linked later if its endpoint is offline.
+            drive.file()?;
+            if let Some(ref protected) = protected {
+                ledger.set_local_setting(CREDENTIAL,&STANDARD.encode(protected)).map_err(err)?;
+            }
+            let result=(|| -> Result<bool> {
+                let Some(owner)=ledger.cloud_profile().map_err(err)?.and_then(|profile|profile.owner) else {return Ok(false);};
+                let (data,code)=ledger.verified_cloud_recovery_bytes().map_err(err)?;
+                drive.write(&Recovery {owner,code:code.to_string(),data:STANDARD.encode(data)})?;
+                Ok(true)
+            })();
+            return Ok(match result {
+                Ok(copied) => json!({"connected":true,"copied":copied}),
+                Err(message) => json!({"connected":true,"copied":false,"backupError":message}),
+            });
+        }
         match name.as_str() {
-            "backup" | "backup-linked" | "connect" => {
+            "backup" | "backup-linked" => {
                 if let Some(owner) = ledger.cloud_profile().map_err(err)?.and_then(|profile|profile.owner) {
                     let (data,code) = ledger.verified_cloud_recovery_bytes().map_err(err)?;
                     drive.write(&Recovery {owner,code:code.to_string(),data:STANDARD.encode(data)})?;
-                } else if name != "connect" {
+                } else {
                     return Err("Сначала войдите в профиль NEXORA".into());
                 }
             }

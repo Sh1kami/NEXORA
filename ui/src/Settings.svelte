@@ -93,7 +93,11 @@
   }
   async function drive(action:string,caption:string){
     await run(async()=>{
-      try{await api.googleDrive(action);confirmRevoke=false}
+      try{
+        const result=await api.googleDrive<{backupError?:string}|null>(action);
+        confirmRevoke=false;
+        if(result?.backupError)return `Google подключён. Копия профиля ещё не сохранена. ${result.backupError}`;
+      }
       finally{await googleStatus().catch(()=>{})}
     },caption);
   }

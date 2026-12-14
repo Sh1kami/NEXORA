@@ -252,6 +252,26 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     const widgetWindow=await popup;
     await widgetWindow.getByRole('button',{name:'Закрыть окно'}).click();
     await page.waitForFunction(()=>!(document.querySelector('input[role="switch"]')?.checked));
+  }else if(mode==='offline-rules'){
+    await onboard('NEXORA_QA_Rules');
+    await command('legal',{name:'sources',data:{}});
+    execFileSync('python',['-c',`
+import sqlite3, sys
+from pathlib import Path
+with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db:
+    db.execute("INSERT INTO documents(server,title,section,source,text) VALUES(?,?,?,?,?)",
+        ('Phoenix','Тестовое правило','77.4','https://forum.majestic-rp.ru/threads/fixture.1/', 'Вымышленная статья. Парковка отмечена синей линией.'))
+`,database],{windowsHide:true});
+    await navigate('Правовой центр');
+    await page.getByRole('searchbox').fill('77.4');
+    await page.getByRole('button',{name:'Поиск по правилам'}).click();
+    await page.getByRole('button',{name:'Тестовое правило 77.4'}).click();
+    const reader=page.getByRole('dialog',{name:'Тестовое правило 77.4'});
+    await reader.getByText('Вымышленная статья. Парковка отмечена синей линией.').waitFor();
+    await screenshot('offline-rule-reader');
+    await reader.getByRole('button',{name:'Закрыть',exact:true}).click();
+    await reader.waitFor({state:'hidden'});
+    console.log('Offline rule search opened the complete local text in a native dialog');
   }else if(mode==='backdrop'){
     await onboard('NEXORA_QA_Backdrop');
     const radius=strength=>command('native',{name:'backdrop-radius',data:{strength}});

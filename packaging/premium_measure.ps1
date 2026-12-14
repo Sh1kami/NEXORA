@@ -51,6 +51,7 @@ foreach ($process in $tree) {
     processes = $tree.Count
     webview_processes = @($tree | Where-Object ProcessName -eq 'msedgewebview2').Count
     working_set_mib = [Math]::Round((($tree | Measure-Object WorkingSet64 -Sum).Sum / 1MB), 2)
+    sum_of_process_peak_working_sets_mib = [Math]::Round((($tree | Measure-Object PeakWorkingSet64 -Sum).Sum / 1MB), 2)
     sampled_seconds = [Math]::Round($when.Elapsed.TotalSeconds, 2)
     cpu_system_pct = [Math]::Round($delta * 100 / $when.Elapsed.TotalSeconds / [Environment]::ProcessorCount, 3)
     gpu_engine_pct_sum = if ($null -eq $gpu) { $null } else { [Math]::Round($gpu, 3) }

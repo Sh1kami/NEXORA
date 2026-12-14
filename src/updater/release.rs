@@ -718,6 +718,7 @@ pub fn check(o: &Options) -> Value {
     })();
     let mut value = result.unwrap_or_else(|error| super::report(&error));
     value["current_version"] = json!(o.current);
+    value["channel"] = json!(if o.preview { "preview" } else { "stable" });
     value["checked_at"] = json!(install::epoch());
     if let Ok(dir) = install::control(&o.root) {
         let _ = install::atomic_write(&dir.join("last-check.json"), value.to_string().as_bytes());

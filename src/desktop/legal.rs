@@ -450,6 +450,21 @@ pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) ->
                 Ok(json!(refresh_watched(&mut db,true)?))
             }
             "refresh" => Ok(json!(refresh_watched(&mut db,true)?)),
+            #[cfg(windows)]
+            "import-thread" => {
+                let url=rule_thread(data["url"].as_str().unwrap_or("")).ok_or("Укажите ссылку на тему официального форума Majestic RP")?;
+                let saved = rfd::FileDialog::new().set_title("Сохранённая тема Majestic RP").add_filter("HTML", &["html","htm"])
+                    .pick_file().ok_or("Файл не выбран")?;
+                let mut bytes=Vec::new();
+                std::fs::File::open(saved).map_err(err)?.take(MAX_THREAD_BYTES+1).read_to_end(&mut bytes).map_err(err)?;
+                if bytes.len() as u64 > MAX_THREAD_BYTES { return Err("Сохранённая тема слишком велика".into()); }
+                let html=String::from_utf8(bytes).map_err(err)?;
+                let doc=parse_thread(&html,&url,&server)?;
+                let known_scope=db.query_row("SELECT server FROM watched_rules WHERE source=?1",[&url],|row|row.get::<_,String>(0)).optional().map_err(err)?;
+                let count=import(&mut db,vec![Document{server:known_scope.unwrap_or_else(||server.clone()),..doc}])?;
+                db.execute("INSERT OR IGNORE INTO watched_rules(source,server) SELECT ?1,?2 WHERE (SELECT count(*) FROM watched_rules)<40",params![url,server]).map_err(err)?;
+                Ok(json!(count))
+            }
             "refresh-status" => {
                 let (checked, unavailable): (i64,i64) = db.query_row("SELECT coalesce(max(checked),0),count(*) FILTER (WHERE available=0) FROM watched_rules WHERE server='' OR server=?1", [server], |row|Ok((row.get(0)?,row.get(1)?))).map_err(err)?;
                 Ok(json!({"checked":checked,"unavailable":unavailable}))

@@ -64,6 +64,12 @@
       await load();
     }catch(cause){error=message(cause)}finally{checking=false;}
   }
+  async function importThread(){
+    if(checking||!sourceUrl.trim())return;
+    checking=true;error='';
+    try{await api.legal('import-thread',{url:sourceUrl});sourceUrl='';await load();}
+    catch(cause){error=message(cause)}finally{checking=false;}
+  }
   onMount(()=>{
     void load();
     const stop=listen('nexora-rules-updated',()=>void load());
@@ -105,7 +111,10 @@
     <form class="stack" onsubmit={(event)=>{event.preventDefault();void refresh(true)}}>
       <label for="official-thread">{t('rulesThreadUrl')}</label>
       <input id="official-thread" type="url" bind:value={sourceUrl} maxlength="400" placeholder="https://forum.majestic-rp.ru/threads/…" required/>
-      <button class="secondary" disabled={checking}>{t('rulesTrack')}</button>
+      <div class="actions">
+        <button class="secondary" disabled={checking}>{t('rulesTrack')}</button>
+        <button class="secondary" type="button" disabled={checking||!sourceUrl.trim()} onclick={importThread}>{t('rulesSavedThread')}</button>
+      </div>
     </form>
     <details class="disclosure"><summary>{t('sources')}</summary>
       {#each sources as item (item.source)}

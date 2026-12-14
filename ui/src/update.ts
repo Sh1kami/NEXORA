@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 
 export type UpdateResult={
   status:string; current_version?:string; latest_version?:string; release_date?:string;
+  channel?:'stable'|'preview';
   release_notes?:string; download_size?:number; checked_at?:number; message?:string;
   version?:string; notes?:string;
 };
