@@ -4,13 +4,16 @@
   import { finishFarm, reconcile, startFarm, type FormSpec } from './forms';
   import QuickActions from './QuickActions.svelte';
   import PhotoPreview from './PhotoPreview.svelte';
+  import { tr, type Locale } from './i18n';
 
-  let { w, open, go, run }: {
+  let { w, open, go, run, locale }: {
     w: Workspace;
+    locale: Locale;
     open: (form: FormSpec) => void;
     go: (page: string) => void;
     run: (action: string, data: Record<string, unknown>) => Promise<void>;
   } = $props();
+  const t=(key:string)=>tr(locale,key);
 
   let farm = $derived(w.farm.find(item => item.state === 'Running') ?? w.farm.find(item => item.state === 'Paused'));
   let lastFarm = $derived(w.farm.find(item => item.state === 'Finished'));
@@ -18,8 +21,8 @@
   let today = $derived(net(w.days.at(-1)));
   let percentage = $derived(goal ? progress(w.available, goal.price) : 0);
   let lastCheck = $derived(w.lastReconciliation
-    ? 'Сверено ' + date(w.lastReconciliation)
-    : 'Баланс ещё не сверялся');
+    ? t('reconciled') + ' ' + date(w.lastReconciliation,locale)
+    : t('unreconciled'));
   let balanceText=$state<HTMLElement>();
   let goalBar=$state<HTMLElement>();
   let previousAmount:bigint|undefined;
@@ -45,60 +48,60 @@
 <div class="simple-dashboard">
   <header class="dashboard-heading simple-heading">
     <div>
-      <h1>Привет{w.nickname ? ', ' + w.nickname : ''}!</h1>
-      <p class="game-status" class:positive={w.game}><span class="status-dot"></span> {w.game?'GTA запущена':'GTA не запущена'}</p>
+      <h1>{t('hello')}{w.nickname ? ', ' + w.nickname : ''}!</h1>
+      <p class="game-status" class:positive={w.game}><span class="status-dot"></span> {t(w.game?'gtaRunning':'gtaStopped')}</p>
     </div>
-    <div class="simple-tools"><span class="simple-server" title="Игровой сервер"><Gamepad2 size={16}/> {w.server}</span>
-      <button class="text-button" title="Быстрое меню поверх игры" aria-label="Быстрое меню поверх игры" onclick={()=>api.native('quick')}><kbd>Alt + N</kbd></button></div>
+    <div class="simple-tools"><span class="simple-server" title={t('server')}><Gamepad2 size={16}/> {w.server}</span>
+      <button class="text-button" title={t('quickMenu')} aria-label={t('quickMenu')} onclick={()=>api.native('quick')}><kbd>Alt + N</kbd></button></div>
   </header>
 
-  <section class="glass simple-balance" aria-label="Доступный баланс">
-    <p class="balance-label"><Wallet size={17}/> Доступно для покупок</p>
-    <strong class="display-money" bind:this={balanceText}>{money(w.available)}</strong>
+  <section class="glass simple-balance" aria-label={t('available')}>
+    <p class="balance-label"><Wallet size={17}/> {t('available')}</p>
+    <strong class="display-money" bind:this={balanceText}>{money(w.available,locale)}</strong>
     <div class="balance-foot">
-      <p class:negative={today < 0n} class:positive={today > 0n} class:muted={today === 0n}>{signed(today)} сегодня</p>
-      <div class="balance-updated">{#if w.lastReconciliation}<small class="muted">{lastCheck}</small>{/if}<button class="secondary" title={lastCheck} onclick={() => open(reconcile(w))}>Сверить баланс</button></div>
+      <p class:negative={today < 0n} class:positive={today > 0n} class:muted={today === 0n}>{signed(today,locale)} {t('today')}</p>
+      <div class="balance-updated">{#if w.lastReconciliation}<small class="muted">{lastCheck}</small>{/if}<button class="secondary" title={lastCheck} onclick={() => open(reconcile(w))}>{t('reconcile')}</button></div>
     </div>
   </section>
 
-  <QuickActions {w} {open} simple />
+  <QuickActions {w} {open} {locale} simple />
 
   <div class="simple-pair">
     <section class="glass simple-card simple-goal">
-      <p class="panel-label"><Target size={16}/> Главная цель</p>
+      <p class="panel-label"><Target size={16}/> {t('mainGoal')}</p>
       {#if goal}
         <div class="between">
           <h2>{goal.name}</h2><PhotoPreview entity="goal" id={goal.id} category={goal.category||goal.name}/>
-          <button class="icon-button" title="Открыть цели" aria-label="Открыть цели" onclick={() => go('goals')}><ChevronRight size={17}/></button>
+          <button class="icon-button" title={t('openGoals')} aria-label={t('openGoals')} onclick={() => go('goals')}><ChevronRight size={17}/></button>
         </div>
-        <strong class="goal-percentage accent">{String(percentage).replace('.', ',')}%</strong>
-        <div class="goal-track" bind:this={goalBar}><span role="progressbar" aria-label="Накоплено" aria-valuenow={percentage}
+        <strong class="goal-percentage accent">{percentage.toLocaleString(locale)}%</strong>
+        <div class="goal-track" bind:this={goalBar}><span role="progressbar" aria-label={t('savedForGoal')} aria-valuenow={percentage}
           aria-valuemin="0" aria-valuemax="100" style:--progress={percentage+'%'}></span></div>
-        <small class="muted">Осталось {money(amount(goal.price) > amount(w.available) ? amount(goal.price) - amount(w.available) : 0n)}</small>
+        <small class="muted">{t('goalRemaining')} {money(amount(goal.price) > amount(w.available) ? amount(goal.price) - amount(w.available) : 0n,locale)}</small>
       {:else}
-        <h2>Добавь главную цель</h2>
-        <button class="secondary simple-card-action" onclick={() => go('goals')}>Открыть цели</button>
+        <h2>{t('addMainGoal')}</h2>
+        <button class="secondary simple-card-action" onclick={() => go('goals')}>{t('openGoals')}</button>
       {/if}
     </section>
 
     <section class="glass simple-card session-summary" class:session-running={farm?.state==='Running'}>
-      <p class="panel-label"><Clock3 size={16}/> Игровая сессия</p>
-      <h2>{farm?.title ?? (w.game?'Готов к фарму?':lastFarm?'Последняя сессия':'Фарм по готовности')}</h2>
+      <p class="panel-label"><Clock3 size={16}/> {t('gameSession')}</p>
+      <h2>{farm?.title ?? t(w.game?'readyToFarm':lastFarm?'lastSession':'farmLater')}</h2>
       {#if farm}
         {#if farm.needsConfirmation}
-          <p class="muted">Нужно подтвердить время сессии.</p>
-          <button class="primary full simple-card-action" onclick={() => go('farm')}>Открыть фарм</button>
+          <p class="muted">{t('confirmSession')}</p>
+          <button class="primary full simple-card-action" onclick={() => go('farm')}>{t('openFarm')}</button>
         {:else}
-          <p class="time-values" class:positive={farm.state === 'Running'} class:muted={farm.state === 'Paused'}>{duration(farm.active_seconds)} · {signed(farm.net)}{#if farm.hourly!==null} · {money(farm.hourly)}/ч{/if}</p>
+          <p class="time-values" class:positive={farm.state === 'Running'} class:muted={farm.state === 'Paused'}>{duration(farm.active_seconds)} · {signed(farm.net,locale)}{#if farm.hourly!==null} · {money(farm.hourly,locale)}/{t('hour')}{/if}</p>
           {@const active = farm}
           <div class="two simple-card-action">
-            <button class="secondary" onclick={() => run('farm-state', { id: active.id, state: active.state === 'Running' ? 1 : 0 })}>{active.state === 'Running' ? 'Пауза' : 'Продолжить'}</button>
-            <button class="primary" onclick={() => open(finishFarm(w, active))}>Завершить</button>
+            <button class="secondary" onclick={() => run('farm-state', { id: active.id, state: active.state === 'Running' ? 1 : 0 })}>{t(active.state === 'Running' ? 'pauseSession' : 'continue')}</button>
+            <button class="primary" onclick={() => open(finishFarm(w, active))}>{t('finish')}</button>
           </div>
         {/if}
       {:else}
-        {#if lastFarm}<p class="muted">{lastFarm.title} · {signed(lastFarm.net)}</p>{/if}
-        <button class="primary full simple-card-action" onclick={() => open(startFarm(w))}>Начать фарм</button>
+        {#if lastFarm}<p class="muted">{lastFarm.title} · {signed(lastFarm.net,locale)}</p>{/if}
+        <button class="primary full simple-card-action" onclick={() => open(startFarm(w))}>{t('startFarm')}</button>
       {/if}
     </section>
   </div>

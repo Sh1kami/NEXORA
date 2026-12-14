@@ -20,7 +20,7 @@ export type Workspace={
   farm:Farm[];assets:Asset[];days:Day[];achievements:Achievement[];lastReconciliation:number|null;
   game:boolean;advanced:boolean;lastAccount:string|null;cloudActive:boolean;templates:{title:string;amount:string;category:string;comment:string}[];
 };
-export type Boot={server:string|null;nickname:string|null;cloudAvailable:boolean;cloudActive:boolean;recovery?:string;recoveryWritable?:boolean;backups?:string[]};
+export type Boot={locale?:import('./i18n').Locale;server:string|null;nickname:string|null;cloudAvailable:boolean;cloudActive:boolean;recovery?:string;recoveryWritable?:boolean;backups?:string[]};
 export type Payload=Record<string, unknown>;
 export const api={
   boot:()=>invoke<Boot>('bootstrap'),
@@ -28,6 +28,8 @@ export const api={
   history:(kind=0,query='',offset=0,sort='newest')=>invoke<Row[]>('history',{kind,query,offset,sort}),
   action:<T=unknown>(name:string,data:Payload={})=>invoke<T>('action',{name,data}),
   cloud:<T=unknown>(name:string,data:Payload={})=>invoke<T>('cloud',{name,data}),
+  legal:<T=unknown>(name:string, data:Record<string,unknown>={})=>invoke<T>('legal',{name,data}),
+  assistant:<T=unknown>(name:string, data:Record<string,unknown>={})=>invoke<T>('assistant',{name,data}),
   googleDrive:<T=unknown>(name:string)=>invoke<T>('google_drive',{name}),
   storage:<T=unknown>(name:string,data:Payload={})=>invoke<T>('storage',{name,data}),
   photo:(name:string,entity:string,id:string,bytes?:string)=>invoke<string|null>('photo',{name,entity,id,bytes}),
@@ -37,17 +39,17 @@ export const api={
 export const servers=['New York','Detroit','Chicago','San Francisco','Atlanta','San Diego','Los Angeles','Miami',
   'Las Vegas','Washington','Dallas','Boston','Houston','Seattle','Phoenix','Denver','Portland','Orlando','Memphis'];
 export const amount=(value:Money|null|undefined)=>BigInt(value ?? 0);
-export const money=(value:Money|bigint|null|undefined)=>{
+export const money=(value:Money|bigint|null|undefined, locale='ru-RU')=>{
   const n=BigInt(value ?? 0);
-  return (n<0n?'−':'')+'$'+new Intl.NumberFormat('ru-RU').format(n<0n?-n:n).replaceAll('\u00a0','\u202f');
+  return (n<0n?'−':'')+'$'+new Intl.NumberFormat(locale).format(n<0n?-n:n).replaceAll('\u00a0','\u202f');
 };
 export const net=(day?:Day)=>day?amount(day.income)-amount(day.expense)+amount(day.interest)+amount(day.realized_trade):0n;
 export const progress=(numerator:Money,denominator:Money)=>{
   const n=amount(numerator),d=amount(denominator);
   return d<=0n?0:Math.min(100,Math.max(0,Number(n*1000n/d)/10));
 };
-export const signed=(value:Money|bigint)=>BigInt(value)>0n?'+'+money(value):money(value);
-export const date=(epoch:number|null)=>epoch?new Intl.DateTimeFormat('ru-RU',{dateStyle:'medium'}).format(epoch*1000):'—';
+export const signed=(value:Money|bigint, locale='ru-RU')=>(BigInt(value)>0n?'+':'')+money(value,locale);
+export const date=(epoch:number|null, locale='ru-RU')=>epoch?new Intl.DateTimeFormat(locale,{dateStyle:'medium'}).format(epoch*1000):'—';
 export const duration=(seconds:number)=>[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
 export const message=(value:unknown)=>value instanceof Error?value.message:String(value);
 export const kinds:Record<number,string>={1:'Начальный баланс',2:'Доход',3:'Расход',4:'Покупка товара',5:'Продажа товара',6:'Перевод',7:'Пополнение вклада',8:'Снятие вклада',9:'Проценты',10:'Корректировка',11:'Покупка цели'};

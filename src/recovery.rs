@@ -53,16 +53,38 @@ impl Ledger {
     }
 
     pub fn cloud_recovery_bytes(&self) -> Result<(Vec<u8>, Zeroizing<String>)> {
+        self.recovery_bytes(false)
+    }
+
+    pub fn verified_cloud_recovery_bytes(&self) -> Result<(Vec<u8>, Zeroizing<String>)> {
+        self.recovery_bytes(true)
+    }
+
+    fn recovery_bytes(&self, validate_remote: bool) -> Result<(Vec<u8>, Zeroizing<String>)> {
         if self.cloud_key_change_pending()? {
             return Err(CloudError::KeyChangePending);
         }
         let auth = self.cloud_credentials()?.ok_or(CloudError::Credential)?;
         let identity = auth.profile;
+        let owner = identity.owner.ok_or(CloudError::Credential)?;
+        let nickname = if validate_remote {
+            let remote = Api::new(&identity.endpoint)?.authenticate_owner(
+                &identity.nickname,
+                &auth.secret,
+                owner,
+            )?;
+            if remote.owner != owner {
+                return Err(CloudError::Unauthorized);
+            }
+            remote.nickname
+        } else {
+            identity.nickname
+        };
         let data = Data {
             endpoint: identity.endpoint,
-            nickname: identity.nickname,
+            nickname,
             server: identity.server,
-            owner: identity.owner.ok_or(CloudError::Credential)?,
+            owner,
             secret: auth.secret.as_str().to_owned(),
         };
         let code = recovery_code()?;

@@ -3,7 +3,9 @@
   import { ArrowLeft, ArrowRight, ChevronDown, KeyRound, Server, ShieldCheck, UserRound } from 'lucide-svelte';
   import { api, message, servers, type Boot } from './api';
   import Logo from './Logo.svelte';
-  let { boot, onDone }: {boot:Boot;onDone:()=>Promise<void>}=$props();
+  import { tr, type Locale } from './i18n';
+  let { boot, locale, onDone }: {boot:Boot;locale:Locale;onDone:()=>Promise<void>}=$props();
+  const t=(key:string)=>tr(locale,key);
   let server=$state('');
   let nick=$state('');
   let code=$state('');
@@ -19,9 +21,9 @@
     catch(cause){error=message(cause)}finally{busy=false}
   }
   async function start(cloud:boolean) {
-    if (!server) { error='Выберите игровой сервер.'; return; }
+    if (!server) { error=t('selectServer'); return; }
     if (nick.trim().length<3) {
-      error='Укажите игровой никнейм, минимум 3 символа.';
+      error=t('shortNick');
       nicknameInput?.focus();
       return;
     }
@@ -48,36 +50,36 @@
       <div class="tagline">Every step counts</div>
     </header>
     <div class="welcome-intro">
-      <h1 id="welcome-title">{restore?'Восстановить профиль':'Добро пожаловать'}</h1>
-      <p>{restore?'Нужны файл и код. Если профиль открыт на другом компьютере, экспортируйте их там в настройках.':'Твой персональный финансовый помощник в GTA RP'}</p>
+      <h1 id="welcome-title">{restore?t('restore'):t('welcome')}</h1>
+      <p>{restore?t('restoreHint'):t('subtitle')}</p>
     </div>
     {#if restore}
       <form class="welcome-card glass" onsubmit={restoreProfile}>
-        <label for="recovery-code">Код восстановления</label>
+        <label for="recovery-code">{t('code')}</label>
         <div class="input-wrap"><KeyRound size={17}/><input id="recovery-code" type="password" autocomplete="off" bind:value={code} maxlength="32" required /></div>
         {#if error}<p class="notice error" role="alert">{error}</p>{/if}
-        <button class="primary full" type="submit" disabled={busy}>{busy?'Восстанавливаем…':'Выбрать файл и восстановить'} <ArrowRight size={17}/></button>
-        {#if googleAvailable}<button class="secondary full" type="button" disabled={busy} onclick={restoreGoogle}>Восстановить с Google Диска</button>{/if}
-        <button class="text-button back" type="button" onclick={()=>{restore=false;error=''}}><ArrowLeft size={16}/> К первому запуску</button>
+        <button class="primary full" type="submit" disabled={busy}>{busy?t('restoring'):t('file')} <ArrowRight size={17}/></button>
+        {#if googleAvailable}<button class="secondary full" type="button" disabled={busy} onclick={restoreGoogle}>{t('google')}</button>{/if}
+        <button class="text-button back" type="button" onclick={()=>{restore=false;error=''}}><ArrowLeft size={16}/> {t('back')}</button>
       </form>
     {:else}
       <form class="welcome-card glass" onsubmit={(event)=>{event.preventDefault();void start(true)}}>
-        <label for="server-select">Игровой сервер</label>
+        <label for="server-select">{t('server')}</label>
         <div class="input-wrap select-wrap"><Server size={17}/><select id="server-select" bind:value={server} required>
-          <option value="" disabled>Выбрать сервер</option>
+          <option value="" disabled>{t('selectServer')}</option>
           {#each servers as option}<option value={option}>Majestic RP · {option}</option>{/each}
         </select><ChevronDown size={16} class="chevron"/></div>
-        <label for="nickname">Игровой никнейм</label>
+        <label for="nickname">{t('nickname')}</label>
         <div class="input-wrap"><UserRound size={17}/><input id="nickname" bind:this={nicknameInput} bind:value={nick}
-          autocomplete="nickname" maxlength="32" placeholder="Имя Фамилия" required /></div>
+          autocomplete="nickname" maxlength="32" placeholder={t('name')} required /></div>
         {#if error}<p class="notice error" role="alert">{error}</p>{/if}
-        <button class="primary full" type="submit" disabled={busy}>{busy?'Настраиваем профиль…':'Начать пользоваться'}</button>
-        <button class="text-button recovery-link" type="button" onclick={()=>{restore=true;error=''}} disabled={busy}>Уже есть профиль? Восстановить</button>
+        <button class="primary full" type="submit" disabled={busy}>{busy?t('setup'):t('start')}</button>
+        <button class="text-button recovery-link" type="button" onclick={()=>{restore=true;error=''}} disabled={busy}>{t('restoreLink')}</button>
       </form>
     {/if}
     <footer class="welcome-footer">
-      <p><ShieldCheck size={16}/>{boot.cloudAvailable?'Безопасное хранение и синхронизация данных':'Данные сохраняются на этом компьютере'}</p>
-      {#if !restore}<button class="text-button local-link" type="button" disabled={busy} onclick={()=>start(false)}>Продолжить без облака</button>{/if}
+      <p><ShieldCheck size={16}/>{boot.cloudAvailable?t('storage'):t('onDevice')}</p>
+      {#if !restore}<button class="text-button local-link" type="button" disabled={busy} onclick={()=>start(false)}>{t('offline')}</button>{/if}
     </footer>
   </section>
 </main>

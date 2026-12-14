@@ -1,0 +1,94 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { listen } from '@tauri-apps/api/event';
+  import { api, message } from './api';
+  import { tr, type Locale } from './i18n';
+  type Setup={ram:number;threads:number;running:boolean;cloud:boolean;recommended:string|null;models:{id:string;gb:number;min:number;installed:boolean}[]};
+  type Quota={limit:number;remaining:number;reserved:number;cost:number;resetsAt:string};
+  type Answer={answer:string|null;sources:{id:number;title:string;section:string;source:string}[]};
+  let {locale,game}: {locale:Locale;game:boolean}=$props();
+  const t=(key:string)=>tr(locale,key);
+  let setup=$state<Setup|null>(null);
+  let quota=$state<Quota|null>(null);
+  let provider=$state('local');
+  let consent=$state(false);
+  let question=$state('');
+  let model=$state('');
+  let answer=$state<Answer|null>(null);
+  let busy=$state(false);
+  let error=$state('');
+  let progress=$state<{status:string;total?:number;completed?:number}|null>(null);
+  let selected=$derived(setup?.models.find(entry=>entry.id===model));
+  async function refresh(){
+    setup=await api.assistant<Setup>('setup');
+    if(!model)model=setup.recommended??'';
+    if(setup.cloud)quota=await api.assistant<Quota>('quota').catch(()=>null);
+  }
+  async function command(name:string){
+    busy=true;error='';
+    try{
+      if(name==='ask'){
+        answer=null;
+        answer=await api.assistant<Answer>(name,{provider,consent,question,model});
+      }else if(name!=='refresh'){
+        await api.assistant(name,{model});
+      }
+      await refresh();
+    }catch(cause){error=message(cause)}finally{busy=false;progress=null}
+  }
+  onMount(()=>{
+    void command('refresh');
+    const detach=listen<{status:string;total?:number;completed?:number}>('nexora-ai-download',event=>progress=event.payload);
+    return ()=>{void detach.then(fn=>fn()).catch(()=>{})};
+  });
+  async function source(url:string){try{await api.legal('open',{url})}catch(cause){error=message(cause)}}
+</script>
+<header class="page-heading"><h1>NEXORA AI</h1><p>{t('legal')} · Majestic RP</p></header>
+<div class="more-grid legal-grid">
+  <section class="glass card">
+    <h2>{t('local')} · Ollama</h2>
+    {#if setup}
+      <p class="muted">RAM {setup.ram} GiB · CPU {setup.threads}</p>
+      {#if !setup.running}<button class="secondary" disabled={busy} onclick={()=>command('install_runtime')}>{t('runtime')}</button>{/if}
+      <label>Qwen2.5
+        <select bind:value={model} disabled={busy}>
+          {#each setup.models as item (item.id)}
+            <option value={item.id} disabled={item.min>setup.ram}>{item.id} · ~{item.gb} GB{item.installed?' · '+t('installed'):''}{item.id===setup.recommended?' · '+t('recommended'):''}</option>
+          {/each}
+        </select>
+      </label>
+      {#if game}<p class="muted">{t('pause')}</p>{/if}
+      <div class="actions">
+        <button class="secondary" disabled={busy} onclick={()=>command('refresh')}>{t('refresh')}</button>
+        <button class="primary" disabled={busy||game||!setup.running||!selected||selected.installed} onclick={()=>command('pull')}>{t('download')}</button>
+      </div>
+      {#if progress}
+        <p role="status">{progress.status}</p>
+        {#if progress.total&&progress.completed!==undefined}<progress max={progress.total} value={progress.completed}></progress>{:else}<progress></progress>{/if}
+      {/if}
+    {/if}
+  </section>
+  <section class="glass card">
+    <h2>{t('quota')}</h2>
+    {#if quota}
+      <p>{quota.reserved.toLocaleString(locale)} / {quota.limit.toLocaleString(locale)}</p>
+      <progress max={quota.limit} value={quota.reserved}></progress>
+      <p class="muted">UTC · {new Date(quota.resetsAt).toISOString().slice(0,16).replace('T',' ')}</p>
+    {:else}<p class="muted">{setup?.cloud?t('loading'):t('quotaUnavailable')}</p>{/if}
+  </section>
+</div>
+<form class="glass card" onsubmit={event=>{event.preventDefault();void command('ask')}}>
+  <div class="segment" role="group" aria-label="NEXORA AI">
+    <button type="button" class:active={provider==='local'} disabled={busy} onclick={()=>{provider='local';consent=false}}>{t('local')}</button>
+    <button type="button" class:active={provider==='cloud'} disabled={busy||!setup?.cloud} onclick={()=>provider='cloud'}>{t('cloud')}</button>
+  </div>
+  <label>{t('ask')}<textarea bind:value={question} minlength="3" maxlength="650" required></textarea></label>
+  {#if provider==='cloud'}<label class="check"><input type="checkbox" bind:checked={consent}/> {t('consent')}</label>{/if}
+  <button class="primary" disabled={busy||(provider==='local'?(game||!selected?.installed):(!consent||!quota||quota.remaining<quota.cost))}>{busy?t('loading'):t('ask')}</button>
+</form>
+{#if error}<p class="notice error" role="alert">{error}</p>{/if}
+{#if answer}
+  <section class="glass card legal-article" aria-live="polite"><p>{answer.answer??t('noEvidence')}</p>
+    {#each answer.sources as item (item.id)}<button class="text-button" onclick={()=>source(item.source)}>{item.title} {item.section}</button>{/each}
+  </section>
+{/if}

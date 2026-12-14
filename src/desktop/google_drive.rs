@@ -269,18 +269,24 @@ impl Drive<'_> {
 
     fn write(&self, recovery: &Recovery) -> Result<()> {
         let content = Zeroizing::new(serde_json::to_string(recovery).map_err(err)?);
-        if let Some(id) = self.file()? {
-            let previous = self.read(&id)?;
+        let current = self.file()?;
+        if let Some(id) = current.as_deref() {
+            let previous = self.read(id)?;
             if previous.owner != recovery.owner {
                 return Err("Google Drive уже связан с другим профилем NEXORA".into());
             }
         }
         let response = {
             let boundary = format!("nexora-{}", Uuid::new_v4());
-            let metadata = json!({"name":FILE,"parents":["appDataFolder"],"mimeType":"application/json","appProperties":{"owner":recovery.owner.to_string()}});
+            let mut metadata = json!({"name":FILE,"mimeType":"application/json","appProperties":{"owner":recovery.owner.to_string()}});
+            let request = if let Some(id) = current {
+                self.client.patch(format!("{UPLOAD}/{id}"))
+            } else {
+                metadata["parents"] = json!(["appDataFolder"]);
+                self.client.post(UPLOAD)
+            };
             let body = Zeroizing::new(format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/json\r\n\r\n{content}\r\n--{boundary}--\r\n",content=content.as_str()));
-            self.client
-                .post(UPLOAD)
+            request
                 .query(&[("uploadType", "multipart")])
                 .header(
                     reqwest::header::CONTENT_TYPE,
@@ -314,25 +320,26 @@ pub async fn google_drive(state: tauri::State<'_, State>, name: String) -> Resul
         let client = Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30)).build().map_err(err)?;
         let stored = setting(&ledger,CREDENTIAL)?.filter(|value|!value.is_empty());
-        let refresh = if name=="connect" || stored.is_none() {
-            let refresh = authorize(&client,id,desktop_secret)?;
-            let protected = nexora::vault::protect(refresh.as_bytes()).map_err(err)?;
-            ledger.set_local_setting(CREDENTIAL,&STANDARD.encode(protected)).map_err(err)?;
-            refresh
+        let new_connection = name=="connect" || stored.is_none();
+        let refresh = if new_connection {
+            authorize(&client,id,desktop_secret)?
         } else {
             let protected = STANDARD.decode(stored.unwrap_or_default()).map_err(|_|"Некорректное разрешение Google")?;
             let bytes = Zeroizing::new(nexora::vault::unprotect(&protected).map_err(err)?);
             Zeroizing::new(std::str::from_utf8(&bytes).map_err(|_|"Некорректное разрешение Google")?.to_owned())
         };
-        if name=="connect" { return Ok(Value::Null); }
+        let protected = new_connection.then(||nexora::vault::protect(refresh.as_bytes()).map_err(err)).transpose()?;
         let token = read_token(client.post(TOKEN_URL).form(&[("client_id",id),("client_secret",desktop_secret),
             ("grant_type","refresh_token"),("refresh_token",refresh.as_str())]).send())?;
         let drive = Drive{client:&client,token:&token.access_token};
         match name.as_str() {
-            "backup" => {
-                let owner = ledger.cloud_profile().map_err(err)?.and_then(|profile|profile.owner).ok_or("Сначала войдите в профиль NEXORA")?;
-                let (data,code) = ledger.cloud_recovery_bytes().map_err(err)?;
-                drive.write(&Recovery {owner,code:code.to_string(),data:STANDARD.encode(data)})?;
+            "backup" | "connect" => {
+                if let Some(owner) = ledger.cloud_profile().map_err(err)?.and_then(|profile|profile.owner) {
+                    let (data,code) = ledger.verified_cloud_recovery_bytes().map_err(err)?;
+                    drive.write(&Recovery {owner,code:code.to_string(),data:STANDARD.encode(data)})?;
+                } else if name == "backup" {
+                    return Err("Сначала войдите в профиль NEXORA".into());
+                }
             }
             "restore" => {
                 let id = drive.file()?.ok_or("На этом Google Диске пока нет копии NEXORA")?;
@@ -343,6 +350,9 @@ pub async fn google_drive(state: tauri::State<'_, State>, name: String) -> Resul
                 let _ = ledger.sync_once();
             }
             _ => return Err("Неизвестное действие Google Drive".into()),
+        }
+        if let Some(protected) = protected {
+            ledger.set_local_setting(CREDENTIAL,&STANDARD.encode(protected)).map_err(err)?;
         }
         Ok(Value::Null)
     }).await

@@ -255,6 +255,19 @@ impl Ledger {
         Ok(())
     }
 
+    pub fn ensure_local_profile_id(&self) -> Result<String> {
+        self.db.execute(
+            "INSERT INTO local_settings(key,value) VALUES ('local_profile_id',?1)
+             ON CONFLICT(key) DO NOTHING",
+            [uuid::Uuid::new_v4().to_string()],
+        )?;
+        Ok(self.db.query_row(
+            "SELECT value FROM local_settings WHERE key='local_profile_id'",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn active_server(&self) -> Result<Option<String>> {
         Ok(self
             .db

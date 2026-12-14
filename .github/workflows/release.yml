@@ -18,6 +18,7 @@ jobs:
     runs-on: windows-latest
     env:
       NEXORA_CLOUD_ENDPOINT: ${{ vars.NEXORA_CLOUD_ENDPOINT }}
+      NEXORA_AI_ENDPOINT: ${{ vars.NEXORA_AI_ENDPOINT }}
       NEXORA_GOOGLE_CLIENT_ID: ${{ vars.NEXORA_GOOGLE_CLIENT_ID }}
       NEXORA_GOOGLE_DESKTOP_SECRET: ${{ secrets.NEXORA_GOOGLE_DESKTOP_SECRET }}
     steps:
@@ -38,6 +39,7 @@ jobs:
       - run: rustup update stable --no-self-update
       - run: ./packaging/build.ps1
       - run: npm --prefix ui run check
+      - run: node --test cloud/worker/index.test.mjs
       - run: cargo test --locked --all-targets
       - name: Sign the update and distribution checksums
         env:

@@ -1,7 +1,7 @@
-import { Archive, ArrowDownLeft, ArrowUpRight, ChartNoAxesCombined, Clock3, Ellipsis, Goal, House, KeyRound, Layers3, List, Medal, Package, Settings, Trophy, Users, Wallet } from 'lucide-svelte';
+import { BookOpen, CircleUserRound, Info, Sparkles, Archive, ArrowDownLeft, ArrowUpRight, ChartNoAxesCombined, Clock3, Ellipsis, Goal, House, KeyRound, Layers3, List, Medal, Package, Settings, Trophy, Users, Wallet } from 'lucide-svelte';
 
 export const routeGroups = [
-  { title: 'Финансы', items: [
+  { id:'finance', title: 'Финансы', items: [
     { id: 'home', title: 'Сегодня', icon: House },
     { id: 'accounts', title: 'Счета', icon: Wallet },
     { id: 'history', title: 'История', icon: List },
@@ -9,19 +9,23 @@ export const routeGroups = [
     { id: 'expense', title: 'Расходы', icon: ArrowUpRight },
     { id: 'analytics', title: 'Аналитика', icon: ChartNoAxesCombined },
   ] },
-  { title: 'Игра', items: [
+  { id:'game', title: 'Игра', items: [
     { id: 'goals', title: 'Цели', icon: Goal },
     { id: 'trade', title: 'Перекуп', icon: Package },
     { id: 'stock', title: 'Склад', icon: Archive },
     { id: 'farm', title: 'Фарм', icon: Clock3 },
     { id: 'rentals', title: 'Аренда', icon: KeyRound },
   ] },
-  { title: 'Сообщество', items: [
+  { id:'community', title: 'Сообщество', items: [
     { id: 'players', title: 'Игроки', icon: Users },
     { id: 'rankings', title: 'Рейтинги', icon: Medal },
     { id: 'achievements', title: 'Достижения', icon: Trophy },
   ] },
-  { title: 'Приложение', items: [
+  { id:'application', title: 'Приложение', items: [
+    { id: 'legal', title: 'Правовой центр', icon: BookOpen },
+    { id: 'assistant', title: 'NEXORA AI', icon: Sparkles },
+    { id: 'profile', title: 'Мой профиль', icon: CircleUserRound },
+    { id: 'about', title: 'О программе', icon: Info },
     { id: 'widgets', title: 'Виджеты', icon: Layers3 },
     { id: 'settings', title: 'Настройки', icon: Settings },
   ] },

@@ -133,7 +133,53 @@ with sqlite3.connect(sys.argv[1]) as db:
   await action('farm-edit',{id:session,title:'Контракты Los Santos'});
 }
 try{
-  if(mode==='appearance'){
+  if(mode!=='updater'){
+    const choice=page.locator('#startup-language');
+    await choice.or(page.locator('.shell')).or(page.locator('#server-select')).waitFor();
+    if(await choice.count()){
+      if(mode==='profile-rules'){
+        await choice.selectOption('uk');
+        await page.getByRole('button',{name:'Продовжити',exact:true}).click();
+        await page.getByRole('heading',{name:'Ласкаво просимо'}).waitFor();
+        assert.equal((await command('bootstrap')).locale,'uk');
+        await page.getByLabel('Ігровий сервер').selectOption('Phoenix');
+        await page.getByLabel('Ігровий нікнейм').fill('NEXORA_QA_Locale');
+        await page.getByRole('button',{name:'Продовжити без хмари'}).click();
+        await page.getByRole('heading',{name:'Вітаю, NEXORA_QA_Locale!'}).waitFor();
+      }else{
+        await page.getByRole('button',{name:'Продолжить',exact:true}).click();
+      }
+    }
+  }
+  if(mode==='profile-rules'){
+    await page.getByRole('button',{name:'Мій профіль',exact:true}).click();
+    await page.getByRole('heading',{name:'Мій профіль'}).waitFor();
+    await page.getByLabel('Мова інтерфейсу').selectOption('kk');
+    await page.getByRole('heading',{name:'Менің профилім'}).waitFor();
+    await page.getByLabel('Интерфейс тілі').selectOption('en');
+    await page.getByRole('heading',{name:'My profile'}).waitFor();
+    await page.getByLabel('Interface language').selectOption('ru');
+    await page.getByRole('heading',{name:'Мой профиль'}).waitFor();
+    await page.getByRole('button',{name:'Изменить никнейм',exact:true}).click();
+    await page.getByLabel('Игровой никнейм',{exact:true}).fill('NEXORA_QA_Profile');
+    await page.getByRole('button',{name:'Продолжить',exact:true}).click();
+    await page.getByRole('button',{name:'Подтвердить',exact:true}).click();
+    await page.getByRole('heading',{name:'NEXORA_QA_Profile',exact:true}).waitFor();
+    await navigate('Правовой центр');
+    await page.getByRole('heading',{name:'Официальные источники'}).waitFor();
+    await page.getByRole('button',{name:'Основные правила проекта'}).waitFor();
+    await page.getByRole('searchbox').fill('парковка');
+    await page.getByRole('button',{name:'Поиск по правилам'}).click();
+    await page.getByText('История',{exact:true}).click();
+    await page.getByRole('button',{name:'парковка',exact:true}).waitFor();
+    await screenshot('profile-rules-library');
+    await navigate('NEXORA AI');
+    await page.getByRole('heading',{name:'Дневной резерв Workers AI'}).waitFor();
+    await navigate('О программе');
+    await page.getByRole('heading',{name:/^NEXORA \d+\.\d+\.\d+/}).waitFor();
+    assert.equal(await page.getByText('Shikami',{exact:true}).count(),1);
+    console.log('Native locale, profile rename, rules history, AI and About passed');
+  }else if(mode==='appearance'){
     await page.getByRole('heading',{name:'Добро пожаловать'}).waitFor();
     assert.equal(await page.getByLabel('Игровой сервер').inputValue(),'');
     await onboard('NEXORA_QA_Local');

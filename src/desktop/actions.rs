@@ -119,6 +119,33 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
     let value = || number(data, "amount");
     let text_at = |key| text(data, key);
     let num = |key| number(data, key);
+    if name == "locale" {
+        let locale = text_at("locale");
+        if !matches!(locale, "ru" | "uk" | "en" | "kk") {
+            return Err("Unsupported locale".into());
+        }
+        ledger.set_local_setting("ui_locale", locale).map_err(err)?;
+        return Ok(Value::Null);
+    }
+    if name == "profile_summary" {
+        let cloud = ledger.cloud_profile().map_err(err)?;
+        let active = ledger.active_server().map_err(err)?;
+        if active.is_none() {
+            return Err("Сначала выберите сервер".into());
+        }
+        let id = if let Some(owner) = cloud.as_ref().and_then(|profile| profile.owner) {
+            owner.to_string()
+        } else if let Some(id) = setting(ledger, "local_profile_id")? {
+            id
+        } else {
+            // Determining the ID and setting it together keeps simultaneous IPC calls consistent.
+            ledger.ensure_local_profile_id().map_err(err)?
+        };
+        return Ok(
+            json!({"id":id,"createdAt":setting(ledger,"local_profile_created_at")?
+            .and_then(|value|value.parse::<i64>().ok()).filter(|_|cloud.is_none())}),
+        );
+    }
     if name == "onboard" {
         let nickname = text_at("nickname");
         let server = text_at("server");
@@ -142,6 +169,12 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
         ledger
             .set_local_setting("profile_nickname", nickname)
             .map_err(err)?;
+        ledger.ensure_local_profile_id().map_err(err)?;
+        if setting(ledger, "local_profile_created_at")?.is_none() {
+            ledger
+                .set_local_setting("local_profile_created_at", &super::now().to_string())
+                .map_err(err)?;
+        }
         ledger
             .set_local_setting("cloud_disabled", if requested { "0" } else { "1" })
             .map_err(err)?;
@@ -193,10 +226,14 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
             let allowed = match key {
                 "ui_theme" => matches!(value, "violet" | "ocean" | "forest" | "ember"),
                 "ui_background" => matches!(value, "gradient" | "solid"),
-                "ui_window_opacity" => value.parse::<u8>().is_ok_and(|value| (55..=100).contains(&value)),
+                "ui_window_opacity" => value
+                    .parse::<u8>()
+                    .is_ok_and(|value| (55..=100).contains(&value)),
                 _ => true,
             };
-            if !allowed { return Err("Недопустимое значение оформления".into()); }
+            if !allowed {
+                return Err("Недопустимое значение оформления".into());
+            }
             ledger
                 .set_local_setting(key, text_at("value"))
                 .map_err(err)?;

@@ -7,6 +7,8 @@ use std::{
 };
 
 pub mod actions;
+pub mod assistant;
+pub mod legal;
 pub mod google_drive;
 pub mod media;
 pub mod native;
@@ -150,7 +152,7 @@ pub async fn bootstrap(state: tauri::State<'_, State>) -> Result<Value> {
         };
         let profile = ledger.cloud_profile().map_err(err)?;
         Ok(json!({
-            "server": ledger.active_server().map_err(err)?,
+            "locale": setting(&ledger, "ui_locale")?, "server": ledger.active_server().map_err(err)?,
             "nickname": profile.as_ref().map(|p|p.nickname.clone()).or(setting(&ledger,"profile_nickname")?),
             "cloudAvailable": endpoint(&ledger).ok().flatten().is_some(),
             "cloudActive": profile.is_some() && setting(&ledger, "cloud_disabled")?.as_deref() != Some("1"),

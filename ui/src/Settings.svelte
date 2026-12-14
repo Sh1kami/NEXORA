@@ -152,13 +152,13 @@
     {#if exported}<div class="quote"><p>Сохраните код отдельно от файла профиля.</p><code>{exported}</code><button class="text-button" onclick={()=>exported=''}>Скрыть код</button></div>{/if}
     {#if google?.available}
       <h3>Копия профиля в Google Диске</h3>
-      <p class="muted">Сохраните ключ профиля в своём аккаунте Google и восстановите вход на другом компьютере.</p>
+      <p class="muted">Вход в Google сохраняет копию доступа к подключённому профилю NEXORA. Её можно использовать на другом компьютере.</p>
       <div class="actions">
         {#if google.connected}
           <button class="secondary" disabled={busy||!info?.connected} onclick={()=>drive('backup','Копия профиля сохранена в Google Диске')}>Сохранить копию профиля</button>
           <button class="text-button" disabled={busy} onclick={()=>drive('disconnect','Аккаунт Google отключён на этом компьютере')}>Отключить Google</button>
         {:else}
-          <button class="secondary" disabled={busy} onclick={()=>drive('connect','Аккаунт Google подключён')}>Войти в Google</button>
+          <button class="secondary" disabled={busy} onclick={()=>drive('connect','Аккаунт Google подключён')}>Войти в Google для восстановления</button>
         {/if}
       </div>
     {/if}

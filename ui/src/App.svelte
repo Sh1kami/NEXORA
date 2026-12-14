@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { ArrowRight, Check, CircleAlert, Minus, PanelLeftClose, PanelLeftOpen, Square, X } from 'lucide-svelte';
+  import { ArrowRight, Check, CircleAlert, CircleUserRound, Minus, PanelLeftClose, PanelLeftOpen, Square, X } from 'lucide-svelte';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { api, message, type Boot, type Workspace } from './api';
   import { entry, reconcile, startFarm, stock, type FormSpec } from './forms';
@@ -17,10 +17,16 @@
   import { update, type UpdateResult } from './update';
   import { applyAppearance } from './appearance';
   import { moreGroups, routeGroups, routes, simpleRoutes } from './routes';
+  import { languages, tr, type Locale } from './i18n';
+  import LegalCenter from './LegalCenter.svelte';
+  import AssistantCenter from './AssistantCenter.svelte';
+  import ProfileCenter from './ProfileCenter.svelte';
   const params=new URL(location.href).searchParams;
   const view=params.get('view')??'main';
   const widget=params.get('widget')??'balance';
   let boot=$state<Boot|null>(null);
+  let locale=$state<Locale>('ru');
+  const t=(key:string)=>tr(locale,key);
   let w=$state<Workspace|null>(null);
   let page=$state('home');
   let form=$state<FormSpec|null>(null);
@@ -59,8 +65,20 @@
   async function initialize(){
     selectedMode=undefined;
     boot=await api.boot();
+    locale=boot.locale??'ru';
     if(boot.server&&!boot.recovery)await refresh();
   }
+  async function saveLocale(next:Locale){
+    try{
+      if(!boot)return;
+      await api.action('locale',{locale:next});
+      boot={...boot,locale:next};
+      locale=next;
+      document.documentElement.lang=next;
+      error='';
+    }catch(cause){error=message(cause)}
+  }
+  $effect(()=>{document.documentElement.lang=locale});
   async function showPreferences(){
     if(!boot?.server||boot.recovery)return;
     const options=await api.preferences();
@@ -169,13 +187,15 @@
       ondblclick={()=>api.native('maximize')}><Logo size={21}/><span>NEXORA</span></div>
     {#if w&&!boot?.recovery}
       <div class="segment mode-switch" class:glass-toggle={page==='home'} role="group" aria-label="Режим интерфейса">
-        <button class:active={!w.advanced} aria-pressed={!w.advanced} onclick={()=>void changeMode(false)}>Простой</button>
-        <button class:active={w.advanced} aria-pressed={w.advanced} onclick={()=>void changeMode(true)}>Расширенный</button>
+        <button class:active={!w.advanced} aria-pressed={!w.advanced} onclick={()=>void changeMode(false)}>{t('simple')}</button>
+        <button class:active={w.advanced} aria-pressed={w.advanced} onclick={()=>void changeMode(true)}>{t('advanced')}</button>
       </div>
     {/if}
-    <div class="window-controls"><button class="icon-button" aria-label="Свернуть" onclick={()=>api.native('minimize')}><Minus size={16}/></button>
-      <button class="icon-button" aria-label="Развернуть" onclick={()=>api.native('maximize')}><Square size={13}/></button>
-      <button class="icon-button window-close" aria-label="Закрыть" onclick={()=>api.native('close')}><X size={17}/></button></div>
+    <div class="window-controls">
+      {#if boot?.server&&boot.locale}<button class="icon-button" title={t('profile')} aria-label={t('profile')} onclick={()=>go('profile')}><CircleUserRound size={17}/></button>{/if}
+      <button class="icon-button" aria-label={t('minimize')} onclick={()=>api.native('minimize')}><Minus size={16}/></button>
+      <button class="icon-button" aria-label={t('maximize')} onclick={()=>api.native('maximize')}><Square size={13}/></button>
+      <button class="icon-button window-close" aria-label={t('close')} onclick={()=>api.native('close')}><X size={17}/></button></div>
   </header>
   {#if boot?.recovery}
     <main class="welcome"><section class="welcome-shell recovery-screen">
@@ -191,52 +211,69 @@
       </div>
       {#if error}<p class="notice error" role="alert">{error}</p>{/if}
     </section></main>
+  {:else if boot&&!boot.locale}
+    <main class="welcome"><section class="welcome-shell">
+      <header class="welcome-brand"><Logo/><div class="wordmark">NEXORA</div></header>
+      <form class="welcome-card glass" onsubmit={event=>{event.preventDefault();void saveLocale(locale)}}>
+        <label for="startup-language">{t('language')}</label>
+        <select id="startup-language" bind:value={locale}>
+          {#each Object.entries(languages) as [code,name] (code)}<option value={code}>{name}</option>{/each}
+        </select>
+        <button class="primary full">{t('continue')}</button>
+        {#if error}<p class="notice error" role="alert">{error}</p>{/if}
+      </form>
+    </section></main>
   {:else if boot&&!boot.server}
-    <Onboarding {boot} onDone={async()=>{await initialize();await showPreferences();}}/>
+    <Onboarding {boot} {locale} onDone={async()=>{await initialize();await showPreferences();}}/>
   {:else if w}
     <div class="shell" class:glass-home={page==='home'} class:simple-shell={!w.advanced} class:sidebar-collapsed={w.advanced&&sidebarCollapsed}>
       {#if w.advanced}
       <aside class="sidebar glass">
-        <div class="sidebar-brand"><Logo size={32}/><div><strong>NEXORA</strong><small>Финансовый центр</small></div></div>
+        <div class="sidebar-brand"><Logo size={32}/><div><strong>NEXORA</strong><small>{t('finance')}</small></div></div>
         <button class="icon-button collapse-sidebar" title={sidebarCollapsed?'Развернуть панель':'Свернуть панель'}
           aria-label={sidebarCollapsed?'Развернуть панель':'Свернуть панель'} aria-expanded={!sidebarCollapsed}
           onclick={()=>void toggleSidebar()}>{#if sidebarCollapsed}<PanelLeftOpen size={17}/>{:else}<PanelLeftClose size={17}/>{/if}</button>
         <nav aria-label="Разделы NEXORA">
           {#each routeGroups as group (group.title)}
             <div class="nav-group" role="group" aria-label={group.title}>
-              <small>{group.title}</small>
+              <small>{t(group.id)}</small>
               {#each group.items as route (route.id)}
-                <button class:active={route.id===page} aria-current={route.id===page?'page':undefined} title={route.title} onclick={()=>go(route.id)}>
-                  <route.icon size={16}/><span>{route.title}</span>
+                <button class:active={route.id===page} aria-current={route.id===page?'page':undefined} title={route.id==='assistant'?'NEXORA AI':t(route.id)} onclick={()=>go(route.id)}>
+                  <route.icon size={16}/><span>{route.id==='assistant'?'NEXORA AI':t(route.id)}</span>
                 </button>
               {/each}
             </div>
           {/each}
         </nav>
-        <div class="sidebar-profile"><strong>{w.nickname||w.server}</strong><small><span class="status-dot" class:positive={w.cloudActive}></span>{w.server} · {w.cloudActive?'Облако':'Локально'}</small></div>
+        <button class="sidebar-profile" title={t('profile')} onclick={()=>go('profile')}><strong>{w.nickname||w.server}</strong><small><span class="status-dot" class:positive={w.cloudActive}></span>{w.server} · {t(w.cloudActive?'cloud':'local')}</small></button>
       </aside>
       {/if}
-      <main class="workspace" aria-label={page==='more'?'Ещё':routes.find(route=>route.id===page)?.title??'NEXORA'}>
+      <main class="workspace" aria-label={page==='assistant'?'NEXORA AI':t(page)}>
         <div class="workspace-content" class:finance-home={w.advanced&&page==='home'} class:simple-home={!w.advanced&&page==='home'}>
           {#if page==='home'}
             {#if w.advanced}<FinanceDashboard {w} open={(spec)=>form=spec} {go}/>
-            {:else}<Dashboard {w} open={(spec)=>form=spec} {go} {run}/>{/if}
+            {:else}<Dashboard {w} {locale} open={(spec)=>form=spec} {go} {run}/>{/if}
           {:else if page==='more'}
-            <header class="page-heading"><h1>Ещё</h1><p>{w.server} · {w.cloudActive?'Облако':'Локально'}</p></header>
+            <header class="page-heading"><h1>{t('more')}</h1><p>{w.server} · {t(w.cloudActive?'cloud':'local')}</p></header>
             <div class="more-grid">
               {#each moreGroups as group (group.title)}
                 <section class="glass card">
-                  <h2>{group.title}</h2>
+                  <h2>{t(group.id)}</h2>
                   {#each group.items as route (route.id)}
                     <button class="more-link" onclick={()=>go(route.id)}>
-                      <route.icon size={17}/><span>{route.title}</span><ArrowRight size={15}/>
+                      <route.icon size={17}/><span>{route.id==='assistant'?'NEXORA AI':t(route.id)}</span><ArrowRight size={15}/>
                     </button>
                   {/each}
                 </section>
               {/each}
             </div>
             <button class="text-button dashboard-shortcut" onclick={()=>api.native('quick')}><kbd>Alt + N</kbd> Быстрое меню поверх игры</button>
-          {:else if page==='settings'||page==='widgets'}{#key page}<div class="page-enter"><Settings {page} {w} {refresh}/></div>{/key}
+          {:else if page==='legal'}{#key w.server}<div class="page-enter"><LegalCenter {locale} server={w.server}/></div>{/key}
+          {:else if page==='assistant'}<div class="page-enter"><AssistantCenter {locale} game={w.game}/></div>
+          {:else if page==='profile'||page==='about'}{#key page}<div class="page-enter"><ProfileCenter {page} {w} {locale} {saveLocale} {refresh} openSettings={()=>go('settings')}/></div>{/key}
+          {:else if page==='settings'||page==='widgets'}{#key page}<div class="page-enter">
+            {#if page==='settings'}<button class="secondary" onclick={()=>go('profile')}>{t('language')} · {languages[locale]}</button>{/if}
+            <Settings {page} {w} {refresh}/></div>{/key}
           {:else}{#key page}<div class="page-enter"><Pages {page} {w} open={(spec)=>form=spec} {run} {revision}/></div>{/key}{/if}
         </div>
       </main>
@@ -245,7 +282,7 @@
           {#each simpleRoutes as route (route.id)}
             {@const selected=route.id===page||(route.id==='more'&&!simpleRoutes.some(item=>item.id===page))}
             <button class:active={selected} aria-current={route.id===page?'page':undefined} onclick={()=>go(route.id)}>
-              <route.icon size={19}/><span>{route.title}</span>
+              <route.icon size={19}/><span>{t(route.id)}</span>
             </button>
           {/each}
         </nav>

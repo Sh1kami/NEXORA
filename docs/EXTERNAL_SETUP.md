@@ -1,0 +1,58 @@
+# Подключение Google и Cloudflare для NEXORA
+
+Эти шаги выполняет владелец проектов. Начните с отдельного тестового аккаунта и профилей с префиксом `NEXORA_QA_`. Настройка не требует активации платных тарифов.
+
+## 1. Google Apps Script и облачный никнейм
+
+1. В [списке проектов Google Apps Script](https://script.google.com/home/projects) откройте проект, обслуживающий [текущий адрес NEXORA](https://script.google.com/macros/s/AKfycbwraQO7qSZgKQ3mALYxuSogJxFd8di7mVswyZKH_e9MuaGAmmrALc_19LkA6EcJNvas-Q/exec).
+2. Откройте связанные таблицу и папку фотографий. Сделайте резервную копию перед изменением версии. Сохраните текущие идентификаторы и свойства скрипта.
+3. Обновите [Code.gs](../cloud/Code.gs) и [appsscript.json](../cloud/appsscript.json). Манифест доступен после включения его отображения в настройках проекта. Сохраните проект и проверьте выполнение на отдельной копии таблицы.
+4. Выберите **Deploy → Manage deployments**. Откройте существующее рабочее развёртывание на редактирование, выберите **New version** и сохраните. Тот же объект развёртывания сохраняет адрес `/exec`. [Инструкция Google](https://developers.google.com/apps-script/concepts/deployments)
+5. Откройте рабочий `/exec` для проверки доступности. Затем войдите в созданный для проверки профиль, смените ник и проверьте вход с тем же ключом, синхронизацию и отсутствие профиля QA в публичном списке. [Настройка сервера и фотографий](GOOGLE_SETUP.md)
+
+## 2. Вход Google и восстановление доступа с личного Диска
+
+1. Откройте [Google Cloud Console](https://console.cloud.google.com/) и выберите проект NEXORA. Включите [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com).
+2. Настройте название NEXORA и контакт в [Branding](https://console.cloud.google.com/auth/branding). В [Audience](https://console.cloud.google.com/auth/audience) выберите внешний тип, если приложением могут пользоваться обычные аккаунты Google. В режиме Testing добавьте аккаунты для проверки. В [Data Access](https://console.cloud.google.com/auth/scopes) добавьте только `https://www.googleapis.com/auth/drive.appdata`. [Описание области доступа](https://developers.google.com/workspace/drive/api/guides/appdata)
+3. В [Clients](https://console.cloud.google.com/auth/clients) создайте OAuth-клиент типа **Desktop app**. Приложение использует PKCE и loopback на `127.0.0.1` со свободным портом. [Инструкция Google](https://developers.google.com/identity/protocols/oauth2/native-app)
+4. В [переменных GitHub Actions](https://github.com/Sh1kami/NEXORA/settings/variables/actions) укажите ID клиента как `NEXORA_GOOGLE_CLIENT_ID`. В [секретах GitHub Actions](https://github.com/Sh1kami/NEXORA/settings/secrets/actions) добавьте значение Desktop Client Secret как `NEXORA_GOOGLE_DESKTOP_SECRET`. Значение нужно при обмене токена по протоколу Google для настольных клиентов. Оно доступно в распространяемом клиенте. Доступ к файлам ограничен папкой приложения.
+5. Соберите кандидат с этими переменными. Подключите облачный профиль NEXORA и нажмите **Войти в Google для восстановления** в **Настройки → Облачный профиль**. После входа копия доступа сохраняется автоматически. На втором компьютере или с чистой тестовой базой выберите **Восстановить с Google Диска** в первом запуске и войдите в тот же аккаунт. Проверьте совпадение аккаунта NEXORA и восстановление финансов через Apps Script.
+6. После поворота ключа сохраните обновлённую копию в Google Drive и проверьте её восстановление. Для общего доступа настройте публикацию согласия и пройдите проверку Google, если её потребует консоль.
+
+В скрытом `appDataFolder` находится копия права доступа к профилю. Операции, цели, партии и фотографии по-прежнему синхронизируются через Apps Script. Локальный режим доступен без Google.
+
+## 3. Бесплатный Cloudflare Workers AI
+
+1. Откройте [Cloudflare Dashboard](https://dash.cloudflare.com/) и проверьте тариф **Workers Free**. Бесплатный Workers AI предоставляет 10 000 нейронов в сутки на аккаунт Cloudflare со сбросом в 00:00 UTC. Код NEXORA использует модель `@cf/zai-org/glm-4.7-flash` и отдельное ограничение резервов. [Тариф Workers AI](https://developers.cloudflare.com/workers-ai/platform/pricing/) · [Модель](https://developers.cloudflare.com/workers-ai/models/glm-4.7-flash/)
+2. В терминале с Node.js откройте каталог [cloud/worker](../cloud/worker) и выполните:
+
+   ```powershell
+   npx wrangler login
+   npx wrangler d1 create nexora-ai-quota
+   ```
+
+3. Подставьте выданный UUID базы вместо шаблона `database_id` в локальной копии [wrangler.toml](../cloud/worker/wrangler.toml). При запросе CLI зарегистрируйте поддомен `workers.dev`. Примените схему, разверните Worker и добавьте секрет:
+
+   ```powershell
+   npx wrangler d1 execute nexora-ai-quota --remote --file schema.sql
+   npx wrangler deploy
+   npx wrangler secret put NEXORA_QUOTA_SALT
+   ```
+
+   Введите случайное значение, созданное менеджером паролей. Оно используется при подсчёте дневного лимита по IP. Счётчик хранит дневные хеши, задания очистки удаляют старые записи. [Документация D1](https://developers.cloudflare.com/d1/get-started/) · [Секреты Worker](https://developers.cloudflare.com/workers/configuration/secrets/)
+
+4. Откройте `https://<worker>.<account>.workers.dev/quota`. Ответ содержит `limit`, `reserved`, `remaining`, `cost` и `resetsAt`. `reserved` означает суммарный зарезервированный бюджет NEXORA. Фактическое потребление аккаунта проверяйте в Cloudflare. Подставьте базовый адрес Worker без пути в [переменную GitHub Actions](https://github.com/Sh1kami/NEXORA/settings/variables/actions) `NEXORA_AI_ENDPOINT`. Настройка подхватывается при следующей компиляции.
+5. Для проверки импортируйте разрешённый тестовый пакет правил, выберите облачный ИИ, подтвердите отправку текста и задайте вопрос с однозначным ответом. Сопоставьте ответ с источником и убедитесь, что общий резерв изменился. Проверьте доступность локального режима при отказе Worker.
+
+## 4. Локальный ИИ и библиотека правил
+
+Установите среду по кнопке **Скачать Ollama** в NEXORA, запустите её и обновите статус. Выберите модель по объёму ОЗУ, скачайте её и задайте вопрос. Для теста без сети заранее установите модель и импортируйте пакет. Путь загрузки, требования к Windows и поддержка GPU описаны в [документации Ollama](https://docs.ollama.com/windows). Модели и размеры указаны в [каталоге Qwen2.5](https://ollama.com/library/qwen2.5/tags).
+
+Разрешённый локальный пакет — массив объектов с полями `server` (пустая строка для общих правил или название сервера как в NEXORA), `title`, `section`, `source` (HTTPS на официальном форуме или wiki), `text` (разрешённый текст). Повторный импорт меняет статью с тем же сервером, ссылкой и разделом и сохраняет прошлый текст в истории. Официальные ссылки доступны до импорта. Актуальность и полноту пакета проверяйте по [форуму Majestic RP](https://forum.majestic-rp.ru/).
+
+## 5. Отчёт владельца из закрытой Google Таблицы
+
+1. В отдельном Google Cloud проекте включите [Google Sheets API](https://console.cloud.google.com/apis/library/sheets.googleapis.com). В настройках согласия добавьте область `https://www.googleapis.com/auth/spreadsheets.readonly` и только аккаунт владельца в тестовую аудиторию.
+2. Создайте отдельный клиент **Desktop app** в [Google Auth Platform](https://console.cloud.google.com/auth/clients). Скачанный JSON сохраните на компьютере владельца под именем `admin-oauth.json` рядом с приватной программой. [Документация Google](https://developers.google.com/workspace/guides/create-credentials)
+3. Идентификатор закрытой таблицы находится в её адресе между `/d/` и `/edit`. Рядом с JSON клиента сохраните `admin-config.json` со значением `{"spreadsheet_id":"ИДЕНТИФИКАТОР_ТАБЛИЦЫ"}`.
+4. Установите зависимости по локальному README и откройте **Облачные профили**. Авторизуйтесь аккаунтом владельца. Начните с копии таблицы. Отчёт читает профили, число сохранённых пакетов синхронизации и число фотографий через Google Sheets API. [Метод Google Sheets](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/batchGet)

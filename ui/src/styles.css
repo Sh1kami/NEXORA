@@ -351,3 +351,12 @@ dialog[open]{animation:dialog-in 210ms var(--ease-out) both}
 @media(max-width:560px){.simple-tools{flex-direction:column;align-items:end}.balance-updated small{display:none}.simple-goal .preview-image{width:74px;height:55px}.simple-goal .between{inline-size:calc(100% - 78px)}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0ms!important;transition-duration:0ms!important}}
 .reduce-motion *::before,.reduce-motion *::after{animation-duration:0ms!important;transition-duration:0ms!important}
+
+.sidebar-profile { text-align: left; cursor: pointer; }
+.legal-grid { align-items: start; margin-block: 14px; }
+.legal-result { display: flex; gap: 8px; align-items: center; }
+.legal-result .more-link { flex: 1; min-width: 0; }
+.legal-article p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.legal-article { margin-block: 14px; }
+.workspace .card:has(textarea) label { display: grid; gap: 8px; margin-block: 12px; }
+.workspace .card progress { max-width: 100%; accent-color: var(--accent, #c7baf8); }
