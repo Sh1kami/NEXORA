@@ -1,0 +1,81 @@
+name: Remove duplicate release archives
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/retire-duplicate-release-archives.yml']
+permissions:
+  contents: read
+env:
+  NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
+
+jobs:
+  sign-checksums:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify original published releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for version in 0.5.0 0.5.1-rc.1; do
+            gh release download "v$version" --repo Sh1kami/NEXORA --dir "old/$version" --pattern '*'
+            node packaging/verify-release.mjs "old/$version" --version "$version"
+          done
+      - name: Sign the inventories for the retained files
+        env:
+          NEXORA_UPDATE_SIGNING_KEY: ${{ secrets.NEXORA_UPDATE_SIGNING_KEY }}
+        run: |
+          for version in 0.5.0 0.5.1-rc.1; do
+            node packaging/sign-update.mjs "old/$version" --checksums
+          done
+      - run: |
+          for version in 0.5.0 0.5.1-rc.1; do
+            node packaging/verify-release.mjs "old/$version" --version "$version"
+            mkdir -p "verified/$version"
+            cp "old/$version/"SHA256SUMS.* "verified/$version/"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: replacement-checksums
+          if-no-files-found: error
+          path: verified/
+
+  remove-duplicates:
+    runs-on: ubuntu-latest
+    needs: sign-checksums
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: replacement-checksums
+          path: verified
+      - name: Replace signed inventories and remove the two ZIP assets from each release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for version in 0.5.0 0.5.1-rc.1; do
+            gh release download "v$version" --repo Sh1kami/NEXORA --dir "stage/$version" --pattern '*'
+            cp "verified/$version/"SHA256SUMS.* "stage/$version/"
+            node packaging/verify-release.mjs "stage/$version" --version "$version"
+            gh release upload "v$version" --repo Sh1kami/NEXORA --clobber "stage/$version/SHA256SUMS.txt" "stage/$version/SHA256SUMS.sig"
+            gh release download "v$version" --repo Sh1kami/NEXORA --dir "uploaded/$version" --pattern 'SHA256SUMS.*'
+            cmp "stage/$version/SHA256SUMS.txt" "uploaded/$version/SHA256SUMS.txt"
+            cmp "stage/$version/SHA256SUMS.sig" "uploaded/$version/SHA256SUMS.sig"
+            for asset in "NEXORA-Portable-$version.zip" 'NEXORA-Update.zip'; do
+              gh release delete-asset "v$version" "$asset" --repo Sh1kami/NEXORA --yes
+            done
+            gh release download "v$version" --repo Sh1kami/NEXORA --dir "finish/$version" --pattern '*'
+            node packaging/verify-release.mjs "finish/$version" --version "$version"
+          done
