@@ -54,6 +54,58 @@ fn layouts(state: &State) -> Vec<WidgetLayout> {
         .unwrap_or_default()
 }
 
+fn vacant_widget_position(area: [f64; 4], size: [f64; 2], occupied: &[[f64; 4]]) -> [f64; 2] {
+    const GAP: f64 = 12.0;
+    let [left, top, width, height] = area;
+    let [w, h] = size;
+    let (right, bottom) = (left + width, top + height);
+    let mut x_candidates = vec![(right - w - GAP).max(left + GAP)];
+    let mut y_candidates = vec![top + GAP];
+    for &[x, y, _, used_height] in occupied {
+        x_candidates.push(x - w - GAP);
+        y_candidates.push(y + used_height + GAP);
+    }
+    x_candidates.sort_by(|a, b| b.total_cmp(a));
+    y_candidates.sort_by(f64::total_cmp);
+    for x in x_candidates {
+        for &y in &y_candidates {
+            if x < left + GAP || y < top + GAP || x + w > right - GAP || y + h > bottom - GAP {
+                continue;
+            }
+            if occupied
+                .iter()
+                .all(|&[other_x, other_y, other_w, other_h]| {
+                    x + w + GAP <= other_x
+                        || other_x + other_w + GAP <= x
+                        || y + h + GAP <= other_y
+                        || other_y + other_h + GAP <= y
+                })
+            {
+                return [x, y];
+            }
+        }
+    }
+    [left + GAP, top + GAP]
+}
+
+#[cfg(test)]
+#[test]
+fn new_widgets_have_a_gap_and_wrap_to_another_column() {
+    let area = [0.0, 0.0, 800.0, 415.0];
+    let size = [340.0, 174.0];
+    let first = vacant_widget_position(area, size, &[]);
+    let occupied = [first[0], first[1], size[0], size[1]];
+    assert_eq!(first, [448.0, 12.0]);
+    assert_eq!(
+        vacant_widget_position(area, size, &[occupied]),
+        [448.0, 198.0]
+    );
+    assert_eq!(
+        vacant_widget_position(area, size, &[occupied, [448.0, 198.0, 340.0, 174.0]]),
+        [96.0, 12.0]
+    );
+}
+
 pub fn remember_widgets(app: &AppHandle, state: &State, closed: Option<&str>) {
     let mut config = layouts(state);
     config.resize_with(WIDGETS.len(), WidgetLayout::default);
@@ -96,6 +148,25 @@ pub fn apply_widgets(app: &AppHandle, state: &State, show: bool) {
         remember_widgets(app, state, None);
     }
     let config = layouts(state);
+    let monitor = app
+        .get_webview_window("main")
+        .and_then(|window| window.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten());
+    let mut occupied: Vec<[f64; 4]> = WIDGETS
+        .iter()
+        .filter_map(|name| {
+            let window = app.get_webview_window(&format!("widget-{name}"))?;
+            let scale = window.scale_factor().ok()?;
+            let size = window.inner_size().ok()?;
+            let position = window.outer_position().ok()?;
+            Some([
+                f64::from(position.x) / scale,
+                f64::from(position.y) / scale,
+                f64::from(size.width) / scale,
+                f64::from(size.height) / scale,
+            ])
+        })
+        .collect();
     for (index, name) in WIDGETS.iter().enumerate() {
         let label = format!("widget-{name}");
         let layout = config.get(index).cloned().unwrap_or_default();
@@ -103,36 +174,55 @@ pub fn apply_widgets(app: &AppHandle, state: &State, show: bool) {
             let existing = app.get_webview_window(&label);
             let window = existing.or_else(|| {
                 let page = format!("index.html?view=widget&widget={name}");
+                let size = [
+                    layout.size[0].clamp(200.0, 1600.0),
+                    layout.size[1].clamp(120.0, 1200.0),
+                ];
                 let mut builder = crate::update_paths::auxiliary(app, &label, page)
                     .title(format!("NEXORA · {}", WIDGET_TITLES[index]))
                     .skip_taskbar(true)
-                    .inner_size(
-                        layout.size[0].clamp(200.0, 1600.0),
-                        layout.size[1].clamp(120.0, 1200.0),
-                    )
+                    .inner_size(size[0], size[1])
                     .min_inner_size(200.0, 120.0)
                     .focused(false)
                     .always_on_top(layout.pinned);
-                if let Some([x, y]) = layout.position {
-                    if x.is_finite()
-                        && y.is_finite()
-                        && app
-                            .available_monitors()
-                            .unwrap_or_default()
-                            .iter()
-                            .any(|monitor| {
+                let position =
+                    layout
+                        .position
+                        .filter(|&[x, y]| {
+                            x.is_finite()
+                                && y.is_finite()
+                                && app.available_monitors().unwrap_or_default().iter().any(
+                                    |monitor| {
+                                        let scale = monitor.scale_factor();
+                                        let origin = monitor.position();
+                                        let size = monitor.size();
+                                        let (x, y) = (x * scale, y * scale);
+                                        x >= f64::from(origin.x) - 80.0
+                                            && y >= f64::from(origin.y) - 40.0
+                                            && x < f64::from(origin.x) + f64::from(size.width)
+                                            && y < f64::from(origin.y) + f64::from(size.height)
+                                    },
+                                )
+                        })
+                        .or_else(|| {
+                            monitor.as_ref().map(|monitor| {
                                 let scale = monitor.scale_factor();
-                                let origin = monitor.position();
-                                let size = monitor.size();
-                                let (x, y) = (x * scale, y * scale);
-                                x >= f64::from(origin.x) - 80.0
-                                    && y >= f64::from(origin.y) - 40.0
-                                    && x < f64::from(origin.x) + f64::from(size.width)
-                                    && y < f64::from(origin.y) + f64::from(size.height)
+                                let area = monitor.work_area();
+                                vacant_widget_position(
+                                    [
+                                        f64::from(area.position.x) / scale,
+                                        f64::from(area.position.y) / scale,
+                                        f64::from(area.size.width) / scale,
+                                        f64::from(area.size.height) / scale,
+                                    ],
+                                    size,
+                                    &occupied,
+                                )
                             })
-                    {
-                        builder = builder.position(x, y);
-                    }
+                        });
+                if let Some([x, y]) = position {
+                    builder = builder.position(x, y);
+                    occupied.push([x, y, size[0], size[1]]);
                 }
                 let window = builder.build().ok()?;
                 let _ = crate::update_paths::show_auxiliary(&window);
@@ -209,10 +299,14 @@ pub async fn native(
             #[cfg(windows)]
             {
                 use tauri::{utils::config::WindowEffectsConfig, window::Effect};
-                let effects = data["enabled"].as_bool().unwrap_or(false).then(|| WindowEffectsConfig {
-                    effects: vec![Effect::Acrylic],
-                    ..Default::default()
-                });
+                let effects =
+                    data["enabled"]
+                        .as_bool()
+                        .unwrap_or(false)
+                        .then(|| WindowEffectsConfig {
+                            effects: vec![Effect::Acrylic],
+                            ..Default::default()
+                        });
                 window.set_effects(effects).map_err(err)?;
             }
         }

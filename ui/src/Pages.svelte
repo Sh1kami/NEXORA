@@ -26,6 +26,7 @@
   let from=$state('');
   let to=$state('');
   let publicPhoto=$state<string|null>(null);
+  let publicPhotoError=$state('');
   let photoDialog=$state<HTMLDialogElement>();
   type Player={nickname:string;server:string;static_id?:string|null;stats:Record<string,string>;goals:{id:string;title:string;percent:number|null;photo:boolean}[];last_work:string|null;last_sync:number|null};
   let players=$state<Player[]>([]);
@@ -98,7 +99,8 @@
     return ['goals','achievements'].includes(key)?value:money(value);
   }
   async function showPublic(nickname:string,id:string){
-    try{publicPhoto=await api.cloud('public-image',{nickname,id});photoDialog?.showModal()}catch(cause){error=message(cause)}
+    publicPhotoError='';
+    try{publicPhoto=await api.cloud('public-image',{nickname,id});photoDialog?.showModal()}catch(cause){publicPhotoError=message(cause)}
   }
   function report(name:string,description:string,values:FormSpec['values'],title:string,danger=false){open(forms.confirm(name,title,description,values,danger))}
   function useExisting(name:string,id:string,title:string){
@@ -337,7 +339,7 @@
       <button class="secondary" disabled={loading} onclick={()=>directory(directoryPage)}><RefreshCw size={16}/>{loading?'Загружаем…':'Обновить'}</button></div>
     <div class="stack directory-grid" aria-busy={loading}>
       {#each players as player,index (player.nickname)}
-        <button class="glass player-card" onclick={()=>{selectedPlayer=player;profileDialog?.showModal()}}>
+        <button class="glass player-card" onclick={()=>{publicPhotoError='';selectedPlayer=player;profileDialog?.showModal()}}>
           <span class="entry-icon"><UserRound size={20}/></span>
           <span class="player-title"><strong>{page==='rankings'?(directoryPage+index+1)+'. ':''}{player.nickname}</strong>
             <small>{player.server}{player.static_id?' · #'+player.static_id:''}</small></span>
@@ -349,15 +351,17 @@
     {#if directoryPage>0||directoryMore}<div class="actions"><button class="secondary" disabled={loading||!directoryPage} onclick={()=>directory(Math.max(0,directoryPage-directoryPageSize))}>Назад</button>
       <button class="secondary" disabled={loading||!directoryMore} onclick={()=>directory(directoryPage+directoryPageSize)}>Далее</button></div>{/if}
   {/if}
-  <dialog class="dialog glass" bind:this={profileDialog} onclose={()=>selectedPlayer=null}>
+  <dialog class="dialog glass" aria-labelledby="public-player-name" bind:this={profileDialog} onclose={()=>selectedPlayer=null}>
     {#if selectedPlayer}
       {@const player=selectedPlayer}
-      <header class="dialog-header"><div><h2>{player.nickname}</h2><p>{player.server}{player.static_id?' · #'+player.static_id:''}</p></div><button class="secondary" onclick={()=>profileDialog?.close()}>Закрыть</button></header>
+      <header class="dialog-header"><div><h2 id="public-player-name">{player.nickname}</h2><p>{player.server}{player.static_id?' · #'+player.static_id:''}</p></div><button class="secondary" onclick={()=>profileDialog?.close()}>Закрыть</button></header>
       <div class="stack">
         {#each Object.entries(player.stats) as [key,value]}<div class="player-detail between"><span>{statNames[key]??key}</span><strong>{statValue(key,value)}</strong></div>{/each}
         {#if player.last_work}<div class="player-detail between"><span>Последняя работа</span><strong>{player.last_work}</strong></div>{/if}
+        {#if player.last_sync}<div class="player-detail between"><span>Последняя синхронизация</span><time>{new Date(player.last_sync*1000).toLocaleString()}</time></div>{/if}
         {#each player.goals as goal}<div class="player-detail between"><span>{goal.title}{goal.percent==null?'':' · '+goal.percent+'%'}</span>{#if goal.photo}<button class="icon-button" aria-label="Фото цели" onclick={()=>showPublic(player.nickname,goal.id)}><Image size={18}/></button>{/if}</div>{/each}
-        {#if !Object.keys(player.stats).length&&!player.goals.length&&!player.last_work}<p class="muted">Игрок оставил финансовые данные приватными.</p>{/if}
+        {#if !Object.keys(player.stats).length&&!player.goals.length&&!player.last_work&&!player.last_sync}<p class="muted">Игрок оставил финансовые данные приватными.</p>{/if}
+        {#if publicPhotoError}<p class="notice error" role="alert">{publicPhotoError}</p>{/if}
       </div>
     {/if}
   </dialog>

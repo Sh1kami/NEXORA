@@ -92,6 +92,10 @@ progress::-webkit-progress-bar{background:#515569}progress::-webkit-progress-val
 .account-grid,.achievement-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .account-card>strong{display:block;font-size:1.62rem;letter-spacing:-.034em}
 .stack{display:grid;gap:8px}
+.page-enter>:is(.card,.glass,.disclosure)+:is(.card,.glass,.disclosure){margin-top:12px}
+.settings-card .field-line+.field-line{margin-top:8px}
+.settings-card .disclosure{margin-top:12px}
+.overlay .stack{gap:8px}
 .directory-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px}
 .player-card{display:flex;align-items:center;text-align:left;gap:12px;min-width:0;padding:14px;border-radius:16px;color:var(--text);cursor:pointer}
 .player-card:hover{border-color:var(--accent)}

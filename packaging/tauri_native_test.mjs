@@ -339,7 +339,10 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await operations.first().waitFor();
     assert.equal(await operations.count(),5);
     assert.equal(await page.locator('.finance-metrics dd').nth(1).innerText(),balance);
-    assert.equal(await page.getByRole('navigation',{name:'Разделы NEXORA'}).getByRole('button').count(),16);
+    const fullNavigation=page.getByRole('navigation',{name:'Разделы NEXORA'});
+    for(const [name,count] of [['Финансы',6],['Игра',5],['Сообщество',3],['Приложение',6]]){
+      assert.equal(await fullNavigation.getByRole('group',{name,exact:true}).getByRole('button').count(),count);
+    }
     const chart=page.getByRole('img',{name:/График/});
     const original=await chart.getAttribute('aria-label');
     await page.getByRole('button',{name:'14 дн.',exact:true}).click();
@@ -432,6 +435,12 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     console.log(JSON.stringify({viewport,balance,operations:5}));
   }else if(mode==='modes-reopen'||mode==='premium-reopen'){
     await page.getByRole('heading',{name:'Финансовый центр'}).waitFor();
+    if((await command('bootstrap')).cloudAvailable){
+      const prompt=page.getByRole('dialog').filter({hasText:'Подключить облако NEXORA?'});
+      await prompt.getByRole('button',{name:'Позже',exact:true}).click();
+      await prompt.waitFor({state:'hidden'});
+      assert.equal((await command('bootstrap')).cloudPromptDismissed,true);
+    }
     assert.equal(await page.getByRole('button',{name:'Расширенный',exact:true}).getAttribute('aria-pressed'),'true');
     await page.getByRole('button',{name:'Простой',exact:true}).click();
     await page.getByRole('heading',{name:'BMW M5 F90'}).waitFor();
