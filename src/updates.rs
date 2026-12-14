@@ -112,17 +112,8 @@ fn success(root: &Path) -> Option<Value> {
 
 fn background(app: AppHandle, state: State) {
     std::thread::spawn(move || {
-        let mut first = true;
-        loop {
-            if !first {
-                std::thread::sleep(Duration::from_secs(6 * 60 * 60));
-            }
-            let key = if first {
-                "updates_start"
-            } else {
-                "updates_background"
-            };
-            first = false;
+        for (delay, key) in update_schedule() {
+            std::thread::sleep(delay);
             if !enabled(&state, key, true) {
                 continue;
             }
@@ -131,6 +122,26 @@ fn background(app: AppHandle, state: State) {
             }
         }
     });
+}
+
+fn update_schedule() -> impl Iterator<Item = (Duration, &'static str)> {
+    std::iter::once((Duration::ZERO, "updates_start")).chain(std::iter::repeat((
+        Duration::from_secs(6 * 60 * 60),
+        "updates_background",
+    )))
+}
+
+#[cfg(test)]
+#[test]
+fn startup_and_background_checks_use_independent_preferences() {
+    let mut schedule = update_schedule();
+    assert_eq!(schedule.next(), Some((Duration::ZERO, "updates_start")));
+    for scheduled in schedule.take(3) {
+        assert_eq!(
+            scheduled,
+            (Duration::from_secs(21600), "updates_background")
+        );
+    }
 }
 
 #[tauri::command]

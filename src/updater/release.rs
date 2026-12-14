@@ -17,6 +17,8 @@ use std::{
 
 use crate::{install, paths, Options};
 const REPO: &str = "Sh1kami/NEXORA";
+const REPO_ID: &str = "1493284579";
+const MAX_REDIRECTS: usize = 5;
 const KEY: Option<&str> = option_env!("NEXORA_UPDATE_PUBLIC_KEY");
 pub const MANIFEST: &str = "update-manifest.json";
 pub const SIGNATURE: &str = "update-manifest.sig";
@@ -108,19 +110,15 @@ fn client() -> Result<Client> {
     Client::builder()
         .https_only(true)
         .user_agent("NEXORA-Updater")
+        .referer(false)
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(90))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            let url = attempt.url();
-            if attempt.previous().len() < 4
-                && url.scheme() == "https"
-                && url.port().is_none()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && matches!(
-                    url.host_str(),
-                    Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com")
-                )
+            if attempt.previous().len() <= MAX_REDIRECTS
+                && attempt
+                    .previous()
+                    .last()
+                    .is_some_and(|previous| allowed_redirect(previous, attempt.url()))
             {
                 attempt.follow()
             } else {
@@ -129,6 +127,84 @@ fn client() -> Result<Client> {
         }))
         .build()
         .map_err(network)
+}
+
+fn allowed_redirect(previous: &reqwest::Url, url: &reqwest::Url) -> bool {
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return false;
+    }
+    let path = url.path();
+    let release_api = |prefix: &str| {
+        path == prefix
+            || path.strip_prefix(prefix).is_some_and(|suffix| {
+                suffix
+                    .strip_prefix("/tags/")
+                    .and_then(tag_version)
+                    .is_some()
+            })
+    };
+    let release_page = || {
+        path.strip_prefix(&format!("/{REPO}/releases/download/"))
+            .is_some_and(|value| {
+                value.split_once('/').is_some_and(|(tag, name)| {
+                    tag_version(tag).is_some()
+                        && matches!(name, MANIFEST | SIGNATURE | paths::APP | paths::UPDATER)
+                })
+            })
+    };
+    let github_storage = |host: &str| {
+        matches!(
+            host,
+            "release-assets.githubusercontent.com" | "objects.githubusercontent.com"
+        )
+    };
+    match (previous.host_str(), url.host_str()) {
+        (Some("api.github.com"), Some("api.github.com")) => {
+            release_api(&format!("/repos/{REPO}/releases"))
+                || release_api(&format!("/repositories/{REPO_ID}/releases"))
+        }
+        (Some("github.com"), Some("github.com")) => release_page(),
+        (Some("github.com"), Some(to)) if github_storage(to) => true,
+        (Some(from), Some(to)) if github_storage(from) && github_storage(to) => true,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn redirects_keep_release_metadata_and_downloads_in_trusted_routes() {
+    let url = |value| reqwest::Url::parse(value).unwrap();
+    let old = url("https://api.github.com/repos/Sh1kami/NEXORA_2/releases?per_page=30");
+    let canonical = url("https://api.github.com/repositories/1493284579/releases?per_page=30");
+    let download =
+        url("https://github.com/Sh1kami/NEXORA/releases/download/v0.5.3/update-manifest.sig");
+    let cdn = url("https://release-assets.githubusercontent.com/github-production-release-asset/1493284579/fixture");
+    assert!(allowed_redirect(&old, &canonical));
+    assert!(allowed_redirect(
+        &old,
+        &url("https://api.github.com/repositories/1493284579/releases/tags/v0.5.3")
+    ));
+    assert!(allowed_redirect(&download, &cdn));
+    assert!(allowed_redirect(
+        &url("https://github.com/Sh1kami/NEXORA_2/releases/download/v0.5.3/update.exe"),
+        &download
+    ));
+    for unexpected in [
+        "http://api.github.com/repositories/1493284579/releases",
+        "https://api.github.com/repositories/12/releases",
+        "https://api.github.com:444/repositories/1493284579/releases",
+        "https://example.com/repositories/1493284579/releases",
+        "https://someone@api.github.com/repositories/1493284579/releases",
+        "https://api.github.com/repositories/1493284579/releases/tags/v0.5.3/extra",
+    ] {
+        assert!(!allowed_redirect(&old, &url(unexpected)), "{unexpected}");
+    }
+    assert!(!allowed_redirect(&old, &cdn));
+    assert!(!allowed_redirect(&cdn, &url("https://github.com/login")));
 }
 
 fn response(value: Response) -> Result<Response> {
@@ -146,6 +222,12 @@ fn response(value: Response) -> Result<Response> {
         return Err(Failure::new(
             "rate_limited",
             "GitHub временно ограничил частоту проверок.",
+        ));
+    }
+    if matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return Err(Failure::new(
+            "error",
+            format!("GitHub вернул недопустимое перенаправление (HTTP {status})."),
         ));
     }
     Err(Failure::new(

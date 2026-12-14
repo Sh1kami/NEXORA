@@ -17,6 +17,8 @@ NEXORA помогает сверять баланс, копить на цели,
 | [Nexora-Setup.exe](https://github.com/Sh1kami/NEXORA/releases/latest/download/Nexora-Setup.exe) | Установка для текущего пользователя, ярлык в «Пуске» и автоматические обновления |
 | [Nexora.exe](https://github.com/Sh1kami/NEXORA/releases/latest/download/Nexora.exe) | Портативный запуск из папки с правом записи. Для автообновлений положите рядом `update.exe` и `update-recovery.exe` из того же выпуска |
 
+Для 0.5.0 и 0.5.1-rc.1 с ошибкой HTTP 301 доступен однократный переход на подписанную 0.5.3 через установленный компонент восстановления. [Инструкция NEXORA Update Repair](docs/UPDATE_REPAIR.md)
+
 Выберите сервер Majestic RP, укажите никнейм и внесите начальный баланс. Данные можно хранить локально или синхронизировать через профиль NEXORA. Установленная версия использует `%LOCALAPPDATA%\Nexora`, портативная — папку `nexora-data` рядом с программой. [Локальный режим и резервные копии](docs/USER_GUIDE.md) · [Настройка Apps Script](docs/GOOGLE_SETUP.md)
 
 ## Что изменилось в 0.5.3

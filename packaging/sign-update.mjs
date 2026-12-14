@@ -19,6 +19,11 @@ function writeSignature(bytes, path) {
     writeFileSync(path, `${signature.toString('base64')}\n`);
 }
 
+if (output === '--archive-signature') {
+    writeSignature(readFileSync(source), `${source}.sig`);
+    process.exit(0);
+}
+
 if (output === '--checksums') {
     const names = ['Nexora.exe', 'update.exe', 'update-recovery.exe', 'Nexora-Setup.exe',
         'update-manifest.json', 'update-manifest.sig'];

@@ -1,0 +1,46 @@
+name: Signed legacy update repair
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  repair:
+    runs-on: windows-latest
+    env:
+      NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify published Windows files and assemble the repair kit
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.5.3 --repo Sh1kami/NEXORA --dir release-source
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node packaging/verify-release.mjs release-source --version 0.5.3 --runtime
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force repair/signed-0.5.3, output | Out-Null
+          foreach ($name in 'Nexora.exe','update.exe','update-recovery.exe','update-manifest.json','update-manifest.sig','SHA256SUMS.txt','SHA256SUMS.sig') {
+            Copy-Item -LiteralPath "release-source/$name" -Destination repair/signed-0.5.3
+          }
+          Copy-Item -LiteralPath packaging/Update-Repair.ps1 -Destination repair
+          (Get-Content docs/UPDATE_REPAIR.md -Raw).Replace('../UPDATER.md', 'https://github.com/Sh1kami/NEXORA/blob/main/UPDATER.md').Replace('../TESTING.md','https://github.com/Sh1kami/NEXORA/blob/main/TESTING.md') |
+            Set-Content -Encoding utf8 repair/README.md
+          Compress-Archive -Path repair/* -DestinationPath output/NEXORA-Update-Repair-0.5.3-Windows-x64.zip
+      - name: Sign the complete repair archive with the production Ed25519 key
+        env:
+          NEXORA_UPDATE_SIGNING_KEY: ${{ secrets.NEXORA_UPDATE_SIGNING_KEY }}
+        run: node packaging/sign-update.mjs output/NEXORA-Update-Repair-0.5.3-Windows-x64.zip --archive-signature
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-legacy-update-repair
+          compression-level: 0
+          if-no-files-found: error
+          path: output/*
