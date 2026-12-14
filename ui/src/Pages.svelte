@@ -7,9 +7,11 @@
   import { type ChartMetric } from './chart';
   import Photo from './Photo.svelte';
   import Listing from './Listing.svelte';
+  import { tr, type Locale } from './i18n';
   let listing=$state<{card:string;title:string}|null>(null);
 
-  let {page,w,open,run,revision}:{page:string;w:Workspace;open:(spec:FormSpec)=>void;run:(name:string,data?:Record<string,unknown>)=>Promise<void>;revision:number}=$props();
+  let {page,w,locale,open,run,revision}:{page:string;w:Workspace;locale:Locale;open:(spec:FormSpec)=>void;run:(name:string,data?:Record<string,unknown>)=>Promise<void>;revision:number}=$props();
+  const t=(key:string)=>tr(locale,key);
   let search=$state('');
   let sort=$state('newest');
   let stockSort=$state('name');
@@ -49,7 +51,7 @@
   }
 
   let loading=$state(false);
-  const statNames:Record<string,string>={capital:'Капитал',earnings:'Заработок',trade:'Прибыль перекупа',goals:'Цели',achievements:'Достижения',farmSeconds:'Фарм'};
+  const statNames:Record<string,string>={capital:'publicCapital',earnings:'publicEarnings',trade:'publicTradeProfit',goals:'goals',achievements:'achievements',farmSeconds:'farm'};
   let kind=$derived(page==='income'?2:page==='expense'?3:0);
   let products=$derived(w.stock.filter(item=>
     (stockFilter==='all'||(stockFilter==='available'?item.units>0:item.units===0))
@@ -329,14 +331,14 @@
     {/each}
   </div>
 {:else if page==='players'||page==='rankings'}
-  {@render heading(page==='players'?'Игроки':'Рейтинги',page==='players'?'Публичные профили и цели сообщества.':'Цифры, которыми игроки решили поделиться.')}
-  {#if !w.cloudActive}{@render empty(Target,'Облако не подключено','Подключи профиль в настройках, чтобы открыть данные сообщества.')}
+  {@render heading(t(page),t(page==='players'?'publicProfiles':'publicRankings'))}
+  {#if !w.cloudActive}{@render empty(Target,t('cloudRequired'),t('communityNeedsCloud'))}
   {:else}
-    <div class="toolbar"><select aria-label="Сервер" bind:value={directoryServer}>
-      <option value="">Все серверы</option>{#each servers as server}<option value={server}>{server}</option>{/each}</select>
-      {#if page==='rankings'}<select aria-label="Показатель" bind:value={rank}>{#each Object.entries(statNames) as [key,label]}<option value={key}>{label}</option>{/each}</select>
-        <select aria-label="Период" bind:value={rankPeriod}><option value="day">День</option><option value="week">7 дней</option><option value="month">30 дней</option><option value="all">Всё время</option></select>{/if}
-      <button class="secondary" disabled={loading} onclick={()=>directory(directoryPage)}><RefreshCw size={16}/>{loading?'Загружаем…':'Обновить'}</button></div>
+    <div class="toolbar"><select aria-label={t('server')} bind:value={directoryServer}>
+      <option value="">{t('allServers')}</option>{#each servers as server}<option value={server}>{server}</option>{/each}</select>
+      {#if page==='rankings'}<select aria-label={t('rankingMetric')} bind:value={rank}>{#each Object.entries(statNames) as [key,label]}<option value={key}>{t(label)}</option>{/each}</select>
+        <select aria-label={t('rankingPeriod')} bind:value={rankPeriod}><option value="day">{t('todayPeriod')}</option><option value="week">{t('weekPeriod')}</option><option value="month">{t('monthPeriod')}</option><option value="all">{t('allTimePeriod')}</option></select>{/if}
+      <button class="secondary" disabled={loading} onclick={()=>directory(directoryPage)}><RefreshCw size={16}/>{t(loading?'loading':'reload')}</button></div>
     <div class="stack directory-grid" aria-busy={loading}>
       {#each players as player,index (player.nickname)}
         <button class="glass player-card" onclick={()=>{publicPhotoError='';selectedPlayer=player;profileDialog?.showModal()}}>
@@ -346,26 +348,26 @@
           {#if page==='rankings'&&player.stats[rank]}<strong class="accent">{statValue(rank,player.stats[rank])}</strong>{/if}
           <ChevronRight size={17}/>
         </button>
-      {:else}<p class="muted">{loading?'Загружаем профили…':'На выбранном сервере нет опубликованных профилей.'}</p>{/each}
+      {:else}<p class="muted">{t(loading?'loading':'emptyDirectory')}</p>{/each}
     </div>
-    {#if directoryPage>0||directoryMore}<div class="actions"><button class="secondary" disabled={loading||!directoryPage} onclick={()=>directory(Math.max(0,directoryPage-directoryPageSize))}>Назад</button>
-      <button class="secondary" disabled={loading||!directoryMore} onclick={()=>directory(directoryPage+directoryPageSize)}>Далее</button></div>{/if}
+    {#if directoryPage>0||directoryMore}<div class="actions"><button class="secondary" disabled={loading||!directoryPage} onclick={()=>directory(Math.max(0,directoryPage-directoryPageSize))}>{t('previousPage')}</button>
+      <button class="secondary" disabled={loading||!directoryMore} onclick={()=>directory(directoryPage+directoryPageSize)}>{t('nextPage')}</button></div>{/if}
   {/if}
   <dialog class="dialog glass" aria-labelledby="public-player-name" bind:this={profileDialog} onclose={()=>selectedPlayer=null}>
     {#if selectedPlayer}
       {@const player=selectedPlayer}
-      <header class="dialog-header"><div><h2 id="public-player-name">{player.nickname}</h2><p>{player.server}{player.static_id?' · #'+player.static_id:''}</p></div><button class="secondary" onclick={()=>profileDialog?.close()}>Закрыть</button></header>
+      <header class="dialog-header"><div><h2 id="public-player-name">{player.nickname}</h2><p>{player.server}{player.static_id?' · #'+player.static_id:''}</p></div><button class="secondary" onclick={()=>profileDialog?.close()}>{t('close')}</button></header>
       <div class="stack">
-        {#each Object.entries(player.stats) as [key,value]}<div class="player-detail between"><span>{statNames[key]??key}</span><strong>{statValue(key,value)}</strong></div>{/each}
-        {#if player.last_work}<div class="player-detail between"><span>Последняя работа</span><strong>{player.last_work}</strong></div>{/if}
-        {#if player.last_sync}<div class="player-detail between"><span>Последняя синхронизация</span><time>{new Date(player.last_sync*1000).toLocaleString()}</time></div>{/if}
-        {#each player.goals as goal}<div class="player-detail between"><span>{goal.title}{goal.percent==null?'':' · '+goal.percent+'%'}</span>{#if goal.photo}<button class="icon-button" aria-label="Фото цели" onclick={()=>showPublic(player.nickname,goal.id)}><Image size={18}/></button>{/if}</div>{/each}
-        {#if !Object.keys(player.stats).length&&!player.goals.length&&!player.last_work&&!player.last_sync}<p class="muted">Игрок оставил финансовые данные приватными.</p>{/if}
+        {#each Object.entries(player.stats) as [key,value]}<div class="player-detail between"><span>{statNames[key]?t(statNames[key]):key}</span><strong>{statValue(key,value)}</strong></div>{/each}
+        {#if player.last_work}<div class="player-detail between"><span>{t('lastWork')}</span><strong>{player.last_work}</strong></div>{/if}
+        {#if player.last_sync}<div class="player-detail between"><span>{t('lastSync')}</span><time>{new Date(player.last_sync*1000).toLocaleString(locale)}</time></div>{/if}
+        {#each player.goals as goal}<div class="player-detail between"><span>{goal.title}{goal.percent==null?'':' · '+goal.percent+'%'}</span>{#if goal.photo}<button class="icon-button" aria-label={t('goalPhoto')} onclick={()=>showPublic(player.nickname,goal.id)}><Image size={18}/></button>{/if}</div>{/each}
+        {#if !Object.keys(player.stats).length&&!player.goals.length&&!player.last_work&&!player.last_sync}<p class="muted">{t('privatePlayer')}</p>{/if}
         {#if publicPhotoError}<p class="notice error" role="alert">{publicPhotoError}</p>{/if}
       </div>
     {/if}
   </dialog>
-  <dialog class="dialog glass" bind:this={photoDialog}><header class="dialog-header"><h2>Фото цели</h2><button class="secondary" onclick={()=>photoDialog?.close()}>Закрыть</button></header>{#if publicPhoto}<img class="public-photo" src={publicPhoto} alt="Фото публичной цели"/>{/if}</dialog>
+  <dialog class="dialog glass" bind:this={photoDialog}><header class="dialog-header"><h2>{t('goalPhoto')}</h2><button class="secondary" onclick={()=>photoDialog?.close()}>{t('close')}</button></header>{#if publicPhoto}<img class="public-photo" src={publicPhoto} alt={t('goalPhoto')}/>{/if}</dialog>
 {/if}
 {#if listing}<Listing card={listing.card} title={listing.title} nickname={w.nickname??''} onClose={()=>listing=null}/>{/if}
 {#if error}<p class="notice error" role="alert">{error}</p>{/if}

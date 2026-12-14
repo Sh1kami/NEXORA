@@ -214,10 +214,10 @@
 {#if view==='main'}<LiquidOptics/>{/if}
 {#if view==='main'}
   <dialog class="dialog glass" bind:this={cloudPrompt} oncancel={(event)=>{event.preventDefault();void decideCloud(false)}}>
-    <header class="dialog-header"><div><h2>Подключить облако NEXORA?</h2><p>Операции, цели и фотографии будут доступны на подключённых устройствах.</p></div></header>
+    <header class="dialog-header"><div><h2>{t('cloudPrompt')}</h2><p>{t('cloudPromptText')}</p></div></header>
     {#if cloudPromptError}<p class="notice error" role="alert">{cloudPromptError}</p>{/if}
-    <footer class="dialog-actions"><button class="secondary" disabled={cloudPromptBusy} onclick={()=>decideCloud(false)}>Позже</button>
-      <button class="primary" disabled={cloudPromptBusy} onclick={()=>decideCloud(true)}>{cloudPromptBusy?'Подключаем…':'Подключить облако'}</button></footer>
+    <footer class="dialog-actions"><button class="secondary" disabled={cloudPromptBusy} onclick={()=>decideCloud(false)}>{t('later')}</button>
+      <button class="primary" disabled={cloudPromptBusy} onclick={()=>decideCloud(true)}>{t(cloudPromptBusy?'connectingCloud':'connectCloud')}</button></footer>
   </dialog>
 {/if}
 
@@ -316,7 +316,7 @@
           {:else if page==='settings'||page==='widgets'}{#key page}<div class="page-enter">
             {#if page==='settings'}<button class="secondary" onclick={()=>go('profile')}>{t('language')} · {languages[locale]}</button>{/if}
             <Settings {page} {w} {refresh}/></div>{/key}
-          {:else}{#key page}<div class="page-enter"><Pages {page} {w} open={(spec)=>form=spec} {run} {revision}/></div>{/key}{/if}
+          {:else}{#key page}<div class="page-enter"><Pages {page} {w} {locale} open={(spec)=>form=spec} {run} {revision}/></div>{/key}{/if}
         </div>
       </main>
       {#if !w.advanced}
