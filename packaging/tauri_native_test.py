@@ -79,7 +79,7 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
                 assert conn.execute('SELECT balance FROM accounts WHERE id=?',(identifier,)).fetchone()==(500,)
                 assert conn.execute("SELECT value FROM local_settings WHERE key='ui_advanced'").fetchone()==('1',)
             elif mode=='offline':
-                assert conn.execute("SELECT owner FROM cloud_identity").fetchone()==(None,)
+                assert conn.execute("SELECT COUNT(*) FROM cloud_identity").fetchone()==(0,)
                 assert conn.execute("SELECT amount FROM entries WHERE kind=2").fetchone()==(500,)
                 assert conn.execute("SELECT COUNT(*) FROM sync_queue").fetchone()[0]>0
             elif mode=='appearance':

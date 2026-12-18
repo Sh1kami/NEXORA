@@ -91,11 +91,11 @@ const testImage=(fill='#9175de')=>page.evaluate((fill)=>{
   const drawing=canvas.getContext('2d');drawing.fillStyle=fill;drawing.fillRect(0,0,48,32);
   return canvas.toDataURL('image/png').split(',')[1];
 },fill);
-async function onboard(nickname, cloud=false){
+async function onboard(nickname){
   await page.getByRole('heading',{name:'Добро пожаловать',exact:true}).waitFor();
   await page.getByLabel('Игровой сервер').selectOption('Phoenix');
   await page.getByLabel('Игровой никнейм').fill(nickname);
-  await page.getByRole('button',{name:cloud?'Начать пользоваться':'Продолжить без облака',exact:true}).click();
+  await page.getByRole('button',{name:'Продолжить без облака',exact:true}).click();
   await page.getByRole('heading',{name:'Привет, '+nickname+'!',exact:true}).waitFor();
 }
 async function fillModes(){
@@ -311,15 +311,17 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.screenshot({path:resolve(output,'window-updater.png'),animations:'disabled',omitBackground:true});
   }else if(mode==='offline'){
     assert.equal((await command('bootstrap')).cloudAvailable,true);
-    await onboard('NEXORA_QA_Offline',true);
+    await onboard('NEXORA_QA_Offline');
     await page.getByRole('button',{name:'Доход',exact:true}).click();
     await form('Новый доход','Записать',{'Сумма, $':'500'});
     await page.getByText('$500',{exact:true}).waitFor();
     const status=await command('cloud',{name:'status',data:{}});
     assert.equal(status.connected,false);
-    assert.equal(status.staged,true);
+    assert.equal(status.staged,false);
+    assert.equal(status.enabled,false);
     assert.ok(status.status.pending>0);
-    await assert.rejects(command('cloud',{name:'sync',data:{}}));
+    assert.equal(await command('cloud',{name:'sync',data:{}}),null);
+    await assert.rejects(command('cloud',{name:'enable',data:{}}));
     const account=(await command('workspace')).accounts[0].id;
     const goal=await action('goal-add',{title:'Цель без сети',amount:1500,enabled:true});
     const trade=await action('stock-buy',{title:'Товар без сети',account,amount:50,units:1});
@@ -472,7 +474,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('heading',{name:'BMW M5 F90'}).waitFor();
   }else if(mode==='fresh'){
     await page.getByRole('heading',{name:'Добро пожаловать',exact:true}).waitFor();
-    assert.equal(await page.getByLabel('Игровой сервер').locator('option').count(),19);
+    assert.equal(await page.getByLabel('Игровой сервер').locator('option:not([disabled])').count(),19);
     assert.equal(await page.locator('input[type=url]').count(),0);
     assert.equal(await page.getByText(/очередь|SQLite|конфликт/i).count(),0);
     await page.getByRole('button',{name:'Уже есть профиль? Восстановить'}).click();
