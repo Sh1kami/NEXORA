@@ -341,6 +341,46 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     const photosQueued=await command('cloud',{name:'status',data:{}});
     assert.ok(photosQueued.status.pending>=status.status.pending+3);
     console.log(JSON.stringify({offlinePhotos:['goal','trade','rental']}));
+  }else if(mode==='glass-performance'){
+    await page.setViewportSize({width:1280,height:800});
+    await onboard('NEXORA_QA_Glass');
+    await fillModes();
+    await page.getByRole('button',{name:'Расширенный',exact:true}).click();
+    await page.getByRole('heading',{name:'Финансовый центр'}).waitFor();
+    const results=[];
+    for(const config of [
+      {name:'ordinary',glass:false,blur:false,adaptive:false},
+      {name:'liquid',glass:true,blur:false,adaptive:false},
+      {name:'liquid-blur',glass:true,blur:true,adaptive:false},
+      {name:'liquid-adaptive-simulated',glass:true,blur:true,adaptive:true},
+    ]){
+      for(const [key,value] of Object.entries({ui_effects:'high',ui_experimental_glass:config.glass?'1':'0',
+        ui_glass_system_blur:config.blur?'1':'0',ui_backdrop_strength:'60',ui_glass_adaptive:config.adaptive?'1':'0'})){
+        await action('preference',{key,value});
+      }
+      await page.waitForFunction(({glass,adaptive})=>document.documentElement.dataset.liquid===(glass?'on':'off')&&
+        document.documentElement.dataset.glassAdaptive===(adaptive?'1':'0')&&document.documentElement.dataset.effects==='high',config);
+      await command('native',{name:'backdrop-radius',data:{strength:config.blur?60:0}});
+      if(config.adaptive)await page.evaluate(()=>document.documentElement.dataset.glassGame='1');
+      await page.waitForTimeout(600);
+      await screenshot('glass-'+config.name);
+      const sampler=captureProcessTree();
+      await sampler.ready;
+      const frames=page.evaluate(()=>new Promise(resolve=>{
+        const intervals=[];let previous=performance.now(),started=previous;
+        function frame(now){intervals.push(now-previous);previous=now;if(now-started<2100)requestAnimationFrame(frame);
+          else{intervals.sort((a,b)=>a-b);resolve({frames:intervals.length,medianMs:intervals[Math.floor(intervals.length*.5)],p95Ms:intervals[Math.floor(intervals.length*.95)]});}}
+        requestAnimationFrame(frame);
+      }));
+      const metric=page.getByRole('group',{name:'Показатель графика'});
+      for(let index=0;index<6;index++){
+        await metric.getByRole('button',{name:index%2?'Капитал':'Расходы',exact:true}).click();
+        await page.waitForTimeout(250);
+      }
+      results.push({mode:config.name,...await sampler.result,...await frames});
+    }
+    console.log(JSON.stringify({glassPerformance:results}));
+    await page.evaluate(()=>document.documentElement.dataset.glassGame='0');
   }else if(mode==='modes'||premium){
     await page.setViewportSize({width:1280,height:800});
     await onboard('Shikami QA');
