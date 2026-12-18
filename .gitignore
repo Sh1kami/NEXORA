@@ -9,6 +9,9 @@ __pycache__/
 .env
 /ui/node_modules/
 /ui/dist/
+/website/node_modules/
+/website/dist/
+/website/.taste-skill/
 /cloud/node_modules/
 /gen/
 /graphify-out/

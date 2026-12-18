@@ -3,7 +3,7 @@
   <h1>NEXORA</h1>
   <p><strong>Every step counts.</strong></p>
   <p>Финансовый помощник для Majestic RP · Windows x64</p>
-  <p><a href="https://github.com/Sh1kami/NEXORA/releases/latest">Скачать</a> · <a href="docs/USER_GUIDE.md">Руководство</a> · <a href="CHANGELOG.md">Что нового</a></p>
+  <p><a href="https://sh1kami.github.io/NEXORA/">Официальная страница проекта</a> · <a href="https://github.com/Sh1kami/NEXORA/releases/latest">Скачать</a> · <a href="docs/USER_GUIDE.md">Руководство</a> · <a href="CHANGELOG.md">Что нового</a></p>
 </div>
 
 ![Расширенный режим NEXORA](WINDOWS_REVIEW/25-mode-advanced.png)
