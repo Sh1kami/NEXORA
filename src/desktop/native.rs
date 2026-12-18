@@ -28,6 +28,8 @@ struct WidgetLayout {
     passthrough: bool,
     opacity: u8,
     zoom: f32,
+    background: bool,
+    blur: Option<u8>,
     size: [f64; 2],
     position: Option<[f64; 2]>,
 }
@@ -40,20 +42,44 @@ impl Default for WidgetLayout {
             passthrough: false,
             opacity: 244,
             zoom: 1.0,
+            background: true,
+            blur: None,
             size: [340.0, 174.0],
             position: None,
         }
     }
 }
 
-fn layouts(state: &State) -> Vec<WidgetLayout> {
-    open(&state.path)
-        .ok()
-        .and_then(|db| setting(&db, "widgets_layout").ok().flatten())
+fn widget_minimum(name: &str, zoom: f32) -> [f64; 2] {
+    let factor = f64::from(zoom.clamp(1.0, 1.6));
+    let height = match name {
+        "goal" | "goals" => 206.0,
+        "balance" | "players" | "rankings" | "hourly" | "chart" => 180.0,
+        _ => 166.0,
+    };
+    [300.0 * factor, height * factor]
+}
+
+fn read_layouts(ledger: &nexora::Ledger) -> Vec<WidgetLayout> {
+    setting(ledger, "widgets_layout").ok().flatten()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default()
 }
 
+fn layouts(state: &State) -> Vec<WidgetLayout> {
+    open(&state.path).map(|db| read_layouts(&db)).unwrap_or_default()
+}
+
+pub fn farm_widget_enabled(ledger: &nexora::Ledger) -> bool {
+    read_layouts(ledger).get(2).is_some_and(|widget| widget.enabled)
+}
+
+pub fn set_farm_widget(ledger: &nexora::Ledger, enabled: bool) -> Result<()> {
+    let mut widgets = read_layouts(ledger);
+    widgets.resize_with(WIDGETS.len(), WidgetLayout::default);
+    widgets[2].enabled = enabled;
+    ledger.set_local_setting("widgets_layout", &serde_json::to_string(&widgets).map_err(err)?).map_err(err)
+}
 fn vacant_widget_position(area: [f64; 4], size: [f64; 2], occupied: &[[f64; 4]]) -> [f64; 2] {
     const GAP: f64 = 12.0;
     let [left, top, width, height] = area;
@@ -144,6 +170,14 @@ pub fn remember_widgets(app: &AppHandle, state: &State, closed: Option<&str>) {
 }
 
 pub fn apply_widgets(app: &AppHandle, state: &State, show: bool) {
+    apply_selected_widgets(app,state,show,None);
+}
+
+pub fn apply_farm_widget(app:&AppHandle,state:&State) {
+    apply_selected_widgets(app,state,true,Some("farm"));
+}
+
+fn apply_selected_widgets(app: &AppHandle, state: &State, show: bool, only: Option<&str>) {
     if !show {
         remember_widgets(app, state, None);
     }
@@ -168,21 +202,23 @@ pub fn apply_widgets(app: &AppHandle, state: &State, show: bool) {
         })
         .collect();
     for (index, name) in WIDGETS.iter().enumerate() {
+        if only.is_some_and(|selected|selected!=*name) {continue;}
         let label = format!("widget-{name}");
         let layout = config.get(index).cloned().unwrap_or_default();
+        let minimum = widget_minimum(name, layout.zoom);
         if show && layout.enabled {
             let existing = app.get_webview_window(&label);
             let window = existing.or_else(|| {
                 let page = format!("index.html?view=widget&widget={name}");
                 let size = [
-                    layout.size[0].clamp(200.0, 1600.0),
-                    layout.size[1].clamp(120.0, 1200.0),
+                    layout.size[0].clamp(minimum[0], 1600.0),
+                    layout.size[1].clamp(minimum[1], 1200.0),
                 ];
                 let mut builder = crate::update_paths::auxiliary(app, &label, page)
                     .title(format!("NEXORA · {}", WIDGET_TITLES[index]))
                     .skip_taskbar(true)
                     .inner_size(size[0], size[1])
-                    .min_inner_size(200.0, 120.0)
+                    .min_inner_size(minimum[0], minimum[1])
                     .focused(false)
                     .always_on_top(layout.pinned);
                 let position =
@@ -229,6 +265,14 @@ pub fn apply_widgets(app: &AppHandle, state: &State, show: bool) {
                 Some(window)
             });
             if let Some(window) = window {
+                let _ = window.set_min_size(Some(tauri::LogicalSize::new(minimum[0], minimum[1])));
+                if let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
+                    let width = f64::from(size.width) / scale;
+                    let height = f64::from(size.height) / scale;
+                    if width < minimum[0] || height < minimum[1] {
+                        let _ = window.set_size(tauri::LogicalSize::new(width.max(minimum[0]), height.max(minimum[1])));
+                    }
+                }
                 let _ = window.set_always_on_top(layout.pinned);
                 let _ = window.set_ignore_cursor_events(layout.passthrough);
                 let framed = window.clone();
@@ -296,7 +340,7 @@ pub async fn native(
         }
         "close" => window.close().map_err(err)?,
         #[cfg(windows)]
-        "backdrop-radius" if window.label() == "main" => {
+        "backdrop-radius" => {
             let strength = data["strength"]
                 .as_u64()
                 .filter(|&value| value <= 100)
@@ -337,6 +381,13 @@ pub async fn native(
             let state = state.inner().clone();
             let show = data["show"].as_bool().unwrap_or(true);
             apply_widgets(&app, &state, show);
+        }
+        "farm-widget" => {
+            let ledger=open(&state.path)?;
+            set_farm_widget(&ledger,data["enabled"].as_bool().unwrap_or(false))?;
+            apply_farm_widget(&app,&state);
+            let _=app.emit("nexora-refresh",());
+            let _=app.emit("nexora-widgets-changed",());
         }
         "autostart" => {
             #[cfg(windows)]
@@ -456,6 +507,7 @@ fn monitor(app: AppHandle, state: State, tray_start: bool) {
                     }
                     Event::Game(running) => {
                         state.game.store(running, Ordering::Relaxed);
+                        if running {super::ollama_backend::stop();}
                         let db = open(&state.path).ok();
                         let option = |key| {
                             db.as_ref()

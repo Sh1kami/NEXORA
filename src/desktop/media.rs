@@ -8,6 +8,60 @@ use std::{
 };
 use tauri::{AppHandle, Emitter};
 
+pub fn finish_local_reset(path: &Path) -> std::io::Result<()> {
+    use std::{fs, io};
+    let marker = path.with_extension("reset-pending");
+    if !marker.is_file() {
+        return Ok(());
+    }
+    let root = path.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid data directory"))?;
+    if path.file_name().and_then(|name| name.to_str()) != Some("ledger.sqlite3") {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid data file"));
+    }
+    for name in ["ledger.sqlite3", "ledger.sqlite3-wal", "ledger.sqlite3-shm", "ledger.sqlite3-journal",
+        "ledger.recovery-pending", "ledger.recovery-lock", "legal-library.sqlite3", "legal-library.sqlite3-wal",
+        "legal-library.sqlite3-shm", "legal-library.sqlite3-journal", "ledger.sync-lock", "images", "backups", "recovery"] {
+        let target = root.join(name);
+        match fs::symlink_metadata(&target) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                if meta.is_dir() { fs::remove_dir(target)?; } else { fs::remove_file(target)?; }
+            }
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(target)?,
+            Ok(_) => fs::remove_file(target)?,
+            Err(error) if error.kind()==io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+    }
+    fs::remove_file(marker)
+}
+
+fn schedule_local_reset(path: &Path) -> Result<()> {
+    std::fs::OpenOptions::new().create(true).truncate(true).write(true)
+        .open(path.with_extension("reset-pending")).and_then(|file| file.sync_all()).map_err(err)
+}
+
+#[cfg(test)]
+#[test]
+fn local_reset_requires_marker_and_only_removes_application_data() -> std::io::Result<()> {
+    let root = std::env::temp_dir().join(format!("nexora-reset-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&root)?;
+    let database = root.join("ledger.sqlite3");
+    std::fs::write(&database, b"ledger")?;
+    std::fs::write(root.join("unrelated.txt"), b"keep")?;
+    std::fs::create_dir(root.join("images"))?;
+    std::fs::write(root.join("images").join("photo.png"), b"photo")?;
+    finish_local_reset(&database)?;
+    assert!(database.exists());
+    schedule_local_reset(&database).map_err(std::io::Error::other)?;
+    finish_local_reset(&database)?;
+    assert!(!database.exists());
+    assert!(!root.join("images").exists());
+    assert!(!database.with_extension("reset-pending").exists());
+    assert!(root.join("unrelated.txt").is_file());
+    std::fs::remove_file(root.join("unrelated.txt"))?;
+    std::fs::remove_dir(root)
+}
+
 pub fn sync(state: &State, background: bool) -> Result<Value> {
     let _guard = if background {
         match state.cloud.try_lock() {
@@ -23,6 +77,7 @@ pub fn sync(state: &State, background: bool) -> Result<Value> {
     if setting(&ledger, "cloud_disabled")?.as_deref() != Some("1")
         && ledger.cloud_profile().map_err(err)?.is_some()
     {
+        super::google_drive::ensure_identity_token(&ledger)?;
         return ledger.sync_once().map(|status| json!(status)).map_err(err);
     }
     Ok(Value::Null)
@@ -61,6 +116,11 @@ pub async fn cloud(
         let _guard=state.cloud.lock().map_err(err)?;
         let _file=sync_lock(&state.path)?;
         let mut ledger=open(&state.path)?;
+        if matches!(name.as_str(),"enable"|"restore"|"rotate"|"resolve"|"privacy"|"directory"|"public-static"|"public-image"|
+            "shared-list"|"shared-notifications"|"shared-create"|"shared-invite"|"shared-join"|"shared-respond"|"shared-contribute")
+            || (name=="rename"&&ledger.cloud_profile().map_err(err)?.is_some()) {
+            super::google_drive::ensure_identity_token(&ledger)?;
+        }
         let get=|key|data[key].as_str().unwrap_or("");
         let result=match name.as_str() {
             "status" => {
@@ -125,6 +185,10 @@ pub async fn cloud(
                 json!(ledger.public_directory(data["metric"].as_str(),get("server"),get("period"),
                     data["offset"].as_u64().unwrap_or(0).min(100000) as usize).map_err(err)?)
             }
+            "shared-list"|"shared-notifications"|"shared-create"|"shared-invite"|"shared-join"|"shared-respond"|"shared-contribute" => {
+                require_cloud(&ledger)?;
+                ledger.shared_goal_action(&name,&data).map_err(err)?
+            }
             "public-static" => {
                 require_cloud(&ledger)?;
                 let update = match data.get("staticId") {
@@ -178,11 +242,30 @@ fn pick(_: bool, _: &str, _: &str) -> Result<PathBuf> {
 }
 
 #[tauri::command]
-pub async fn storage(state: tauri::State<'_, State>, name: String, data: Value) -> Result<Value> {
+pub async fn storage(app: AppHandle, state: tauri::State<'_, State>, name: String, data: Value) -> Result<Value> {
     let state = state.inner().clone();
     blocking(move || {
         let path = &state.path;
         let result = match name.as_str() {
+            "purge-local" | "delete-account" => {
+                if data["confirmed"].as_bool() != Some(true) {
+                    return Err("Подтвердите удаление данных".into());
+                }
+                let _guard = state.cloud.lock().map_err(err)?;
+                let _file = sync_lock(path)?;
+                if name == "delete-account" {
+                    let ledger = open(path)?;
+                    if !ledger.verify_cloud_account_deletion().map_err(err)? {
+                        return Err("Обновите облачный API NEXORA, чтобы удалить профиль".into());
+                    }
+                    super::google_drive::delete_linked_copies(&ledger)?;
+                    ledger.delete_cloud_account().map_err(err)?;
+                    ledger.set_local_setting("cloud_disabled", "1").map_err(err)?;
+                }
+                schedule_local_reset(path)?;
+                app.exit(0);
+                Value::Null
+            }
             "folder" => {
                 let root = path.parent().ok_or("Папка данных недоступна")?;
                 #[cfg(windows)]
@@ -266,6 +349,9 @@ pub async fn photo(
     let path = state.path.clone();
     let changed = matches!(name.as_str(), "put" | "paste" | "remove");
     let result = blocking(move || {
+        if name == "clipboard" {
+            return image_url(nexora::photos::paste().map_err(err)?, 1280);
+        }
         let mut ledger = open(&path)?;
         let server = ledger
             .active_server()
@@ -342,6 +428,13 @@ pub async fn preferences(state: tauri::State<'_, State>) -> Result<Value> {
             "close_to_tray",
             "ui_theme",
             "ui_background",
+            "ui_custom_from",
+            "ui_custom_to",
+            "ui_custom_surface",
+            "ui_custom_accent",
+            "ui_glow_color",
+            "ui_neon",
+            "ui_neon_animation",
             "ui_window_opacity",
             "ui_zoom",
             "ui_reduced_motion",

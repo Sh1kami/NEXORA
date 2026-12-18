@@ -450,6 +450,14 @@ pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) ->
                 Ok(json!(refresh_watched(&mut db,true)?))
             }
             "refresh" => Ok(json!(refresh_watched(&mut db,true)?)),
+            "import-text" => {
+                let field=|key|data[key].as_str().unwrap_or("").trim().to_owned();
+                let supplied=field("url");
+                let source=rule_thread(&supplied).unwrap_or(supplied);
+                let scope=if data["allServers"].as_bool()==Some(true){String::new()}else{server.clone()};
+                let docs=vec![Document{server:scope,title:field("title"),section:field("section"),source,text:field("text")}];
+                Ok(json!(import(&mut db,docs)?))
+            }
             #[cfg(windows)]
             "import-thread" => {
                 let url=rule_thread(data["url"].as_str().unwrap_or("")).ok_or("Укажите ссылку на тему официального форума Majestic RP")?;

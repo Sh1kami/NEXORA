@@ -1,7 +1,7 @@
 import { money, type Workspace, type Account, type Money, type Row, type Stock, type Goal, type Farm, type Trade, type Rental } from './api';
 
 export type Option={value:string;label:string};
-export type Field={key:string;label:string;type?:'number'|'date'|'check'|'textarea';options?:Option[];value?:string|boolean;required?:boolean;half?:boolean;placeholder?:string};
+export type Field={key:string;label:string;type?:'number'|'date'|'check'|'textarea';options?:Option[];suggestions?:string[];value?:string|boolean;required?:boolean;half?:boolean;placeholder?:string};
 export type FormSpec={name:string;title:string;description?:string;fields:Field[];extra?:Field[];values?:Record<string,string|boolean>;submit?:string;danger?:boolean};
 const f=(key:string,label:string,opts:Partial<Field>={}):Field=>({key,label,...opts});
 const num=(key:string,label:string,opts:Partial<Field>={}):Field=>f(key,label,{type:'number',...opts});
@@ -65,7 +65,10 @@ export const purchaseGoal=(w:Workspace,item:Goal):FormSpec=>({name:'goal-purchas
   description:item.name,values:{id:item.id},fields:[num('amount','Фактическая цена, $',{value:String(item.price)}),account(w)]});
 export const createAccount=(item?:Account):FormSpec=>({name:item?'account-edit':'account-add',title:item?'Изменить счёт':'Новый счёт',
   values:item?{id:item.id,title:item.name,enabled:item.available}:{enabled:true},fields:[f('title','Название счёта'),flag('enabled','Включать в доступный баланс')]});
-export const startFarm=(w:Workspace):FormSpec=>({name:'farm-start',title:'Начать фарм',fields:[f('title','Название работы'),account(w)],submit:'Начать сессию'});
+export const startFarm=(w:Workspace):FormSpec=>({name:'farm-start',title:'Начать фарм',fields:[
+  f('title','Работа',{value:w.favoriteFarm??'',suggestions:['Дальнобойщик','Почтальон','Таксист','Автобусник','Шахтёр','Фермер','Рыбак','Мусорщик','Инкассатор']}),
+  account(w),flag('favorite','Выбирать эту работу в следующий раз'),
+  f('showWidget','Отобразить виджет фарма',{type:'check',value:w.farmWidget??false})],submit:'Начать сессию'});
 export const finishFarm=(w:Workspace,item:Farm):FormSpec=>({name:'farm-state',title:'Завершить фарм',description:item.title,
   values:{id:item.id,state:'2',expected:formatted(w.accounts.find(a=>a.id===item.account)?.balance)},fields:[num('actual','Фактический остаток, $',{required:false})],
   submit:'Завершить сессию'});

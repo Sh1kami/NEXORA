@@ -54,14 +54,33 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
 :root[data-liquid=on] .glass-home .simple-balance{--liquid-tint:linear-gradient(130deg,#3f365d37,#292a4255 62%,#31345166);outline-color:#cbb7f92b}
 :root[data-liquid=on] .glass-home .bottom-nav{outline-offset:-3px}
 :root[data-liquid=on] .glass-home .bottom-nav::before{background:linear-gradient(135deg,#bc9deb74,#584b788a 45%,#383e6170);box-shadow:inset 0 1px #e9d6ff50,inset 0 -1px #b59cf059,0 3px 13px #b29af033}
-@supports(backdrop-filter:url("#nexora-refraction")){
-  :root[data-liquid=on]:not([data-effects=minimal]):not([data-glass-idle="1"]):not([data-glass-adaptive="1"][data-glass-game="1"]) :is(.glass-home .simple-balance,.updater-progress){
-    backdrop-filter:url("#nexora-refraction") blur(calc(var(--liquid-blur,12px) * .5)) saturate(145%);
-  }
-  :root[data-liquid=on][data-effects=high]:not([data-glass-idle="1"]):not([data-glass-adaptive="1"][data-glass-game="1"]) .glass-home .finance-chart{backdrop-filter:url("#nexora-refraction") blur(calc(var(--liquid-blur,12px) * .34)) saturate(155%)}
-}
-:root[data-liquid=on]:is([data-glass-idle="1"],[data-glass-adaptive="1"][data-glass-game="1"]) :is(.glass-home .simple-balance,.glass-home .sidebar,.glass-home .bottom-nav,.liquid-surface){backdrop-filter:blur(calc(var(--liquid-blur,12px) * .35)) saturate(128%)}
 :root[data-liquid=on][data-effects=minimal] :is(.shell .glass,.glass-toggle,.liquid-surface){
   --liquid-tint:linear-gradient(142deg,rgb(var(--material) / .48),rgb(var(--canvas) / .4));backdrop-filter:none;
   box-shadow:inset 0 1px #dfd0ff24,0 6px 16px #1115214d;
 }
+
+/* The imported glass library paints the refraction and edge in its own layer. */
+:root[data-liquid=on] .lg-host{background:transparent!important;backdrop-filter:none!important}
+:root[data-liquid=on] .lg-host .lg-pane{pointer-events:none}
+:root[data-theme=oled]{--canvas:0 0 0;--material:14 14 18;--glow:128 105 185;--accent:#d4c5fa;--violet:#b7a1e8;--field:#101014;--line:#b5a6de35}
+:root[data-theme=graphite]{--canvas:23 24 28;--material:45 47 53;--glow:150 157 175;--accent:#e2e5f0;--violet:#a5a9bf;--field:#222329;--line:#c5c9d336}
+:root[data-theme=custom]{--canvas:var(--custom-from);--material:var(--custom-surface);--accent:var(--custom-accent);--violet:var(--custom-accent);--field:rgb(var(--custom-surface));--line:color-mix(in srgb,var(--custom-accent) 26%,transparent)}
+:root.main-window[data-theme=custom][data-background=gradient] body{background-image:linear-gradient(140deg,rgb(var(--custom-from) / var(--window-alpha)),rgb(var(--custom-to) / var(--window-alpha)))}
+:root.child-window .overlay{--widget-opacity:var(--window-alpha,.73)}
+:root.child-window[data-liquid=on] .overlay.glass:not(.lg-host):not(.widget-content-only),
+:root.child-window[data-liquid=on] .updater-window:not(.lg-host){background:linear-gradient(145deg,rgb(var(--material) / var(--widget-opacity)),rgb(var(--canvas) / var(--widget-opacity)))}
+:root.child-window[data-liquid=on][data-theme=custom][data-background=gradient] .overlay:not(.lg-host):not(.widget-content-only){background:linear-gradient(145deg,rgb(var(--custom-from) / var(--widget-opacity)),rgb(var(--custom-to) / var(--widget-opacity)))}
+:root.child-window .widget-overlay{overflow:hidden}
+.widget-overlay .between>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+:root.child-window .widget-content-only{background:transparent!important;border-color:transparent!important;box-shadow:none!important;backdrop-filter:none!important;outline:none!important;text-shadow:0 1px 4px #000,0 0 6px #000}
+.widget-content-only .overlay-header .icon-button,.widget-content-only .widget-body .two{opacity:0;transition:opacity .15s}
+.widget-content-only:hover .overlay-header .icon-button,.widget-content-only:focus-within .overlay-header .icon-button,.widget-content-only:hover .widget-body .two,.widget-content-only:focus-within .widget-body .two{opacity:1}
+:root[data-neon=on] :is(.glass,.primary,.secondary,.liquid-surface):not(.widget-content-only){
+  outline:1px solid color-mix(in srgb,var(--neon-color,#bd9df5) 60%,transparent);
+  outline-offset:-2px;
+  box-shadow:inset 0 0 12px color-mix(in srgb,var(--neon-color,#bd9df5) 22%,transparent),0 0 10px color-mix(in srgb,var(--neon-color,#bd9df5) 14%,transparent);
+}
+:root[data-neon=on][data-neon-animation=on]:not([data-glass-idle="1"]):not([data-glass-adaptive="1"][data-glass-game="1"]):not(.reduce-motion) :is(.simple-balance,.overlay,.updater-window,.dialog[open]):not(.widget-content-only){animation:neon-contour 3.2s ease-in-out infinite alternate}
+@keyframes neon-contour{from{outline-color:color-mix(in srgb,var(--neon-color) 40%,transparent)}to{outline-color:var(--neon-color)}}
+@media(prefers-reduced-motion:reduce){:root[data-neon=on] :is(.simple-balance,.overlay,.updater-window,.dialog[open]){animation:none}}
+input[type=color]{width:46px;height:34px;padding:3px;border-radius:9px;cursor:pointer}

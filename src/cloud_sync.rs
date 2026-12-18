@@ -4,7 +4,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::cloud::{Api, Change, CloudError, Push, Result};
+use crate::cloud::{Batch, Change, CloudError, Push, Result};
 use crate::{domain_sync, photos, Error, Ledger};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -47,6 +47,79 @@ pub struct SyncStatus {
 }
 
 impl Ledger {
+    pub fn drive_finance_key(&self) -> Result<(Uuid, zeroize::Zeroizing<[u8; 32]>)> {
+        use sha2::{Digest, Sha256};
+        let auth = self.cloud_credentials()?.ok_or(CloudError::Unauthorized)?;
+        let owner = auth.profile.owner.ok_or(CloudError::Unauthorized)?;
+        let mut digest = Sha256::new();
+        digest.update(b"NEXORA Drive finance journal v1\0");
+        digest.update(owner.as_bytes());
+        digest.update(auth.secret.as_str().as_bytes());
+        Ok((owner, zeroize::Zeroizing::new(digest.finalize().into())))
+    }
+
+    /// Apply committed finance records downloaded from the owner's Drive. Keep the Apps Script
+    /// cursor untouched so that the normal sync can still fetch media and reconcile server state.
+    pub fn apply_drive_finances(&mut self, owner: Uuid, batches: &[Batch]) -> Result<usize> {
+        if self.cloud_profile()?.and_then(|profile| profile.owner) != Some(owner) {
+            return Err(CloudError::ProfileAlreadyBound);
+        }
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut previous = 0;
+        let mut applied = 0;
+        for batch in batches {
+            if batch.revision <= previous {
+                return Err(CloudError::InvalidResponse);
+            }
+            previous = batch.revision;
+            let mut products = BTreeSet::new();
+            for change in &batch.changes {
+                if !matches!(change.entity.as_str(), "accounts" | "transactions" | "goals" | "trades" | "farmSessions" | "farmTrips" | "rentalAssets") {
+                    continue;
+                }
+                let id = change.id.to_string();
+                if batch.revision <= head(&tx, &change.entity, &id)? { continue; }
+                let dirty: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_queue WHERE entity=?1 AND id=?2)",
+                    params![change.entity,id], |row| row.get(0))?;
+                if dirty {
+                    let payload=serde_json::to_string(change).map_err(|_| CloudError::InvalidResponse)?;
+                    store_conflict(&tx,&change.entity,change.id,batch.revision,&payload)?;
+                    continue;
+                }
+                products.extend(stock_key(change));
+                apply(&tx,change,batch.revision)?;
+                applied+=1;
+            }
+            verify_pulled_stock(&tx,products)?;
+        }
+        tx.commit()?;
+        Ok(applied)
+    }
+
+    pub fn capture_drive_finances(&self, max_pages: usize) -> Result<(u64, Vec<Batch>)> {
+        let auth = self.cloud_credentials()?.ok_or(CloudError::Unauthorized)?;
+        let owner = auth.profile.owner.ok_or(CloudError::Unauthorized)?;
+        let api = self.cloud_api(&auth.profile.endpoint)?;
+        let remote = api.authenticate_owner(&auth.profile.nickname,&auth.secret,owner)?;
+        if remote.owner != owner { return Err(CloudError::Unauthorized); }
+        let mut cursor=0;
+        let mut complete=Vec::new();
+        for _ in 0..max_pages {
+            let page=api.pull(&remote.nickname,&auth.secret,cursor)?;
+            let mut previous=cursor;
+            if page.cursor<cursor || (page.more && page.cursor==cursor) { return Err(CloudError::InvalidResponse); }
+            for mut batch in page.batches {
+                if batch.revision<=previous || batch.revision>page.cursor { return Err(CloudError::InvalidResponse); }
+                previous=batch.revision;
+                batch.changes.retain(|change| matches!(change.entity.as_str(), "accounts" | "transactions" | "goals" | "trades" | "farmSessions" | "farmTrips" | "rentalAssets"));
+                if !batch.changes.is_empty() { complete.push(batch); }
+            }
+            cursor=page.cursor;
+            if !page.more { return Ok((cursor,complete)); }
+        }
+        Err(CloudError::Quota)
+    }
+
     pub fn sync_status(&self) -> Result<SyncStatus> {
         let (pending, blocked, conflicts, rejected): (u64, u64, u64, u64) = self.db.query_row(
             "SELECT (SELECT COUNT(*) FROM sync_queue),
@@ -68,7 +141,7 @@ impl Ledger {
         let Some(auth) = self.cloud_credentials()? else {
             return self.sync_status();
         };
-        let api = Api::new(&auth.profile.endpoint)?;
+        let api = self.cloud_api(&auth.profile.endpoint)?;
         let auth = if self.resume_cloud_key_change(&api, &auth)? {
             self.cloud_credentials()?.ok_or(CloudError::Credential)?
         } else {
@@ -81,7 +154,7 @@ impl Ledger {
         let mut refreshed = false;
 
         for _ in 0..4 {
-            let Some((id, pending)) = self.pending_batch(identity.rental_sync)? else {
+            let Some((id, pending)) = self.pending_batch(identity.rental_sync,identity.farm_trip_sync)? else {
                 break;
             };
             let changes: Vec<_> = pending.iter().map(|queued| queued.change.clone()).collect();
@@ -155,17 +228,20 @@ impl Ledger {
             }
         }
 
-        let mut cursor = if identity.rental_sync
-            && self.local_setting("cloud_rental_replay")?.as_deref() != Some("1")
-        {
+        let rental_replay=identity.rental_sync&&self.local_setting("cloud_rental_replay")?.as_deref()!=Some("1");
+        let trip_replay=identity.farm_trip_sync&&self.local_setting("cloud_farm_trip_replay")?.as_deref()!=Some("1");
+        let mut cursor = if rental_replay||trip_replay {
             // A legacy client could advance past rental-only rows. Preserve per-entity heads.
             let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute("UPDATE cloud_identity SET cursor=0 WHERE singleton=1", [])?;
-            tx.execute(
+            if rental_replay {tx.execute(
                 "INSERT INTO local_settings(key,value) VALUES ('cloud_rental_replay','1')
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 [],
-            )?;
+            )?;}
+            if trip_replay {
+                tx.execute("INSERT INTO local_settings(key,value) VALUES('cloud_farm_trip_replay','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value",[])?;
+            }
             tx.commit()?;
             0
         } else {
@@ -239,7 +315,7 @@ impl Ledger {
         Ok(status)
     }
 
-    fn pending_batch(&mut self, rental_sync: bool) -> Result<Option<(Uuid, Vec<Queued>)>> {
+    fn pending_batch(&mut self, rental_sync: bool, farm_trip_sync:bool) -> Result<Option<(Uuid, Vec<Queued>)>> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -252,7 +328,7 @@ impl Ledger {
             .optional()?;
         if let Some((id, payload)) = pending {
             let queued: Vec<Queued> = serde_json::from_str(&payload).map_err(|_| CloudError::InvalidResponse)?;
-            if !rental_sync && queued.iter().any(|row| is_rental(&row.change.entity)) {
+            if queued.iter().any(|row|(!rental_sync&&is_rental(&row.change.entity))||(!farm_trip_sync&&row.change.entity=="farmTrips")) {
                 return Ok(None);
             }
             return Ok(Some((
@@ -269,13 +345,16 @@ impl Ledger {
                  LEFT JOIN sync_conflicts c ON c.entity=q.entity AND c.id=q.id
                  LEFT JOIN entries e ON q.entity='transactions' AND e.id=q.id
                  WHERE c.id IS NULL AND (?1 OR q.entity NOT IN ('rentalAssets','rentalPhotos'))
+                   AND (?2 OR q.entity<>'farmTrips')
+                   AND (q.entity<>'farmTrips' OR EXISTS(
+                        SELECT 1 FROM farm_trips t JOIN sync_heads h ON h.id=t.session AND h.entity='farmSessions' WHERE t.id=q.id))
                    AND (q.entity<>'rentalPhotos' OR EXISTS(
                          SELECT 1 FROM sync_heads WHERE entity='rentalAssets' AND id=q.id))
                  ORDER BY CASE WHEN q.entity='accounts' THEN 1 WHEN q.entity='transactions' THEN 2
                                WHEN q.entity IN ('images','rentalPhotos') THEN 4 ELSE 3 END,
                     q.entity,e.date,q.id LIMIT 50",
             )?;
-            let mut rows = statement.query([rental_sync])?;
+            let mut rows = statement.query([rental_sync,farm_trip_sync])?;
             while let Some(row) = rows.next()? {
                 let entity: String = row.get(0)?;
                 let id: String = row.get(1)?;
@@ -713,6 +792,26 @@ fn is_rental(entity: &str) -> bool {
 
 #[cfg(test)]
 #[test]
+fn drive_replay_is_atomic_profile_scoped_and_does_not_advance_apps_script_cursor() -> Result<()> {
+    let mut db=Ledger::open(":memory:")?;
+    let owner=Uuid::new_v4();
+    db.db.execute("INSERT INTO cloud_identity(singleton,endpoint,nickname,server,secret,owner) VALUES(1,'https://script.google.com/macros/s/test/exec','QA_Test','Phoenix',x'01',?1)",[owner.to_string()])?;
+    let account=Uuid::new_v4();
+    let batch=|revision|Batch{revision,batch:Uuid::new_v4(),changes:vec![Change{
+        entity:"accounts".into(),id:account,base:0,deleted:false,data:Some(serde_json::json!({"server":"Phoenix","name":"QA Drive","available":true,"archived":false})),
+    }]};
+    assert!(db.apply_drive_finances(Uuid::new_v4(),&[batch(9)]).is_err());
+    assert!(db.apply_drive_finances(owner,&[batch(9),batch(7)]).is_err());
+    assert!(db.accounts("Phoenix")?.is_empty());
+    assert_eq!(db.apply_drive_finances(owner,&[batch(9)])?,1);
+    assert_eq!(db.apply_drive_finances(owner,&[batch(9)])?,0);
+    assert_eq!(db.accounts("Phoenix")?[0].name,"QA Drive");
+    assert_eq!(db.cloud_profile()?.unwrap().cursor,0);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
 fn rental_asset_precedes_its_photo_and_deletion_replays() -> Result<()> {
     let mut sender = Ledger::open(":memory:")?;
     let mut receiver = Ledger::open(":memory:")?;
@@ -722,9 +821,9 @@ fn rental_asset_precedes_its_photo_and_deletion_replays() -> Result<()> {
         "INSERT INTO rental_photos(asset,media_id) VALUES (?1,?2)",
         params![asset, media.to_string()],
     )?;
-    assert!(sender.pending_batch(false)?.is_none());
+    assert!(sender.pending_batch(false,false)?.is_none());
     let mut replay = |sender: &mut Ledger, expected: &str, revision| -> Result<()> {
-        let (id, batch) = sender.pending_batch(true)?.expect("batch");
+        let (id, batch) = sender.pending_batch(true,true)?.expect("batch");
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].change.entity, expected);
         let tx = receiver.db.transaction()?;
@@ -884,7 +983,7 @@ mod tests {
         };
         first.purchase_stock(&operation, "Диски", 400_000)?;
         for revision in 1..=2 {
-            let (batch, pending) = first.pending_batch(true)?.unwrap();
+            let (batch, pending) = first.pending_batch(true,true)?.unwrap();
             let tx = second.db.transaction()?;
             for item in &pending {
                 apply(&tx, &item.change, revision)?;
@@ -895,10 +994,10 @@ mod tests {
         operation.date = 200;
         operation.id = Uuid::new_v4();
         first.sell_stock(&operation, 500_000, 100, 400_000, "")?;
-        let (winner_batch, winner) = first.pending_batch(true)?.unwrap();
+        let (winner_batch, winner) = first.pending_batch(true,true)?.unwrap();
         operation.id = Uuid::new_v4();
         second.sell_stock(&operation, 550_000, 0, 400_000, "")?;
-        let (loser_batch, loser) = second.pending_batch(true)?.unwrap();
+        let (loser_batch, loser) = second.pending_batch(true,true)?.unwrap();
         let bonus = Entry {
             id: Uuid::new_v4(),
             server: "QA",
@@ -918,7 +1017,7 @@ mod tests {
         assert_eq!(conflicts.len(), 1);
         assert!(conflicts[0].1.contains("Диски"));
         assert_eq!(second.sync_status()?.blocked, 0);
-        let (next, pending) = second.pending_batch(true)?.unwrap();
+        let (next, pending) = second.pending_batch(true,true)?.unwrap();
         assert_ne!(next, loser_batch);
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].change.id, bonus.id);
@@ -964,12 +1063,12 @@ mod tests {
             comment: "",
         };
         ledger.post(&entry)?;
-        let (batch, queued) = ledger.pending_batch(true)?.unwrap();
+        let (batch, queued) = ledger.pending_batch(true,true)?.unwrap();
         ledger.revise_entry("QA", entry.id, 1, Some((750, "", "")))?;
-        assert_eq!(ledger.pending_batch(true)?.unwrap().0, batch);
+        assert_eq!(ledger.pending_batch(true,true)?.unwrap().0, batch);
         ledger.ack_cloud_batch(batch, &queued, 1)?;
         assert_eq!(ledger.sync_status()?.pending, 1);
-        let (_, next) = ledger.pending_batch(true)?.unwrap();
+        let (_, next) = ledger.pending_batch(true,true)?.unwrap();
         assert_eq!(next[0].change.base, 1);
         assert_eq!(ledger.balance("QA", &bank)?, 750);
         Ok(())
@@ -1051,6 +1150,9 @@ mod restoration_tests {
             comment: "Товар",
         })?;
         let farm = first.start_farm("QA", &bank, "Работа", 1)?;
+        let trip=crate::TripReport{distance_m:8000,duration_s:339,fuel_ml:Some(6000),payout:6472,cargo:"QA".into()};
+        assert!(first.record_farm_trip("QA",&farm,2,&trip)?);
+        assert!(!first.record_farm_trip("QA",&farm,3,&trip)?);
         first.post_farm_entry(
             &farm,
             &Entry {
@@ -1066,7 +1168,8 @@ mod restoration_tests {
             },
         )?;
         first.change_farm_state("QA", &farm, FarmState::Finished, 3601, Some(300))?;
-        let (_, queued) = first.pending_batch(true)?.unwrap();
+        let (batch, queued) = first.pending_batch(true,true)?.unwrap();
+        first.ack_cloud_batch(batch,&queued,1)?;
 
         let mut restored = Ledger::open(":memory:")?;
         let tx = restored.db.transaction()?;
@@ -1074,12 +1177,19 @@ mod restoration_tests {
             apply(&tx, &row.change, 1)?;
         }
         tx.commit()?;
+        assert!(first.pending_batch(true,false)?.is_none());
+        let (_,trips)=first.pending_batch(true,true)?.unwrap();
+        assert_eq!(trips.len(),1);
+        let tx=restored.db.transaction()?;
+        apply(&tx,&trips[0].change,2)?;
+        tx.commit()?;
         assert_eq!(restored.sync_status()?.pending, 0);
         assert_eq!(restored.balance("QA", &bank)?, 300);
         assert_eq!(restored.deposits("QA")?[0].account, deposit);
         assert_eq!(restored.goals("QA")?[0].id, goal);
         assert_eq!(restored.trades("QA")?[0].id, trade.to_string());
         assert_eq!(restored.farm_sessions("QA", 4000)?[0].hourly, Some(500));
+        assert_eq!(restored.farm_sessions("QA",4000)?[0].trips[0].report,trip);
         Ok(())
     }
 }

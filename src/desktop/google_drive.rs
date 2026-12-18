@@ -15,6 +15,7 @@ use std::{
 };
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
+use chacha20poly1305::{aead::{Aead, KeyInit, Payload}, XChaCha20Poly1305, XNonce};
 
 const CREDENTIAL: &str = "google_drive_refresh";
 const FILE: &str = "nexora-cloud-profile-v1.json";
@@ -23,6 +24,28 @@ const REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
 const DRIVE: &str = "https://www.googleapis.com/drive/v3/files";
 const UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3/files";
 const LIMIT: u64 = 24_000;
+const FINANCE_LIMIT: u64 = 8_000_000;
+
+fn finance_prefix(owner: Uuid, key: &[u8; 32]) -> String {
+    let tag = URL_SAFE_NO_PAD.encode(&Sha256::digest(key)[..12]);
+    format!("nexora-finances-v1-{owner}-{tag}-")
+}
+
+fn finance_box(key: &[u8; 32], name: &str, archive: &[u8]) -> Result<Vec<u8>> {
+    let mut nonce=[0;24];
+    getrandom::fill(&mut nonce).map_err(err)?;
+    let sealed=XChaCha20Poly1305::new(key.into()).encrypt(XNonce::from_slice(&nonce), Payload{msg:archive,aad:name.as_bytes()})
+        .map_err(|_|"Не удалось зашифровать журнал финансов")?;
+    let mut bytes=nonce.to_vec();
+    bytes.extend(sealed);
+    Ok(bytes)
+}
+
+fn open_finance_box(key: &[u8; 32], name: &str, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let (nonce,data)=bytes.split_at_checked(24).ok_or("Повреждённый журнал финансов Google Drive")?;
+    XChaCha20Poly1305::new(key.into()).decrypt(XNonce::from_slice(nonce),Payload{msg:data,aad:name.as_bytes()})
+        .map(Zeroizing::new).map_err(|_|"Подлинность журнала финансов Google Drive не подтверждена".into())
+}
 
 fn configuration() -> Option<(&'static str, &'static str)> {
     let id = option_env!("NEXORA_GOOGLE_CLIENT_ID")?.trim();
@@ -54,7 +77,7 @@ fn callback_code(target: &str, state: &str) -> Result<Option<Zeroizing<String>>>
         .map(|value| Zeroizing::new(value.to_string())))
 }
 
-fn authorize(client: &Client, id: &str, desktop_secret: &str) -> Result<Zeroizing<String>> {
+fn authorize(client: &Client, id: &str, desktop_secret: &str) -> Result<(Zeroizing<String>, Option<Zeroizing<String>>)> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(err)?;
     listener.set_nonblocking(true).map_err(err)?;
     let redirect = format!(
@@ -69,7 +92,7 @@ fn authorize(client: &Client, id: &str, desktop_secret: &str) -> Result<Zeroizin
         ("client_id", id),
         ("redirect_uri", &redirect),
         ("response_type", "code"),
-        ("scope", "https://www.googleapis.com/auth/drive.appdata"),
+        ("scope", "openid https://www.googleapis.com/auth/drive.appdata"),
         ("state", &state),
         ("code_challenge", &challenge),
         ("code_challenge_method", "S256"),
@@ -154,24 +177,59 @@ fn authorize(client: &Client, id: &str, desktop_secret: &str) -> Result<Zeroizin
             ])
             .send(),
     )?;
-    token
+    let refresh = token
         .refresh_token
         .take()
         .filter(|value| !value.is_empty())
         .map(Zeroizing::new)
-        .ok_or_else(|| "Google не выдал разрешение для повторного входа".into())
+        .ok_or_else(|| "Google не выдал разрешение для повторного входа".to_owned())?;
+    Ok((refresh, token.id_token.take().map(Zeroizing::new)))
 }
 
 #[derive(Deserialize)]
 struct Token {
     access_token: String,
     refresh_token: Option<String>,
+    id_token: Option<String>,
 }
 impl Drop for Token {
     fn drop(&mut self) {
         self.access_token.zeroize();
         self.refresh_token.zeroize();
+        self.id_token.zeroize();
     }
+}
+
+fn cache_identity(ledger:&nexora::Ledger, token:&str) -> Result<()> {
+    if token.len()>10_000{return Err("Некорректный токен Google".into());}
+    let claims=token.split('.').nth(1).ok_or("Некорректный токен Google")?;
+    let bytes=Zeroizing::new(URL_SAFE_NO_PAD.decode(claims).map_err(err)?);
+    let claims:Value=serde_json::from_slice(&bytes).map_err(err)?;
+    let now=super::now();
+    let expires=claims["exp"].as_i64().filter(|value|*value>now+30).ok_or("Срок действия входа Google истёк")?;
+    let protected=nexora::vault::protect(token.as_bytes()).map_err(err)?;
+    ledger.set_local_setting("google_identity_expires","0").map_err(err)?;
+    ledger.set_local_setting("google_identity_token",&STANDARD.encode(protected)).map_err(err)?;
+    ledger.set_local_setting("google_identity_expires",&expires.min(now+900).to_string()).map_err(err)
+}
+
+fn clear_identity(ledger:&nexora::Ledger)->Result<()> {
+    ledger.set_local_setting("google_identity_token","").map_err(err)?;
+    ledger.set_local_setting("google_identity_expires","0").map_err(err)
+}
+
+pub fn ensure_identity_token(ledger:&nexora::Ledger)->Result<()> {
+    let stored=setting(ledger,CREDENTIAL)?.filter(|value|!value.is_empty()).ok_or("Войдите в Google в настройках NEXORA")?;
+    let expires=setting(ledger,"google_identity_expires")?.and_then(|value|value.parse::<i64>().ok()).unwrap_or(0);
+    if expires>super::now()+30&&setting(ledger,"google_identity_token")?.is_some_and(|value|!value.is_empty()){return Ok(());}
+    let (id,secret)=configuration().ok_or("В этой сборке вход Google не настроен")?;
+    let refresh=stored_refresh(&stored)?;
+    let client=Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(20)).build().map_err(err)?;
+    let response=client.post(TOKEN_URL).form(&[
+        ("client_id",id),("client_secret",secret),("grant_type","refresh_token"),("refresh_token",refresh.as_str())
+    ]).send().map_err(|_|"Google недоступен. Локальный режим остаётся доступен.")?;
+    let token=read_token(Ok(response))?;
+    cache_identity(ledger,token.id_token.as_deref().ok_or("Повторно подключите Google, чтобы подтвердить личность.")?)
 }
 
 fn read_token(result: reqwest::Result<Response>) -> Result<Token> {
@@ -237,6 +295,82 @@ struct Drive<'a> {
     token: &'a str,
 }
 impl Drive<'_> {
+    fn delete_profile_files(&self, owner: Uuid) -> Result<()> {
+        let owner = owner.to_string();
+        let prefix = format!("nexora-finances-v1-{owner}-");
+        let filter = format!("(name = '{FILE}' or name contains '{prefix}') and trashed = false");
+        let mut page = String::new();
+        let mut ids = Vec::new();
+        for _ in 0..100 {
+            let response = self.client.get(DRIVE).bearer_auth(self.token).query(&[
+                ("spaces", "appDataFolder"), ("q", filter.as_str()),
+                ("fields", "nextPageToken,files(id,name,appProperties)"),
+                ("pageSize", "100"), ("pageToken", page.as_str()),
+            ]).send().and_then(Response::error_for_status)
+                .map_err(|_| "Не удалось получить список копий Google Drive")?;
+            let value: Value = serde_json::from_slice(&limited(response, 200_000)?).map_err(err)?;
+            for file in value["files"].as_array().ok_or("Некорректный список Google Drive")? {
+                let id = file["id"].as_str().filter(|id| !id.is_empty() &&
+                    id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'))
+                    .ok_or("Некорректный ID Google Drive")?;
+                let name = file["name"].as_str().ok_or("Некорректное название файла")?;
+                let owned = if name == FILE {
+                    if let Some(saved_owner) = file["appProperties"]["owner"].as_str() {
+                        saved_owner == owner
+                    } else {
+                        self.read(id)?.owner.to_string() == owner
+                    }
+                } else { name.starts_with(&prefix) };
+                if owned { ids.push(id.to_owned()); }
+            }
+            if let Some(next) = value["nextPageToken"].as_str().filter(|next| !next.is_empty()) {
+                page = next.to_owned();
+            } else {
+                for id in ids {
+                    let response = self.client.delete(format!("{DRIVE}/{id}"))
+                        .bearer_auth(self.token).send().map_err(|_| "Не удалось удалить копию Google Drive")?;
+                    if !response.status().is_success() && response.status().as_u16() != 404 {
+                        return Err("Google Drive не подтвердил удаление копии".into());
+                    }
+                }
+                return Ok(());
+            }
+        }
+        Err("Список копий слишком велик. Попробуйте снова позже".into())
+    }
+
+    fn latest_finances(&self,prefix:&str)->Result<Option<(String,String,u64)>> {
+        let filter=format!("name contains '{prefix}' and trashed = false");
+        let response=self.client.get(DRIVE).bearer_auth(self.token).query(&[
+            ("spaces","appDataFolder"),("q",&filter),("fields","files(id,name)"),("orderBy","name desc"),("pageSize","1"),
+        ]).send().and_then(Response::error_for_status).map_err(|_|"Список журналов Google Drive недоступен")?;
+        let value:Value=serde_json::from_slice(&limited(response,LIMIT)?).map_err(err)?;
+        let files=value["files"].as_array().ok_or("Некорректный список Google Drive")?;
+        let Some(file)=files.first() else {return Ok(None);};
+        let id=file["id"].as_str().filter(|id|!id.is_empty() && id.bytes().all(|byte|byte.is_ascii_alphanumeric()||matches!(byte,b'-'|b'_'))).ok_or("Некорректный идентификатор журнала")?;
+        let name=file["name"].as_str().ok_or("Некорректное имя журнала")?;
+        let revision=name.strip_prefix(prefix).filter(|value|value.len()==20).and_then(|value|value.parse::<u64>().ok()).ok_or("Некорректная ревизия журнала")?;
+        Ok(Some((id.to_owned(),name.to_owned(),revision)))
+    }
+
+    fn download_finances(&self,id:&str)->Result<Vec<u8>> {
+        let response=self.client.get(format!("{DRIVE}/{id}")).query(&[("alt","media")]).bearer_auth(self.token)
+            .send().and_then(Response::error_for_status).map_err(|_|"Не удалось скачать журнал финансов")?;
+        limited(response,FINANCE_LIMIT)
+    }
+
+    fn upload_finances(&self,name:&str,bytes:Vec<u8>)->Result<()> {
+        let boundary=format!("nexora-{}",Uuid::new_v4());
+        let metadata=json!({"name":name,"parents":["appDataFolder"],"mimeType":"application/octet-stream"});
+        let mut body=format!("--{boundary}\r\nContent-Type: application/json\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
+        body.extend(bytes);
+        body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());
+        self.client.post(UPLOAD).query(&[("uploadType","multipart")]).bearer_auth(self.token)
+            .header(reqwest::header::CONTENT_TYPE,format!("multipart/related; boundary={boundary}"))
+            .body(body).send().and_then(Response::error_for_status).map_err(|_|"Не удалось сохранить журнал финансов")?;
+        Ok(())
+    }
+
     fn file(&self) -> Result<Option<String>> {
         let filter = format!("name = '{FILE}' and trashed = false");
         let response = self
@@ -328,17 +462,36 @@ impl Drive<'_> {
     }
 }
 
+pub fn delete_linked_copies(ledger: &nexora::Ledger) -> Result<()> {
+    let Some(stored) = setting(ledger, CREDENTIAL)?.filter(|value| !value.is_empty()) else {
+        return Ok(());
+    };
+    let owner = ledger.cloud_profile().map_err(err)?.and_then(|profile| profile.owner)
+        .ok_or("Облачный профиль не подключён")?;
+    let (id, secret) = configuration().ok_or("В этой сборке вход Google не настроен")?;
+    let refresh = stored_refresh(&stored)?;
+    let client = Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30)).build().map_err(err)?;
+    let response = client.post(TOKEN_URL).form(&[
+        ("client_id", id), ("client_secret", secret),
+        ("grant_type", "refresh_token"), ("refresh_token", refresh.as_str()),
+    ]).send().map_err(|_| "Google недоступен. Повторите удаление профиля позже.")?;
+    let token = read_token(Ok(response))?;
+    Drive { client: &client, token: &token.access_token }.delete_profile_files(owner)
+}
+
 #[tauri::command]
-pub async fn google_drive(state: tauri::State<'_, State>, name: String) -> Result<Value> {
+pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, name: String) -> Result<Value> {
     let state = state.inner().clone();
     blocking(move || {
-        if !matches!(name.as_str(),"status"|"connect"|"disconnect"|"revoke"|"backup"|"backup-linked"|"restore") { return Err("Неизвестное действие Google Drive".into()); }
+        if !matches!(name.as_str(),"status"|"connect"|"disconnect"|"revoke"|"backup"|"backup-linked"|"restore"|"publish-finances"|"pull-finances") { return Err("Неизвестное действие Google Drive".into()); }
         let mut ledger = open(&state.path)?;
         if name == "status" { return Ok(json!({"available":configuration().is_some(),"connected":setting(&ledger,CREDENTIAL)?.is_some_and(|value|!value.is_empty())})); }
         let _guard = state.cloud.lock().map_err(err)?;
         if name=="restore" { ledger.ensure_empty_cloud().map_err(err)?; }
         if name == "disconnect" {
             ledger.set_local_setting(CREDENTIAL,"").map_err(err)?;
+            clear_identity(&ledger)?;
             return Ok(Value::Null);
         }
         let client = Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none())
@@ -353,18 +506,20 @@ pub async fn google_drive(state: tauri::State<'_, State>, name: String) -> Resul
                     return Err("Google не подтвердил отзыв разрешения".into());
                 }
                 ledger.set_local_setting(CREDENTIAL,"").map_err(err)?;
+                clear_identity(&ledger)?;
             }
             return Ok(Value::Null);
         }
         if name=="backup-linked" && stored.is_none() {
             return Ok(json!({"copied":false}));
         }
+        if matches!(name.as_str(),"publish-finances"|"pull-finances")&&stored.is_none(){return Err("Сначала подключите Google в настройках".into());}
         let (id, desktop_secret) = configuration().ok_or("В этой сборке вход Google ещё не настроен")?;
         let new_connection = name=="connect" || stored.is_none();
-        let refresh = if new_connection {
+        let (refresh,initial_identity) = if new_connection {
             authorize(&client,id,desktop_secret)?
         } else {
-            stored_refresh(stored.as_deref().ok_or("Разрешение Google отсутствует")?)?
+            (stored_refresh(stored.as_deref().ok_or("Разрешение Google отсутствует")?)?,None)
         };
         let protected = new_connection.then(||nexora::vault::protect(refresh.as_bytes()).map_err(err)).transpose()?;
         let response = client.post(TOKEN_URL).form(&[("client_id",id),("client_secret",desktop_secret),
@@ -373,12 +528,37 @@ pub async fn google_drive(state: tauri::State<'_, State>, name: String) -> Resul
         if !response.status().is_success() {
             if !new_connection && oauth_error(response,"invalid_grant") {
                 ledger.set_local_setting(CREDENTIAL,"").map_err(err)?;
+                clear_identity(&ledger)?;
                 return Err("Разрешение Google истекло или отозвано. Войдите в Google снова.".into());
             }
             return Err("Google отклонил запрос доступа. Попробуйте повторить вход.".into());
         }
         let token = read_token(Ok(response))?;
+        if let Some(identity)=token.id_token.as_deref().or_else(||initial_identity.as_deref().map(String::as_str)){cache_identity(&ledger,identity)?;}
+        else if matches!(name.as_str(),"connect"|"restore"){return Err("Google не подтвердил личность. Повторите вход.".into());}
         let drive = Drive{client:&client,token:&token.access_token};
+        if matches!(name.as_str(),"publish-finances"|"pull-finances") {
+            let (owner,key)=ledger.drive_finance_key().map_err(err)?;
+            let prefix=finance_prefix(owner,&key);
+            let latest=drive.latest_finances(&prefix)?;
+            if name=="publish-finances" {
+                let (revision,batches)=ledger.capture_drive_finances(100).map_err(err)?;
+                if latest.is_some_and(|(_,_,current)|current>=revision) {return Ok(json!({"revision":revision,"unchanged":true}));}
+                let name=format!("{prefix}{revision:020}");
+                let data=Zeroizing::new(serde_json::to_vec(&batches).map_err(err)?);
+                if data.len() as u64 > FINANCE_LIMIT-40 {return Err("Журнал превышает 8 МБ. Копия не изменена".into());}
+                drive.upload_finances(&name,finance_box(&key,&name,&data)?)?;
+                return Ok(json!({"revision":revision}));
+            }
+            let (id,name,revision)=latest.ok_or("Для этого профиля нет журнала финансов на Google Drive")?;
+            let data=open_finance_box(&key,&name,&drive.download_finances(&id)?)?;
+            let batches:Vec<nexora::cloud::Batch>=serde_json::from_slice(&data).map_err(err)?;
+            if batches.last().is_some_and(|batch|batch.revision>revision){return Err("Некорректная ревизия журнала Google Drive".into());}
+            let applied=ledger.apply_drive_finances(owner,&batches).map_err(err)?;
+            use tauri::Emitter;
+            let _=app.emit("nexora-refresh",());
+            return Ok(json!({"revision":revision,"applied":applied}));
+        }
         if name=="connect" {
             // Confirm access to the app data folder before marking the Google account connected.
             // The NEXORA profile and recovery copy can be linked later if its endpoint is offline.
@@ -421,6 +601,21 @@ pub async fn google_drive(state: tauri::State<'_, State>, name: String) -> Resul
         }
         Ok(json!({"copied":name=="backup"||name=="backup-linked"}))
     }).await
+}
+
+#[cfg(test)]
+#[test]
+fn finance_archive_rejects_tampering_cross_profile_and_revision_changes() {
+    let owner=Uuid::new_v4();
+    let key=[9;32];
+    let name=format!("{}{:020}",finance_prefix(owner,&key),7);
+    let payload=br#"[{"amount":"9007199254740993"}]"#;
+    let mut sealed=finance_box(&key,&name,payload).unwrap();
+    assert_eq!(open_finance_box(&key,&name,&sealed).unwrap().as_slice(),payload);
+    assert!(open_finance_box(&[8;32],&name,&sealed).is_err());
+    assert!(open_finance_box(&key,&format!("{name}0"),&sealed).is_err());
+    sealed[24]^=1;
+    assert!(open_finance_box(&key,&name,&sealed).is_err());
 }
 
 #[cfg(test)]

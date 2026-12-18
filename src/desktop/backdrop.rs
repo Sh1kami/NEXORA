@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashMap};
 use windows::{
     core::{implement, Error, Interface, GUID, HSTRING, PCWSTR},
     Foundation::{IPropertyValue, PropertyValue},
@@ -113,7 +113,7 @@ struct Backdrop {
 
 thread_local! {
     static QUEUE: RefCell<Option<DispatcherQueueController>> = const { RefCell::new(None) };
-    static MAIN: RefCell<Option<Backdrop>> = const { RefCell::new(None) };
+    static WINDOWS: RefCell<HashMap<String, (isize, Backdrop)>> = RefCell::new(HashMap::new());
 }
 
 fn enable_host_brush(hwnd: HWND, enable: bool) -> windows::core::Result<()> {
@@ -183,24 +183,40 @@ impl Backdrop {
     }
 }
 
-pub fn set(window: &tauri::WebviewWindow, strength: u8) -> super::Result<()> {
-    let hwnd = HWND(window.hwnd().map_err(super::err)?.0.cast());
-    MAIN.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if slot.is_none() && strength == 0 {
+pub fn set(window: &tauri::WebviewWindow, strength: u8) -> Result<(), String> {
+    let hwnd = HWND(window.hwnd().map_err(|error| error.to_string())?.0.cast());
+    WINDOWS.with(|slot| {
+        let mut windows = slot.borrow_mut();
+        let label = window.label();
+        let handle = hwnd.0 as isize;
+        if windows
+            .get(label)
+            .is_some_and(|(stored, _)| *stored != handle)
+        {
+            windows.remove(label);
+        }
+        if !windows.contains_key(label) && strength == 0 {
             return Ok(());
         }
-        if slot.is_none() {
-            enable_host_brush(hwnd, true).map_err(super::err)?;
+        if !windows.contains_key(label) {
+            enable_host_brush(hwnd, true).map_err(|error| error.to_string())?;
             match Backdrop::new(hwnd) {
-                Ok(backdrop) => *slot = Some(backdrop),
+                Ok(backdrop) => {
+                    windows.insert(label.to_owned(), (handle, backdrop));
+                }
                 Err(error) => {
                     let _ = enable_host_brush(hwnd, false);
-                    return Err(super::err(error));
+                    return Err(error.to_string());
                 }
             }
         }
-        let backdrop = slot.as_ref().expect("initialized backdrop");
-        backdrop.radius(strength).map_err(super::err)
+        let (_, backdrop) = windows.get(label).expect("initialized backdrop");
+        backdrop.radius(strength).map_err(|error| error.to_string())
     })
+}
+
+pub fn remove(label: &str) {
+    WINDOWS.with(|slot| {
+        slot.borrow_mut().remove(label);
+    });
 }

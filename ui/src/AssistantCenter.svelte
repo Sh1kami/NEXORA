@@ -3,7 +3,7 @@
   import { listen } from '@tauri-apps/api/event';
   import { api, message } from './api';
   import { tr, type Locale } from './i18n';
-  type Setup={ram:number;threads:number;running:boolean;cloud:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;models:{id:string;gb:number;min:number;installed:boolean}[]};
+  type Setup={ram:number;threads:number;running:boolean;cloud:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;managedBackend:boolean;backends:Record<string,string>;models:{id:string;gb:number;min:number;installed:boolean}[]};
   type Quota={limit:number;remaining:number;reserved:number;used?:number;cost:number;resetsAt:string;available?:boolean};
   type Answer={answer:string|null;sources:{id:number;title:string;section:string;source:string}[]};
   type ModelTest={ok:boolean;loadMs:number|null;contextMs:number|null;firstTokenMs:number|null;elapsedMs:number;tokensPerSecond:number|null};
@@ -71,10 +71,12 @@
       <label class="check"><input type="checkbox" checked={setup.cpuOnly} disabled={busy} onchange={event=>command('load_options',{cpuOnly:event.currentTarget.checked})}/> {t('cpuOnly')}</label>
       <label class="check"><input type="checkbox" checked={setup.lowGame} disabled={busy} onchange={event=>command('load_options',{lowGame:event.currentTarget.checked})}/> {t('gameLow')}</label>
       {#if game&&!gameAllowsAnswer}<p class="muted">{t('pause')}</p>{/if}
+      {#if setup.managedBackend&&!setup.cpuOnly&&setup.backends?.[model]}<p class="muted">{t('backendSelected')} · {setup.backends[model]}</p>{/if}
       <div class="actions">
         <button class="secondary" disabled={busy} onclick={()=>command('refresh')}>{t('refresh')}</button>
         <button class="primary" disabled={busy||game||!setup.running||!selected||selected.installed||(setup.freeGiB!==null&&setup.freeGiB<selected.gb)} onclick={()=>command('pull')}>{t('download')}</button>
         <button class="secondary" disabled={busy||game||!selected?.installed} onclick={()=>command('model_test')}>{t('testModel')}</button>
+        {#if setup.managedBackend}<button class="secondary" disabled={busy||game||setup.cpuOnly||!selected?.installed} onclick={()=>command('calibrate')}>{t('backendTest')}</button>{/if}
       </div>
       {#if modelTest}
         <p role="status" class:positive={modelTest.ok} class:negative={!modelTest.ok}>{t(modelTest.ok?'testPassed':'testFailed')}</p>

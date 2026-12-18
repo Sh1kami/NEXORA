@@ -1,66 +1,67 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  let map=$state('');
+  import { glass, type GlassOptions } from '@millkivey/liquid-glass';
+
+  // Limit optical layers to prominent, visible surfaces. The native compositor
+  // supplies the desktop backdrop separately.
   onMount(()=>{
-    const canvas=document.createElement('canvas');
-    const size=96;
-    canvas.width=size;canvas.height=size;
-    const ctx=canvas.getContext('2d');
-    if(!ctx)return;
-    const image=ctx.createImageData(size,size);
-    for(let y=0;y<size;y++){
-      for(let x=0;x<size;x++){
-        const px=x/(size-1)*2-1,py=y/(size-1)*2-1;
-        const ox=Math.max(Math.abs(px)-.78,0),oy=Math.max(Math.abs(py)-.78,0);
-        const length=Math.hypot(ox,oy)||1;
-        const ridge=Math.min(1,length/.22)**1.8;
-        const index=(y*size+x)*4;
-        image.data[index]=128+Math.sign(px)*ox/length*ridge*100;
-        image.data[index+1]=128+Math.sign(py)*oy/length*ridge*100;
-        image.data[index+3]=255;
+    const root=document.documentElement;
+    const attached=new Map<HTMLElement,string>();
+    let frame=0;
+    const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+    function refresh(){
+      frame=0;
+      const enabled=root.dataset.liquid==='on'&&root.dataset.effects!=='minimal'&&!document.hidden;
+      const high=root.dataset.effects==='high';
+      const adaptive=root.dataset.glassAdaptive==='1'&&root.dataset.glassGame==='1';
+      const compact=adaptive||!high;
+      const selectors=root.classList.contains('child-window')
+        ? '.overlay:not(.widget-content-only)'
+        : '.glass-home .simple-balance,.glass-home .sidebar,.glass-home .bottom-nav,dialog[open].glass'+(high&&!adaptive?',.glass-home .finance-chart':'');
+      const desired=new Set(enabled?Array.from(document.querySelectorAll<HTMLElement>(selectors))
+        .filter(element=>{const r=element.getBoundingClientRect();return r.width>4&&r.height>4&&r.bottom>0&&r.top<innerHeight;})
+        .slice(0,high&&!adaptive?5:3):[]);
+      for(const node of attached.keys()){
+        if(!desired.has(node)){glass.remove(node);attached.delete(node);}
+      }
+      const style=getComputedStyle(root);
+      const material=style.getPropertyValue('--material').trim()||'46 51 74';
+      const blur=Math.max(0,Math.min(12,parseFloat(style.getPropertyValue('--liquid-blur'))||0));
+      for(const node of desired){
+        const outer=root.classList.contains('child-window');
+        const opacity=parseFloat(getComputedStyle(node).getPropertyValue('--widget-opacity'));
+        const alpha=outer?Math.min(1,Math.max(0,Number.isFinite(opacity)?opacity:.73)):.42;
+        const options:GlassOptions={
+          tone:'dark',tint:'rgb('+material+' / '+alpha+')',bezel:compact?13:20,depth:compact?15:28,
+          gap:compact?5:12,blur:blur*.28,saturate:1.3,rainbow:compact?0:.6,shine:.36,glow:.09,
+          shade:.1,profile:'soft',canvas:false,
+        };
+        const signature=JSON.stringify(options);
+        if(attached.get(node)===signature)continue;
+        try{
+          glass(node,options);
+          attached.set(node,signature);
+        }catch(error){console.warn('Liquid Glass unavailable for this surface',error);glass.remove(node);}
       }
     }
-    ctx.putImageData(image,0,0);
-    map=canvas.toDataURL();
-    let frame=0;
-    let lastPaint=0;
-    let target:HTMLElement|null=null;
-    const root=document.documentElement;
-    const reduced=matchMedia('(prefers-reduced-motion: reduce)');
-    function reset(){
-      if(frame){cancelAnimationFrame(frame);frame=0;}
-      target?.style.removeProperty('--glass-x');
-      target?.style.removeProperty('--glass-y');
-      target=null;
-    }
-    const move=(event:PointerEvent)=>{
-      const adaptive=root.dataset.glassAdaptive==='1'&&root.dataset.glassGame==='1';
-      if(document.hidden||!document.hasFocus()||adaptive||root.dataset.liquid!=='on'||root.dataset.effects!=='high'||root.classList.contains('reduce-motion')||reduced.matches)return;
-      const panel=event.target instanceof Element?event.target.closest<HTMLElement>('.simple-balance,.finance-chart,.updater-window'):null;
-      if(!panel){if(target)reset();return;}
-      if(target!==panel)reset();
-      target=panel;
-      if(frame||event.timeStamp-lastPaint<32)return;
-      frame=requestAnimationFrame((stamp)=>{
-        frame=0;
-        lastPaint=stamp;
-        const bounds=panel.getBoundingClientRect();
-        if(!bounds.width||!bounds.height)return;
-        panel.style.setProperty('--glass-x',Math.round(50*(event.clientX-bounds.left)/bounds.width)*2+'%');
-        panel.style.setProperty('--glass-y',Math.round(50*(event.clientY-bounds.top)/bounds.height)*2+'%');
-      });
+    function schedule(){if(!frame)frame=requestAnimationFrame(refresh);}
+    const preferences=new MutationObserver(schedule);
+    preferences.observe(root,{attributes:true,attributeFilter:['data-liquid','data-effects','data-glass-adaptive','data-glass-game','data-theme','style','class']});
+    const content=new MutationObserver(records=>{
+      if(records.some(record=>record.type==='attributes'||[...record.addedNodes,...record.removedNodes].some(node=>node instanceof HTMLElement&&!node.matches('lg-layer, .lg-host *'))))schedule();
+    });
+    content.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['open','class']});
+    document.addEventListener('visibilitychange',schedule);
+    document.addEventListener('scroll',schedule,true);
+    reduced.addEventListener('change',schedule);
+    schedule();
+    return ()=>{
+      if(frame)cancelAnimationFrame(frame);
+      preferences.disconnect();content.disconnect();
+      document.removeEventListener('visibilitychange',schedule);
+      document.removeEventListener('scroll',schedule,true);
+      reduced.removeEventListener('change',schedule);
+      for(const node of attached.keys())glass.remove(node);
     };
-    document.addEventListener('pointermove',move,{passive:true});
-    document.addEventListener('visibilitychange',reset);
-    window.addEventListener('blur',reset);
-    return ()=>{document.removeEventListener('pointermove',move);document.removeEventListener('visibilitychange',reset);window.removeEventListener('blur',reset);reset();};
   });
 </script>
-{#if map}
-  <svg class="liquid-definitions" aria-hidden="true" width="0" height="0">
-    <defs><filter id="nexora-refraction" x="-16%" y="-16%" width="132%" height="132%" color-interpolation-filters="sRGB">
-      <feImage href={map} x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="normal"/>
-      <feDisplacementMap in="SourceGraphic" in2="normal" scale="22" xChannelSelector="R" yChannelSelector="G"/>
-    </filter></defs>
-  </svg>
-{/if}

@@ -3,6 +3,9 @@ main = "index.mjs"
 compatibility_date = "2026-12-01"
 workers_dev = true
 
+[vars]
+NEXORA_GOOGLE_CLIENT_ID = "719934750471-l8p7b9ss6ma8qbcehnh4afvulo5hjudo.apps.googleusercontent.com"
+
 [ai]
 binding = "AI"
 

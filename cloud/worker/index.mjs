@@ -11,6 +11,8 @@ const encode = new TextEncoder();
 const hex = bytes => [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 const unhex = text => Uint8Array.from(text.match(/../g), part => Number.parseInt(part, 16));
 const ACCOUNT_LIMIT = 12;
+const googleKeys=createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
+const GOOGLE_GRANT=/^Bearer (nexora-google-v1\.([0-9]{10})\.([a-f0-9]{64}))\.([a-f0-9]{64})$/;
 
 function response(body, status = 200) {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -54,6 +56,30 @@ async function authorizedGrant(header, key, body, now) {
   return await crypto.subtle.verify('HMAC', secret, unhex(mac), encode.encode(proof)) ? {owner,id} : null;
 }
 
+export async function verifyGoogleToken(token,audience,keys=googleKeys) {
+  if(typeof token!=='string'||token.length>10000||typeof audience!=='string'||!audience.endsWith('.apps.googleusercontent.com'))return null;
+  try {
+    const {payload}=await jwtVerify(token,keys,{algorithms:['RS256'],issuer:['https://accounts.google.com','accounts.google.com'],
+      audience,requiredClaims:['sub','exp','iat'],clockTolerance:5});
+    if(typeof payload.sub!=='string'||!payload.sub||payload.azp&&payload.azp!==audience)return null;
+    return {subject:hex(await crypto.subtle.digest('SHA-256',encode.encode('nexora-google-v1:'+payload.sub))),
+      expires:payload.exp};
+  } catch {return null;}
+}
+
+async function googleIdentity(request,env) {
+  const fields=GOOGLE_GRANT.exec(request.headers.get('authorization')??'');
+  const key=env.NEXORA_AI_GRANT_KEY;
+  const now=Math.floor(Date.now()/1000);
+  if(!fields||!/^[a-f0-9]{64}$/.test(key??'')||+fields[2]<=now||+fields[2]>now+95)return response({error:'unauthorized'},401);
+  const secret=await crypto.subtle.importKey('raw',encode.encode(key),{name:'HMAC',hash:'SHA-256'},false,['verify']);
+  if(!await crypto.subtle.verify('HMAC',secret,unhex(fields[4]),encode.encode(fields[1])))return response({error:'unauthorized'},401);
+  const raw=await request.text();
+  if(raw.length>12000||hex(await crypto.subtle.digest('SHA-256',encode.encode(raw)))!==fields[3])return response({error:'invalid_request'},400);
+  const result=await verifyGoogleToken(JSON.parse(raw).token,env.NEXORA_GOOGLE_CLIENT_ID);
+  return result?response(result):response({error:'unauthorized'},401);
+}
+
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
@@ -62,6 +88,7 @@ export default {
     date.setUTCHours(24, 0, 0, 0);
     const resetsAt = date.toISOString();
     try {
+      if(request.method==='POST'&&path==='/google-identity')return await googleIdentity(request,env);
       if (request.method === 'GET' && path === '/quota') {
         const totals = await env.QUOTA.prepare(`
           SELECT COALESCE(SUM(CASE WHEN measured=1 THEN charge END),0) AS used,
@@ -137,3 +164,4 @@ export default {
     ]));
   },
 };
+import {createRemoteJWKSet, jwtVerify} from 'jose';

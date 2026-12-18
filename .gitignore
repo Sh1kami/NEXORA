@@ -11,3 +11,8 @@ __pycache__/
 /ui/dist/
 /cloud/node_modules/
 /gen/
+/graphify-out/
+/.codex/skills/graphify/
+/.codex/hooks.json
+/.wrangler/
+/**/.wrangler/

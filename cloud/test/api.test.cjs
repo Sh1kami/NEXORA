@@ -12,12 +12,18 @@ function fixture(options = {}) {
   const folder = {
     setSharing() {}, getId: () => 'test-drive-folder',
     getFilesByName(name) {
-      const file = [...files.values()].find(value => value.name === name);
+      const file = [...files.values()].find(value => value.name === name && !value.isTrashed());
       return { hasNext: () => Boolean(file), next: () => file };
+    },
+    getFiles() {
+      const remaining = [...files.values()].filter(file => !file.isTrashed());
+      return {hasNext: () => remaining.length > 0, next: () => remaining.shift()};
     },
     createFile(blob) {
       const id = randomUUID();
-      const file = { name: blob.name, getId: () => id, getBlob: () => blob };
+      let trashed = false;
+      const file = { name: blob.name, getId: () => id, getName: () => blob.name, getBlob: () => blob,
+        isTrashed: () => trashed, setTrashed: value => { trashed = value; } };
       files.set(id, file);
       return file;
     }
@@ -29,6 +35,7 @@ function fixture(options = {}) {
       const rows = [];
       const tab = {
         getLastRow: () => rows.length,
+        deleteRow: row => rows.splice(row - 1, 1),
         appendRow: row => rows.push(row),
         getRange(row, col, count, width) {
           return {
@@ -51,6 +58,25 @@ function fixture(options = {}) {
     CacheService: { getScriptCache: () => ({
       get: key => cache.get(key) || null, put: (key, value) => cache.set(key, value)
     }) },
+    UrlFetchApp: {fetch(url, settings) {
+      if(url.startsWith('https://www.googleapis.com/drive/v3/files/')){
+        const target=new URL(url);
+        const id=decodeURIComponent(target.pathname.split('/').pop());
+        const file=files.get(id);
+        if(!file)return {getResponseCode:()=>404};
+        if(settings.method==='delete'){files.delete(id);return {getResponseCode:()=>204};}
+        return {getResponseCode:()=>200,getContentText:()=>JSON.stringify({name:file.name,parents:['test-drive-folder']})};
+      }
+      assert.equal(url,'https://nexora-ai.nexora-shikami.workers.dev/google-identity');
+      assert.equal(settings.followRedirects,false);
+      const [proof,expiry,hash,mac]=settings.headers.Authorization.slice(7).split('.');
+      assert.equal(proof,'nexora-google-v1');
+      assert.equal(hash,createHash('sha256').update(settings.payload).digest('hex'));
+      assert.equal(mac,createHmac('sha256',properties.get('NEXORA_AI_GRANT_KEY')).update([proof,expiry,hash].join('.')).digest('hex'));
+      const subject=options.googleSubjects?.[JSON.parse(settings.payload).token];
+      return {getResponseCode:()=>subject?200:401,getContentText:()=>JSON.stringify({subject,expires:Math.floor(Date.now()/1000)+300})};
+    }},
+    ScriptApp:{getOAuthToken:()=>'fixture-token'},
     DriveApp: { createFolder: () => folder, getFolderById: () => folder,
       getFileById: id => files.get(id), Access: { PRIVATE: 'private' }, Permission: { NONE: 'none' } },
     PropertiesService: {
@@ -192,7 +218,7 @@ test('public goals reveal only selected data and require consent for the specifi
   const publicGoal = { ...privateGoal, base: first, data: { ...privateGoal.data, is_public: true } };
   const second = push([publicGoal]).revision;
   const summary = directory().goals[0];
-  assert.deepEqual(summary, { id: goal, title: 'Закрытая цель', main: false, photo: true });
+  assert.deepEqual(summary, { id: goal, title: 'Закрытая цель', main: false, photo: true, target:'100' });
   assert.equal(view().data, jpeg);
   assert.equal(call('image_get', { ...bob, id: media }).error, 'missing_image');
   assert.ok(push([{ ...photo, base: first, data: { ...photo.data, media_id: replacement } }]).ok);
@@ -218,6 +244,107 @@ test('private rows remain scoped to the authenticated account', () => {
   assert.equal(call('push', { ...alice, batch: randomUUID(), changes: [change] }).ok, true);
   assert.equal(call('pull', { ...bob, owner: first.owner, after: 0 }).batches.length, 0);
   assert.equal(call('pull', { ...alice, after: 0 }).batches[0].changes[0].data.amount, '500');
+});
+
+test('account deletion authenticates owner, erases private data and preserves other revision cursors', () => {
+  const call = fixture();
+  const {owner} = call('register', alice);
+  const second = call('register', bob);
+  for (const [person, amount] of [[alice, '100'], [bob, '200'], [alice, '300']]) {
+    const change = { entity: 'transactions', id: randomUUID(), base: 0, deleted: false, data: {amount} };
+    assert.ok(call('push', {...person, batch: randomUUID(), changes: [change]}).ok);
+  }
+  const photo = randomUUID(), otherPhoto = randomUUID();
+  assert.ok(call('image_put', {...alice, id: photo, data: '/9j/2Q=='}).ok);
+  assert.ok(call('image_put', {...bob, id: otherPhoto, data: '/9j/2Q=='}).ok);
+  assert.ok(call('privacy_set', {...alice, options:{capital:true}}).ok);
+  assert.equal(call('delete_account', {...bob, owner, confirm:true}).error, 'unauthorized');
+  assert.equal(call('delete_account', {...alice, owner, confirm:false}).error, 'invalid_request');
+  assert.deepEqual(call('delete_account', {...alice, owner, confirm:true}), {ok:true, owner});
+  assert.deepEqual(call('delete_account', {...alice, owner, confirm:true}), {ok:true, owner});
+  assert.equal(call('authenticate', {...alice, owner}).error, 'unauthorized');
+  assert.equal(call('authenticate', {...bob, owner:second.owner}).owner, second.owner);
+  const pull = call('pull', {...bob, after:0});
+  assert.equal(pull.cursor, 3);
+  assert.equal(pull.batches.length, 1);
+  assert.equal(pull.batches[0].revision, 2);
+  assert.equal(pull.batches[0].changes[0].data.amount, '200');
+  assert.ok(![...call.files.values()].find(file=>file.name.startsWith(owner)));
+  assert.ok(![...call.files.values()].find(file=>file.name.startsWith(second.owner)).isTrashed());
+  assert.equal(call('image_get', {...bob, id:otherPhoto}).ok, true);
+  assert.notEqual(call('register', {...alice,secret:'c'.repeat(64)}).owner, owner);
+});
+
+test('shared goal requests require the right recipient, contributions stay exact, and QA data is isolated', () => {
+  const call=fixture();
+  const {owner}=call('register',alice);
+  const bobId=call('register',bob).owner;
+  const carol={nickname:'Carol Smith',server:'Alpha',secret:'c'.repeat(64)};
+  const carolId=call('register',carol).owner;
+  const qa={nickname:'NEXORA_QA_One',server:'Alpha',secret:'d'.repeat(64)};
+  call('register',qa);
+  const id=randomUUID();
+  const create={...alice,id,title:'Совместная машина',target:'9007199254740993'};
+  assert.ok(call('shared_goal_create',create).ok);
+  assert.ok(call('shared_goal_create',create).ok);
+  assert.equal(call('shared_goal_list',qa).goals.length,0);
+  assert.equal(call('shared_goal_contribute',{...bob,goal:id,amount:'100'}).error,'invalid_request');
+  assert.equal(call('shared_goal_invite',{...bob,goal:id,invitee:carol.nickname}).error,'unauthorized');
+  assert.ok(call('shared_goal_invite',{...alice,goal:id,invitee:carol.nickname}).ok);
+  const invite=call('shared_goal_notifications',carol).pending[0];
+  assert.equal(call('shared_goal_respond',{...bob,goal:id,id:invite.id,accept:true}).error,'unauthorized');
+  assert.ok(call('shared_goal_respond',{...carol,goal:id,id:invite.id,accept:true}).ok);
+  assert.ok(call('shared_goal_join',{...bob,goal:id}).ok);
+  const join=call('shared_goal_notifications',alice).pending[0];
+  assert.ok(call('shared_goal_respond',{...alice,goal:id,id:join.id,accept:true}).ok);
+  for(const [player,amount] of [[alice,'9007199254740993'],[bob,'5'],[carol,'10']])
+    assert.ok(call('shared_goal_contribute',{...player,goal:id,amount}).ok);
+  assert.equal(call('shared_goal_contribute',{...bob,goal:id,amount:'9223372036854775808'}).error,'invalid_request');
+  const shared=call('shared_goal_list',bob).goals[0];
+  assert.equal(shared.total,'9007199254741008');
+  assert.equal(shared.contributions.length,3);
+  assert.equal(shared.contributions.find(entry=>entry.mine).amount,'5');
+  assert.ok(call('delete_account',{...bob,owner:bobId,confirm:true}).ok);
+  assert.equal(call('shared_goal_list',carol).goals[0].total,'9007199254741003');
+  assert.ok(call('delete_account',{...alice,owner,confirm:true}).ok);
+  assert.equal(call('shared_goal_list',carol).goals.length,0);
+  assert.equal(call('authenticate',{...carol,owner:carolId}).owner,carolId);
+});
+
+test('mandatory Google authentication binds the profile and rejects reuse or mismatched identities', () => {
+  const token='a'.repeat(40)+'.b.c',other='d'.repeat(40)+'.e.f';
+  const call=fixture({googleSubjects:{[token]:'1'.repeat(64),[other]:'2'.repeat(64)}});
+  call.properties.set('NEXORA_GOOGLE_REQUIRED','1');
+  call.properties.set('NEXORA_AI_GRANT_KEY','a'.repeat(64));
+  assert.equal(call('register',alice).error,'google_required');
+  const {owner}=call('register',{...alice,google_token:token});
+  assert.ok(owner);
+  assert.equal(call('register',{...bob,google_token:token}).error,'google_already_linked');
+  assert.equal(call('authenticate',{...alice,owner,google_token:other}).error,'google_mismatch');
+  assert.equal(call('pull',{...alice,after:0}).error,'google_required');
+  assert.ok(call('pull',{...alice,after:0,google_token:token}).ok);
+  assert.equal(call('ai_grant',{...alice,owner,body_hash:'b'.repeat(64)}).error,'google_required');
+  assert.ok(call('ai_grant',{...alice,owner,body_hash:'b'.repeat(64),google_token:token}).ok);
+  assert.ok(call('delete_account',{...alice,owner,confirm:true}).ok);
+  assert.ok(call('register',{...bob,google_token:token}).ok);
+});
+
+test('farm trip records retain exact payout and are hidden from older sync clients',()=>{
+  const call=fixture();
+  call('register',alice);
+  const session=randomUUID();
+  const farm={entity:'farmSessions',id:session,deleted:false,base:0,data:{server:'Alpha',title:'Дальнобойщик'}};
+  assert.ok(call('push',{...alice,batch:randomUUID(),changes:[farm]}).ok);
+  const trip={entity:'farmTrips',id:randomUUID(),base:0,deleted:false,data:{
+    server:'Alpha',session,observed_at:100,distance_m:8000,duration_s:476,fuel_ml:18000,payout:'16914',cargo:'Мешки пшеницы'
+  }};
+  assert.ok(call('push',{...alice,batch:randomUUID(),changes:[trip]}).ok);
+  const legacy=call('pull',{...alice,after:0,rental_sync:true});
+  assert.equal(legacy.cursor,2);
+  assert.equal(legacy.batches.length,1);
+  const modern=call('pull',{...alice,after:0,rental_sync:true,farm_trip_sync:true});
+  assert.equal(modern.batches[1].changes[0].data.payout,'16914');
+  assert.equal(call('push',{...alice,batch:randomUUID(),changes:[{...trip,id:randomUUID(),data:{...trip.data,payout:'9223372036854775808'}}]}).error,'invalid_change');
 });
 
 test('retry keeps the revision and conflicting versions are returned', () => {

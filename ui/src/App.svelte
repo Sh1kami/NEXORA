@@ -49,6 +49,18 @@
   let selectedMode: boolean | undefined;
   let error=$state('');
   let toast=$state('');
+  let sharedPending=$state(0);
+  let sharedPollActive=false;
+  async function pollShared(){
+    if(view!=='main'||document.hidden||sharedPollActive||page==='goals'||!w?.cloudActive){
+      if(!w?.cloudActive)sharedPending=0;
+      return;
+    }
+    sharedPollActive=true;
+    try{const result=await api.cloud<{pending:unknown[]}>('shared-notifications');sharedPending=result.pending.length;}
+    catch{/* Older cloud deployments and offline mode remain usable. */}
+    finally{sharedPollActive=false;}
+  }
   let confirmed=$state(false);
   let toastTimer:ReturnType<typeof setTimeout>;
   let failedRequest=false;
@@ -96,10 +108,10 @@
     dismissed=String(options.updates_skipped??'');
     document.documentElement.dataset.effects=String(options.ui_effects??'balanced');
     document.documentElement.classList.toggle('reduce-motion',options.ui_reduced_motion==='1');
+    if(view!=='widget'){
+      void api.native('backdrop-radius',{strength:backdropStrength(options)}).catch(cause=>error=message(cause));
+    }
     if(view==='main'){
-      if(backdropStrength(options)>0){
-        void api.native('backdrop-radius',{strength:backdropStrength(options)}).catch(cause=>error=message(cause));
-      }
       document.documentElement.style.setProperty('--ui-scale',String(options.ui_zoom??'1'));
       sidebarCollapsed=options.ui_sidebar_collapsed==='1';
     }
@@ -112,6 +124,7 @@
     void initialize().then(showPreferences).then(async()=>{
       if(view!=='main')return;
       offerCloud();
+      void pollShared();
       await update('ready');
       successOffer=await update('success')??null;
     }).catch(cause=>error=message(cause));
@@ -119,6 +132,7 @@
     let disposed=false;
     function keep(unlisten:UnlistenFn){if(disposed)unlisten();else teardown.push(unlisten)}
     void listen('nexora-refresh',()=>void refresh()).then(keep).catch(()=>{});
+    void listen('nexora-appearance-changed',()=>void showPreferences().catch(cause=>error=message(cause))).then(keep).catch(()=>{});
     if(view==='main')void listen<UpdateResult>('nexora-update-result',event=>{
       if(event.payload.status==='update_available'&&event.payload.latest_version!==dismissed)offer=event.payload;
     }).then(keep).catch(()=>{});
@@ -130,8 +144,9 @@
         w={...w,farm:w.farm.map(item=>item.state==='Running'&&!item.needsConfirmation?{...item,active_seconds:item.active_seconds+1}:item)};
       }
     },1000);
+    const sharedTicker=view==='main'?setInterval(()=>void pollShared(),60000):null;
     const autoClose=view==='notice'?setTimeout(()=>api.native('close'),8500):null;
-    return()=>{disposed=true;teardown.forEach(fn=>fn());clearInterval(ticker);if(autoClose)clearTimeout(autoClose);clearTimeout(toastTimer)};
+    return()=>{disposed=true;teardown.forEach(fn=>fn());clearInterval(ticker);if(sharedTicker)clearInterval(sharedTicker);if(autoClose)clearTimeout(autoClose);clearTimeout(toastTimer)};
   });
   function notify(text:string){
     clearTimeout(toastTimer);toast=text;toastTimer=setTimeout(()=>toast='',2800);
@@ -145,7 +160,12 @@
     if(cloudPromptBusy)return;
     cloudPromptBusy=true;cloudPromptError='';
     try{
-      if(connect){cloudAttempted=true;await api.cloud('enable');}
+      if(connect){
+        cloudAttempted=true;
+        const google=await api.googleDrive<{connected:boolean}>('status');
+        if(!google.connected)await api.googleDrive('connect');
+        await api.cloud('enable');
+      }
       else if(cloudAttempted){await api.cloud('disable');}
       await api.action('preference',{key:'cloud_prompt_dismissed',value:'1'});
       if(boot)boot={...boot,cloudPromptDismissed:true};
@@ -162,7 +182,7 @@
     if(skip&&version)void update('skip',version).catch(cause=>error=message(cause));
     offer=null;showReleaseNotes=false;
   }
-  function go(next:string){page=next;error='';form=null;document.querySelector('.workspace')?.scrollTo(0,0)}
+  function go(next:string){page=next;error='';form=null;if(next==='goals')sharedPending=0;document.querySelector('.workspace')?.scrollTo(0,0)}
   async function toggleSidebar(){
     const collapsed=!sidebarCollapsed;
     try{
@@ -210,8 +230,8 @@
   }
 </script>
 <svelte:window onfocus={()=>focused=true} onblur={()=>focused=false}/>
-<svelte:document onvisibilitychange={()=>{visible=!document.hidden;if(visible)void refresh()}}/>
-{#if view==='main'}<LiquidOptics/>{/if}
+<svelte:document onvisibilitychange={()=>{visible=!document.hidden;if(visible){void refresh();void pollShared()}}}/>
+<LiquidOptics/>
 {#if view==='main'}
   <dialog class="dialog glass" bind:this={cloudPrompt} oncancel={(event)=>{event.preventDefault();void decideCloud(false)}}>
     <header class="dialog-header"><div><h2>{t('cloudPrompt')}</h2><p>{t('cloudPromptText')}</p></div></header>
@@ -342,6 +362,12 @@
 
 {#if view==='main'}
 <div class="notification-stack">
+{#if sharedPending>0&&page!=='goals'}
+  <aside class="toast glass" role="status">
+    <span>{t('sharedInvitations')} · {sharedPending}</span>
+    <button class="secondary" onclick={()=>go('goals')}>{t('sharedGoals')}</button>
+  </aside>
+{/if}
 {#if w&&boot?.locale&&!boot.recovery}
   {#if error}<div class="toast glass error" role="alert"><CircleAlert size={17}/><span>{error}</span><button class="icon-button" aria-label="Закрыть предупреждение" onclick={()=>error=''}><X size={18}/></button></div>
   {:else if toast}<div class="toast glass" role="status"><Check size={17}/><span>{toast}</span><button class="icon-button" aria-label="Закрыть уведомление" onclick={()=>toast=''}><X size={17}/></button></div>{/if}

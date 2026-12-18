@@ -42,9 +42,205 @@ pub struct FarmSession {
     pub expense: i64,
     pub net: i64,
     pub hourly: Option<i64>,
+    pub trips: Vec<FarmTrip>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TripReport {
+    pub distance_m: i64,
+    pub duration_s: i64,
+    pub fuel_ml: Option<i64>,
+    pub payout: i64,
+    pub cargo: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct FarmTrip {
+    pub id: String,
+    pub observed_at: i64,
+    #[serde(flatten)]
+    pub report: TripReport,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ObservedBalance {
+    Baseline,
+    Unchanged,
+    AlreadyRecorded,
+    Recorded,
+    NeedsReview,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct BalanceCheckpoint {
+    visible: i64,
+    ledger: i64,
 }
 
 impl Ledger {
+    pub fn record_farm_trip(
+        &mut self,
+        server: &str,
+        session: &str,
+        observed_at: i64,
+        report: &TripReport,
+    ) -> Result<bool> {
+        if !(1..=10_000_000).contains(&report.distance_m)
+            || !(1..=86400).contains(&report.duration_s)
+            || report
+                .fuel_ml
+                .is_some_and(|fuel| !(0..=10_000_000).contains(&fuel))
+            || report.payout < 0
+            || report.cargo.chars().count() > 128
+            || observed_at < 0
+        {
+            return Err(Error::InvalidEntry);
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM farm_sessions WHERE server=?1 AND id=?2 AND state=0 AND started<=?3)",
+            params![server,session,observed_at],|row|row.get(0))?;
+        if !valid {
+            return Err(Error::InvalidEntry);
+        }
+        let duplicate:bool=tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM farm_trips WHERE session=?1 AND observed_at BETWEEN ?2 AND ?3
+            AND distance_m=?4 AND duration_s=?5 AND fuel_ml IS ?6 AND payout=?7 AND cargo=?8)",
+            params![session,observed_at.saturating_sub(60),observed_at,report.distance_m,report.duration_s,report.fuel_ml,report.payout,report.cargo],|row|row.get(0))?;
+        if duplicate {
+            return Ok(false);
+        }
+        tx.execute("INSERT INTO farm_trips(id,session,observed_at,distance_m,duration_s,fuel_ml,payout,cargo)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![Uuid::new_v4().to_string(),session,observed_at,report.distance_m,report.duration_s,report.fuel_ml,report.payout,report.cargo])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    fn farm_trips(&self, session: &str) -> Result<Vec<FarmTrip>> {
+        let mut statement = self.db.prepare(
+            "SELECT id,observed_at,distance_m,duration_s,fuel_ml,payout,cargo
+            FROM farm_trips WHERE session=?1 ORDER BY observed_at,id",
+        )?;
+        let rows = statement.query_map([session], |row| {
+            Ok(FarmTrip {
+                id: row.get(0)?,
+                observed_at: row.get(1)?,
+                report: TripReport {
+                    distance_m: row.get(2)?,
+                    duration_s: row.get(3)?,
+                    fuel_ml: row.get(4)?,
+                    payout: row.get(5)?,
+                    cargo: row.get(6)?,
+                },
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    /// Attribute a stable, explicitly selected HUD balance change to an active
+    /// session. The checkpoint and journal entry commit in the same transaction.
+    pub fn observe_farm_balance(
+        &mut self,
+        server: &str,
+        session: &str,
+        account: &str,
+        visible: i64,
+        now: i64,
+        reset: bool,
+        maximum_delta: i64,
+    ) -> Result<ObservedBalance> {
+        if visible < 0 || now < 0 || maximum_delta <= 0 {
+            return Err(Error::InvalidEntry);
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let valid:bool=tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM farm_sessions WHERE id=?1 AND server=?2 AND state=0 AND started<=?3)",
+            params![session,server,now],|row|row.get(0))?;
+        if !valid {
+            return Err(Error::InvalidEntry);
+        }
+        let balance: i64 = tx
+            .query_row(
+                "SELECT balance FROM accounts WHERE id=?1 AND server=?2 AND archived=0",
+                params![account, server],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(Error::AccountUnavailable)?;
+        let key = format!("farm_ocr/{session}/{account}");
+        let checkpoint = tx
+            .query_row(
+                "SELECT value FROM local_settings WHERE key=?1",
+                [&key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|value| {
+                serde_json::from_str::<BalanceCheckpoint>(&value).map_err(|_| Error::InvalidEntry)
+            })
+            .transpose()?;
+        let mut resulting = balance;
+        let outcome = if let Some(previous) = checkpoint.filter(|_| !reset) {
+            let delta = visible
+                .checked_sub(previous.visible)
+                .ok_or(Error::InvalidEntry)?;
+            if delta == 0 {
+                return Ok(ObservedBalance::Unchanged);
+            }
+            let magnitude = delta.checked_abs().ok_or(Error::InvalidEntry)?;
+            if magnitude > maximum_delta {
+                return Ok(ObservedBalance::NeedsReview);
+            }
+            let expected = previous
+                .ledger
+                .checked_add(delta)
+                .ok_or(Error::InvalidEntry)?;
+            if balance == expected {
+                ObservedBalance::AlreadyRecorded
+            } else if balance != previous.ledger {
+                return Ok(ObservedBalance::NeedsReview);
+            } else {
+                let (kind, debit, credit) = if delta > 0 {
+                    (Kind::Income, None, Some(account))
+                } else {
+                    (Kind::Expense, Some(account), None)
+                };
+                let entry = Entry {
+                    id: Uuid::new_v4(),
+                    server,
+                    kind,
+                    amount: magnitude,
+                    debit,
+                    credit,
+                    date: now,
+                    category: "Фарм",
+                    comment: "Автоучёт баланса HUD",
+                };
+                Self::post_in_transaction(&tx, &entry)?;
+                tx.execute(
+                    "INSERT INTO farm_entries(session,entry) VALUES (?1,?2)",
+                    params![session, entry.id.to_string()],
+                )?;
+                resulting = expected;
+                ObservedBalance::Recorded
+            }
+        } else {
+            ObservedBalance::Baseline
+        };
+        let saved = serde_json::to_string(&BalanceCheckpoint {
+            visible,
+            ledger: resulting,
+        })
+        .map_err(|_| Error::InvalidEntry)?;
+        tx.execute("INSERT INTO local_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key,saved])?;
+        tx.commit()?;
+        Ok(outcome)
+    }
+
     pub fn start_farm(
         &mut self,
         server: &str,
@@ -272,6 +468,7 @@ impl Ledger {
                 }
             }
             let net = income.checked_sub(expense).ok_or(Error::Overflow)?;
+            let trips = self.farm_trips(&id)?;
             result.push(FarmSession {
                 id,
                 title: row.get(1)?,
@@ -288,6 +485,7 @@ impl Ledger {
                 expense,
                 net,
                 hourly: farm_hourly(net, active)?,
+                trips,
             });
         }
         Ok(result)
@@ -305,6 +503,56 @@ fn active_time(active: i64, state: FarmState, then: i64, now: i64) -> Result<i64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observed_balance_posts_only_verified_differences_once() -> Result<()> {
+        let mut ledger = Ledger::open(":memory:")?;
+        let cash = ledger.create_account("A", "Наличные", true)?;
+        let session = ledger.start_farm("A", &cash, "Дальнобойщик", 0)?;
+        let observe = |ledger: &mut Ledger, amount, now, reset| {
+            ledger.observe_farm_balance("A", &session, &cash, amount, now, reset, 1000)
+        };
+        assert_eq!(
+            observe(&mut ledger, 10_000, 1, true)?,
+            ObservedBalance::Baseline
+        );
+        assert_eq!(
+            observe(&mut ledger, 10_050, 2, false)?,
+            ObservedBalance::Recorded
+        );
+        assert_eq!(
+            observe(&mut ledger, 10_050, 3, false)?,
+            ObservedBalance::Unchanged
+        );
+        ledger.post(&Entry {
+            id: Uuid::new_v4(),
+            server: "A",
+            kind: Kind::Income,
+            amount: 20,
+            debit: None,
+            credit: Some(&cash),
+            date: 4,
+            category: "",
+            comment: "",
+        })?;
+        assert_eq!(
+            observe(&mut ledger, 10_070, 5, false)?,
+            ObservedBalance::AlreadyRecorded
+        );
+        assert_eq!(
+            observe(&mut ledger, 10_060, 6, false)?,
+            ObservedBalance::Recorded
+        );
+        assert_eq!(
+            observe(&mut ledger, 20_000, 7, false)?,
+            ObservedBalance::NeedsReview
+        );
+        assert_eq!(ledger.balance("A", &cash)?, 60);
+        assert_eq!(ledger.farm_sessions("A", 8)?[0].net, 40);
+        ledger.change_farm_state("A", &session, FarmState::Paused, 9, None)?;
+        assert!(observe(&mut ledger, 10_065, 10, false).is_err());
+        Ok(())
+    }
 
     #[test]
     fn closing_balance_allocates_only_the_unrecorded_difference() -> Result<()> {

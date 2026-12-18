@@ -6,8 +6,9 @@
   import Logo from './Logo.svelte';
   import LiquidOptics from './LiquidOptics.svelte';
   import { messages, type UpdateResult } from './update';
+  import { applyAppearance, backdropStrength, type Preferences } from './appearance';
 
-  type Info={current_version:string;preview:boolean;automatic:boolean;repair:boolean;classic:boolean;reduced:boolean;effects:string};
+  type Info={current_version:string;preview:boolean;automatic:boolean;repair:boolean;classic:boolean;reduced:boolean;effects:string;appearance?:Preferences};
   type Progress={stage:string;file?:string;bytes?:number;total?:number;bytes_per_second?:number};
   const stages={checking:'Проверка релиза и подписи',download:'Загрузка файлов',waiting:'Ожидание закрытия NEXORA',backup:'Резервное копирование',installing:'Замена и проверка файлов',validating:'Проверка запуска и базы'};
   const size=(value:number)=>new Intl.NumberFormat('ru',{maximumFractionDigits:1}).format(value/1048576)+' МБ';
@@ -16,6 +17,7 @@
   let progress=$state<Progress>();
   let busy=$state(false);
   let error=$state('');
+  let appearanceWarning=$state('');
   let repairMode=$state(false);
   let critical=$derived(['installing','validating'].includes(progress?.stage??''));
   let completed=$derived(result?.status==='success');
@@ -43,9 +45,12 @@
       if(closed){unregister();return;}unlisten=unregister;
       info=await invoke('updater_info');
       if(!info)return;
-      document.documentElement.dataset.liquid=info.classic?'off':'on';
+      const appearance=info.appearance??{};
+      applyAppearance(appearance);
+      document.documentElement.dataset.liquid=info.classic||appearance.ui_experimental_glass==='0'?'off':'on';
       document.documentElement.dataset.effects=info.effects;
       document.documentElement.classList.toggle('reduce-motion',info.reduced);
+      await invoke('updater_backdrop',{strength:info.classic?0:backdropStrength(appearance)}).catch(cause=>appearanceWarning=String(cause));
       if(info.automatic)await install(info.repair);
     })().catch(cause=>error=String(cause));
     return()=>{closed=true;unlisten?.();};
@@ -92,4 +97,5 @@
     {/if}
   </footer>
   {#if error||result?.status==='rolled_back'}<span class="negative updater-error"><CircleAlert size={16}/> Проверьте сообщение перед повтором.</span>{/if}
+  {#if appearanceWarning}<p class="muted">Размытие Windows недоступно · {appearanceWarning}</p>{/if}
 </main>

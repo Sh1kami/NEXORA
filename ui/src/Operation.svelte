@@ -36,6 +36,20 @@
       reader.readAsDataURL(file);
     });
   }
+  async function pastePhoto(){
+    if(busy)return;
+    try{
+      const image=await api.photo('clipboard','','');
+      if(!image)throw new Error('В буфере обмена нет фотографии.');
+      const blob=await (await fetch(image)).blob();
+      choosePhoto(new File([blob],'clipboard.webp',{type:'image/webp'}));
+    }catch(cause){error=message(cause);}
+  }
+  function pasteIntoForm(event:ClipboardEvent){
+    if(spec.name!=='stock-buy'||busy)return;
+    const file=Array.from(event.clipboardData?.files??[]).find(item=>item.type.startsWith('image/'));
+    if(file){event.preventDefault();choosePhoto(file);}
+  }
   const grouped = new Intl.NumberFormat('ru-RU');
   function groupMoney(field:Field){
     if(field.type!=='number'||!field.label.includes('$'))return;
@@ -68,7 +82,7 @@
   }
 </script>
 
-<dialog bind:this={dialog} class="dialog glass" onclose={onClose} oncancel={(event)=>{if(busy) event.preventDefault()}}>
+<dialog bind:this={dialog} class="dialog glass" onpaste={pasteIntoForm} onclose={onClose} oncancel={(event)=>{if(busy) event.preventDefault()}}>
   <form onsubmit={submit}>
     <header class="dialog-header"><div><h2>{spec.title}</h2>{#if spec.description}<p>{spec.description}</p>{/if}</div>
       <button type="button" class="icon-button" aria-label="Закрыть" disabled={busy} onclick={onClose}><X size={20}/></button>
@@ -89,6 +103,7 @@
         <input aria-label="Добавить фото товара" type="file" accept="image/png,image/jpeg,image/webp" disabled={busy}
           onchange={(event)=>choosePhoto(event.currentTarget.files?.[0])}/>
       </label>
+      <button type="button" class="secondary" disabled={busy} onclick={pastePhoto}>Вставить фото из буфера</button>
     {/if}
     {#if quoted}<section class="quote">
       <div>Себестоимость <strong>{money(quoted.cost)}</strong></div>
@@ -115,7 +130,8 @@
   {@const fieldId='form-'+field.key}
   <div class:full-span={!field.half} class="form-field">
     {#if field.type==='check'}
-      <label class="check"><input type="checkbox" checked={Boolean(values[field.key])} onchange={(event)=>{values[field.key]=event.currentTarget.checked;change()}}/>{field.label}</label>
+      {#if field.key==='showWidget'}<label class="switch-row"><span>{field.label}</span><input type="checkbox" role="switch" checked={Boolean(values[field.key])} onchange={(event)=>{values[field.key]=event.currentTarget.checked;change()}}/></label>
+      {:else}<label class="check"><input type="checkbox" checked={Boolean(values[field.key])} onchange={(event)=>{values[field.key]=event.currentTarget.checked;change()}}/>{field.label}</label>{/if}
     {:else}
       <label for={fieldId}>{field.label}</label>
       {#if field.options}
@@ -129,8 +145,10 @@
           oninput={(event)=>{values[field.key]=event.currentTarget.value;change()}}></textarea>
       {:else}
         <input id={fieldId} type={field.type==='date'?'date':'text'} inputmode={field.type==='number'?'numeric':undefined}
+          list={field.suggestions?fieldId+'-suggestions':undefined}
           value={String(values[field.key]??'')} placeholder={field.placeholder??''} required={field.required!==false}
           onblur={()=>groupMoney(field)} oninput={(event)=>{values[field.key]=event.currentTarget.value;change()}} />
+        {#if field.suggestions}<datalist id={fieldId+'-suggestions'}>{#each field.suggestions as suggestion}<option value={suggestion}></option>{/each}</datalist>{/if}
       {/if}
     {/if}
   </div>

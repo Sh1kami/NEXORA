@@ -4,7 +4,8 @@ export type Money = number | string;
 export type Account = { id:string; name:string; balance:Money; available:boolean };
 export type Goal = { id:string; name:string; price:Money; main:boolean; archived:boolean; completed:boolean; description:string; category:string; priority:number; desired_date:string|null; is_public:boolean; public_photo:boolean;forecast:number|null };
 export type Stock = { id:string; name:string; units:number; cost:Money };
-export type Farm = { id:string; title:string; state:'Running'|'Paused'|'Finished'|'Cancelled'; active_seconds:number; account:string; income:Money; expense:Money; net:Money; hourly:Money|null; comment:string;needsConfirmation?:boolean };
+export type FarmTrip={id:string;observed_at:number;distance_m:number;duration_s:number;fuel_ml:number|null;payout:Money;cargo:string};
+export type Farm = { id:string; title:string; state:'Running'|'Paused'|'Finished'|'Cancelled'; active_seconds:number; account:string; income:Money; expense:Money; net:Money; hourly:Money|null; comment:string;needsConfirmation?:boolean;trips?:FarmTrip[] };
 export type Day = { unix_day:number; capital:Money; available:Money; income:Money; expense:Money; interest:Money; realized_trade:Money };
 export type Row = {id:string; date:number; kind:number; amount:Money; debit:string|null; credit:string|null; debit_id:string|null; credit_id:string|null; category:string; comment:string; version:number};
 export type TradeDetails = {category:string;note:string;seller:string;seller_static:string;buyer:string;buyer_static:string};
@@ -19,6 +20,7 @@ export type Workspace={
   trade:{in_stock:Money;revenue:Money;commission:Money;profit:Money;losses:Money;sales:number;profitable:number};
   farm:Farm[];assets:Asset[];days:Day[];achievements:Achievement[];lastReconciliation:number|null;
   game:boolean;advanced:boolean;lastAccount:string|null;cloudActive:boolean;templates:{title:string;amount:string;category:string;comment:string}[];
+  favoriteFarm?:string|null;farmWidget?:boolean;
 };
 export type Boot={locale?:import('./i18n').Locale;server:string|null;nickname:string|null;cloudAvailable:boolean;cloudActive:boolean;cloudPromptDismissed?:boolean;recovery?:string;recoveryWritable?:boolean;backups?:string[]};
 export type Payload=Record<string, unknown>;
@@ -32,6 +34,7 @@ export const api={
   cloud:<T=unknown>(name:string,data:Payload={})=>invoke<T>('cloud',{name,data}),
   legal:<T=unknown>(name:string, data:Record<string,unknown>={})=>invoke<T>('legal',{name,data}),
   assistant:<T=unknown>(name:string, data:Record<string,unknown>={})=>invoke<T>('assistant',{name,data}),
+  farmCapture:<T=unknown>(name:string,data:Payload={})=>invoke<T>('farm_capture',{name,data}),
   googleDrive:<T=unknown>(name:string)=>invoke<T>('google_drive',{name}),
   storage:<T=unknown>(name:string,data:Payload={})=>invoke<T>('storage',{name,data}),
   photo:(name:string,entity:string,id:string,bytes?:string)=>invoke<string|null>('photo',{name,entity,id,bytes}),

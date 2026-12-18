@@ -4,14 +4,14 @@
   import { Cloud, Database, ExternalLink, Gamepad2, KeyRound, LayoutGrid, Settings2, Shield, X } from 'lucide-svelte';
   import { api, message, money, servers, type Workspace } from './api';
   import UpdatePanel from './UpdatePanel.svelte';
-  import type { Locale } from './i18n';
-  import { applyAppearance, backdropStrength, palettes } from './appearance';
+  import { tr, type Locale } from './i18n';
+  import { applyAppearance, backdropStrength, customColors, palettes } from './appearance';
 
-  type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null};
+  type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null;background:boolean;blur:number|null};
   type CloudInfo={available:boolean;enabled:boolean;connected:boolean;staged:boolean;endpoint:string|null;status:{pending:number;conflicts:number};conflicts:{entity:string;id:string;local:string;remote:string}[];stockRejections:[string,string,number][]};
   let { page,w,refresh,locale }: {page:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale}=$props();
-  const widgetTitles=['Баланс','Цели','Фарм','Перекуп','Цель','Доходы и расходы','Заработок в час','Игроки','Рейтинги','График капитала'];
-  const defaults=():Widget=>({enabled:false,pinned:true,passthrough:false,framed:false,opacity:244,zoom:1,size:[340,174],position:null});
+  const widgetTitles=['Баланс','Выбранная цель','Фарм','Перекуп','Цель','Доходы и расходы','Заработок в час','Игроки','Рейтинги','График капитала'];
+  const defaults=():Widget=>({enabled:false,pinned:true,passthrough:false,framed:false,opacity:244,zoom:1,size:[340,174],position:null,background:true,blur:null});
   let widgets=$state<Widget[]>(widgetTitles.map(defaults));
   let prefs=$state<Record<string,string|boolean|null>>({});
   let info=$state<CloudInfo|null>(null);
@@ -31,6 +31,10 @@
   let staticAvailable=$state(false);
   let helper=$state<HTMLDialogElement>();
   let restore=$state<HTMLDialogElement>();
+  let deletionDialog=$state<HTMLDialogElement>();
+  let deletionKind=$state<'purge-local'|'delete-account'>('purge-local');
+  let deletionConfirmation=$state('');
+  let deletionError=$state('');
   let backdropFrame=0;
   const privacyOptions={capital:'Капитал',earnings:'Заработок',trade:'Прибыль перекупа',goals:'Цели',achievements:'Достижения',farmSeconds:'Время фарма',lastWork:'Последняя работа',lastSync:'Последнее обновление'};
   async function preferences(){
@@ -95,18 +99,34 @@
   async function drive(action:string,caption:string){
     await run(async()=>{
       try{
-        const result=await api.googleDrive<{backupError?:string}|null>(action);
+        const result=await api.googleDrive<{backupError?:string;applied?:number;unchanged?:boolean}|null>(action);
         confirmRevoke=false;
         if(result?.backupError)return `Google подключён. Копия профиля ещё не сохранена. ${result.backupError}`;
+        if(action==='pull-finances'){await refresh();return `${tr(locale,'driveApplied')} · ${result?.applied??0}`;}
+        if(action==='publish-finances'&&result?.unchanged)return tr(locale,'driveCurrent');
       }
       finally{await googleStatus().catch(()=>{})}
     },caption);
+  }
+  function confirmDeletion(kind:'purge-local'|'delete-account'){
+    deletionKind=kind;
+    deletionConfirmation='';
+    deletionError='';
+    deletionDialog?.showModal();
+  }
+  async function deleteData(){
+    if(busy||deletionConfirmation!=='DELETE')return;
+    busy=true;
+    deletionError='';
+    try{await api.storage(deletionKind,{confirmed:true});}
+    catch(cause){deletionError=message(cause);busy=false;}
   }
   async function saveWidgets(){
     await run(async()=>{await api.action('preference',{key:'widgets_layout',value:JSON.stringify(widgets)});await api.native('widgets',{show:true})});
   }
   async function cloudTask(name:string, data:Record<string,unknown>={}){
     await run(async()=>{
+      if((name==='enable'||name==='restore')&&!google?.connected){await api.googleDrive('connect');await googleStatus();}
       const result=await api.cloud(name,data);
       if(name==='recovery-export')exported=String(result);
       await cloudInfo();
@@ -145,7 +165,10 @@
           <div class="widget-controls">
             <label class="check"><input type="checkbox" bind:checked={widget.pinned} onchange={saveWidgets}/> Поверх окон</label>
             <label class="check"><input type="checkbox" bind:checked={widget.passthrough} onchange={saveWidgets}/> Пропускать щелчки</label>
-            <label>Непрозрачность <input type="range" min="64" max="255" bind:value={widget.opacity} onchange={saveWidgets}/></label>
+            <label class="check"><input type="checkbox" bind:checked={widget.background} onchange={saveWidgets}/> Фон виджета</label>
+            <label>Непрозрачность <input type="range" min="0" max="255" bind:value={widget.opacity} onchange={saveWidgets} disabled={!widget.background}/></label>
+            <label class="check"><input type="checkbox" checked={widget.blur===null} onchange={(event)=>{widget.blur=event.currentTarget.checked?null:Number(prefs.ui_backdrop_strength??40);void saveWidgets();}} disabled={!widget.background}/> Общее размытие</label>
+            {#if widget.blur!==null}<label>Размытие {widget.blur}% <input type="range" min="0" max="100" bind:value={widget.blur} onchange={saveWidgets} disabled={!widget.background}/></label>{/if}
             <label>Масштаб <input type="range" min=".8" max="1.6" step=".05" bind:value={widget.zoom} onchange={saveWidgets}/></label>
           </div>
         {/if}
@@ -174,6 +197,19 @@
       {#each Object.entries(palettes) as [id,label]}<option value={id}>{label}</option>{/each}</select></div>
     <div class="field-line"><label for="background">Фон окна</label><select id="background" value={String(prefs.ui_background??'gradient')} onchange={(event)=>appearance('ui_background',event.currentTarget.value)}>
       <option value="gradient">Градиент</option><option value="solid">Однотонный</option></select></div>
+    {#if prefs.ui_theme==='custom'}
+      {#each Object.entries({ui_custom_from:'Фон',ui_custom_to:'Конец градиента',ui_custom_surface:'Поверхности',ui_custom_accent:'Акцент'}) as [key,label]}
+        {#if key!=='ui_custom_to'||prefs.ui_background!=='solid'}<div class="field-line">
+          <label for={key}>{label}</label><input id={key} type="color" value={String(prefs[key]??customColors[key as keyof typeof customColors])}
+            oninput={(event)=>previewAppearance(key,event.currentTarget.value)} onchange={(event)=>appearance(key,event.currentTarget.value)}/>
+        </div>{/if}
+      {/each}
+    {/if}
+    <label class="switch-row"><span>Неоновый контур</span><input type="checkbox" role="switch" checked={prefs.ui_neon==='1'} onchange={(event)=>appearance('ui_neon',event.currentTarget.checked?'1':'0')}/></label>
+    {#if prefs.ui_neon==='1'}<div class="field-line"><label for="neon-color">Цвет свечения</label>
+      <input id="neon-color" type="color" value={String(prefs.ui_glow_color??customColors.ui_glow_color)} oninput={(event)=>previewAppearance('ui_glow_color',event.currentTarget.value)} onchange={(event)=>appearance('ui_glow_color',event.currentTarget.value)}/></div>
+      <label class="switch-row"><span>Анимированное свечение</span><input type="checkbox" role="switch" checked={prefs.ui_neon_animation==='1'} onchange={(event)=>appearance('ui_neon_animation',event.currentTarget.checked?'1':'0')}/></label>
+    {/if}
     <div class="field-line"><label for="window-opacity">Прозрачность фона окна</label><input id="window-opacity" type="range" min="0" max="100" step="1" value={100-Number(prefs.ui_window_opacity??73)}
       oninput={(event)=>previewAppearance('ui_window_opacity',String(100-event.currentTarget.valueAsNumber))}
       onchange={(event)=>appearance('ui_window_opacity',String(100-event.currentTarget.valueAsNumber))}/>
@@ -216,7 +252,10 @@
       <div class="actions">
         {#if google.connected}
           <button class="secondary" disabled={busy||!info?.connected} onclick={()=>drive('backup','Копия профиля сохранена в Google Диске')}>Сохранить копию профиля</button>
+          <button class="secondary" disabled={busy||!info?.connected} onclick={()=>drive('publish-finances',tr(locale,'drivePublished'))}>{tr(locale,'drivePublish')}</button>
+          <button class="secondary" disabled={busy||!info?.connected} onclick={()=>drive('pull-finances',tr(locale,'driveApplied'))}>{tr(locale,'drivePull')}</button>
           <button class="text-button" disabled={busy} onclick={()=>drive('disconnect','Аккаунт Google отключён на этом компьютере')}>Отключить Google</button>
+          <button class="text-button" disabled={busy} onclick={()=>drive('connect','Аккаунт Google подключён')}>Войти в Google повторно</button>
           <button class="text-button" disabled={busy} onclick={()=>confirmRevoke=true}>Отозвать доступ Google</button>
         {:else}
           <button class="secondary" disabled={busy} onclick={()=>drive('connect','Аккаунт Google подключён')}>Войти в Google для восстановления</button>
@@ -264,6 +303,30 @@
         {#if info?.connected}<button class="secondary" disabled={busy} onclick={()=>cloudTask('rotate')}>Сменить ключ</button>{/if}</div>
     </details>
   </section>
+  <section class="glass card settings-card">
+    <h2><Shield size={19}/> {tr(locale,'deleteDataTitle')}</h2>
+    <p class="muted">{tr(locale,'deleteDataDescription')}</p>
+    <div class="actions">
+      <button class="secondary" disabled={busy} onclick={()=>confirmDeletion('purge-local')}>{tr(locale,'deleteLocal')}</button>
+      {#if info?.connected}<button class="danger" disabled={busy} onclick={()=>confirmDeletion('delete-account')}>{tr(locale,'deleteAccount')}</button>{/if}
+    </div>
+  </section>
+  <dialog class="dialog glass" bind:this={deletionDialog} oncancel={(event)=>{if(busy)event.preventDefault();}}>
+    <form onsubmit={(event)=>{event.preventDefault();void deleteData();}}>
+      <header class="dialog-header"><h2>{tr(locale,deletionKind==='delete-account'?'deleteAccount':'deleteLocal')}</h2>
+        <button class="icon-button" type="button" disabled={busy} aria-label={tr(locale,'close')} onclick={()=>deletionDialog?.close()}><X size={20}/></button>
+      </header>
+      <p>{tr(locale,deletionKind==='delete-account'?'deleteAccountDetails':'deleteLocalDetails')}</p>
+      {#if deletionKind==='delete-account'&&!google?.connected}<p class="muted">{tr(locale,'deleteDriveDisconnected')}</p>{/if}
+      <label for="deletion-confirmation">{tr(locale,'deleteTypeConfirmation')}</label>
+      <input id="deletion-confirmation" autocomplete="off" bind:value={deletionConfirmation} disabled={busy} placeholder="DELETE"/>
+      {#if deletionError}<p class="notice error" role="alert">{deletionError}</p>{/if}
+      <div class="dialog-actions">
+        <button class="secondary" type="button" disabled={busy} onclick={()=>deletionDialog?.close()}>{tr(locale,'cancel')}</button>
+        <button class="danger" type="submit" disabled={busy||deletionConfirmation!=='DELETE'}>{tr(locale,'deleteConfirm')}</button>
+      </div>
+    </form>
+  </dialog>
   <dialog class="dialog glass" bind:this={helper}>
     <header class="dialog-header"><h2>Игровой помощник</h2><button class="icon-button" aria-label="Закрыть" onclick={()=>helper?.close()}><X size={20}/></button></header>
     <label class="switch-row"><span>Запускать вместе с Windows</span><input type="checkbox" role="switch" checked={Boolean(prefs.autostart)} onchange={(event)=>{const enabled=event.currentTarget.checked;void run(async()=>{await api.native('autostart',{enabled});await preferences()})}}/></label>

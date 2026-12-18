@@ -21,6 +21,12 @@ pub enum CloudError {
     NicknameUnavailable,
     #[error("Секрет профиля не принят")]
     Unauthorized,
+    #[error("Войдите в Google в настройках NEXORA для работы с облаком")]
+    GoogleRequired,
+    #[error("Этот Google-аккаунт уже связан с другим профилем NEXORA")]
+    GoogleAlreadyLinked,
+    #[error("Войдите в Google-аккаунт, связанный с этим профилем NEXORA")]
+    GoogleMismatch,
     #[error("Сервер занят или достигнута квота")]
     Busy,
     #[error("Квота облака исчерпана. Локальные изменения сохранены")]
@@ -100,6 +106,7 @@ impl Secret {
 pub struct Api {
     client: Client,
     endpoint: Url,
+    google_token: Option<Zeroizing<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -109,6 +116,8 @@ pub struct Identity {
     pub server: String,
     #[serde(default)]
     pub rental_sync: bool,
+    #[serde(default)]
+    pub farm_trip_sync: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -120,7 +129,7 @@ pub struct Change {
     pub data: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Batch {
     pub revision: u64,
     pub batch: Uuid,
@@ -159,6 +168,8 @@ struct RequestEnvelope<'a, T> {
     action: &'static str,
     nickname: &'a str,
     secret: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    google_token: Option<&'a str>,
     #[serde(flatten)]
     parameters: T,
 }
@@ -186,7 +197,12 @@ impl Api {
             .https_only(true)
             .build()
             .map_err(|_| CloudError::Network)?;
-        Ok(Self { client, endpoint })
+        Ok(Self { client, endpoint, google_token:None })
+    }
+
+    pub(crate) fn with_google_token(mut self, token: Option<Zeroizing<String>>) -> Self {
+        self.google_token=token;
+        self
     }
 
     pub fn health(&self) -> Result<()> {
@@ -250,6 +266,29 @@ impl Api {
         )?)
     }
 
+    pub(crate) fn delete_account(&self, nick: &str, secret: &Secret, owner: Uuid) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Receipt {
+            owner: Uuid,
+        }
+        let result: Receipt = parse_ok(self.post(
+            "delete_account",
+            nick,
+            secret,
+            serde_json::json!({"owner":owner,"confirm":true}),
+        )?)?;
+        if result.owner != owner {
+            return Err(CloudError::Unauthorized);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn account_deletion_available(&self) -> Result<bool> {
+        let response = self.client.get(self.endpoint.clone()).send().map_err(|_| CloudError::Network)?;
+        let value = decode(response)?;
+        Ok(value["ok"] == true && value["account_deletion"] == true)
+    }
+
     pub(crate) fn ai_grant(
         &self,
         nick: &str,
@@ -304,7 +343,7 @@ impl Api {
             "pull",
             nick,
             secret,
-            serde_json::json!({ "after": cursor, "rental_sync": true }),
+            serde_json::json!({ "after": cursor, "rental_sync": true, "farm_trip_sync":true }),
         )?)
     }
 
@@ -351,6 +390,7 @@ impl Api {
             action,
             nickname,
             secret: &secret.0,
+            google_token:self.google_token.as_deref().map(String::as_str),
             parameters,
         };
         let response = self
@@ -419,6 +459,9 @@ fn parse_ok<T: DeserializeOwned>(value: serde_json::Value) -> Result<T> {
         match value.get("error").and_then(serde_json::Value::as_str) {
             Some("nickname_unavailable") => CloudError::NicknameUnavailable,
             Some("unauthorized") => CloudError::Unauthorized,
+            Some("google_required") => CloudError::GoogleRequired,
+            Some("google_already_linked") => CloudError::GoogleAlreadyLinked,
+            Some("google_mismatch") => CloudError::GoogleMismatch,
             Some("busy" | "temporarily_unavailable") => CloudError::Busy,
             Some("quota") => CloudError::Quota,
             Some("conflict") => CloudError::Conflict,
@@ -491,6 +534,8 @@ pub struct PublicGoal {
     pub main: bool,
     pub percent: Option<u8>,
     pub photo: bool,
+    #[serde(default)]
+    pub target: Option<String>,
 }
 
 #[derive(Deserialize, serde::Serialize)]
@@ -509,12 +554,33 @@ fn hidden_qa(nickname: &str) -> bool {
 }
 
 impl crate::Ledger {
+    pub fn shared_goal_action(&self, action: &str, data: &serde_json::Value) -> Result<serde_json::Value> {
+        let auth = self.cloud_credentials()?.ok_or(CloudError::Credential)?;
+        let owner = auth.profile.owner.ok_or(CloudError::Credential)?;
+        let (endpoint_action, fields): (&'static str, &[&str]) = match action {
+            "shared-list" => ("shared_goal_list", &["offset"]),
+            "shared-notifications" => ("shared_goal_notifications", &[]),
+            "shared-create" => ("shared_goal_create", &["id", "title", "target"]),
+            "shared-invite" => ("shared_goal_invite", &["goal", "invitee"]),
+            "shared-join" => ("shared_goal_join", &["goal"]),
+            "shared-respond" => ("shared_goal_respond", &["goal", "id", "accept"]),
+            "shared-contribute" => ("shared_goal_contribute", &["goal", "amount"]),
+            _ => return Err(CloudError::Rejected),
+        };
+        let mut payload = serde_json::json!({"owner":owner});
+        for key in fields {
+            if let Some(value) = data.get(key) {
+                payload[*key] = value.clone();
+            }
+        }
+        parse_ok(self.cloud_api(&auth.profile.endpoint)?.post(endpoint_action, &auth.profile.nickname, &auth.secret, payload)?)
+    }
     pub fn public_goal_image(&self, player: &str, goal: Uuid) -> Result<Vec<u8>> {
         if hidden_qa(player) {
             return Err(CloudError::Rejected);
         }
         let auth = self.cloud_credentials()?.ok_or(CloudError::Unauthorized)?;
-        let api = Api::new(&auth.profile.endpoint)?;
+        let api = self.cloud_api(&auth.profile.endpoint)?;
         let reply = api.post(
             "public_goal_image",
             &auth.profile.nickname,
@@ -532,7 +598,7 @@ impl crate::Ledger {
         offset: usize,
     ) -> Result<Directory> {
         let auth = self.cloud_credentials()?.ok_or(CloudError::Unauthorized)?;
-        let api = Api::new(&auth.profile.endpoint)?;
+        let api = self.cloud_api(&auth.profile.endpoint)?;
         let mut directory: Directory = parse_ok(api.post(
             if rank.is_some() { "rankings" } else { "players" }, &auth.profile.nickname, &auth.secret,
             serde_json::json!({ "metric": rank, "server": server, "period": period, "offset": offset }),
@@ -549,7 +615,7 @@ impl crate::Ledger {
             options: Privacy,
         }
         let auth = self.cloud_credentials()?.ok_or(CloudError::Unauthorized)?;
-        let api = Api::new(&auth.profile.endpoint)?;
+        let api = self.cloud_api(&auth.profile.endpoint)?;
         let response = if let Some(options) = options {
             api.post(
                 "privacy_set",
@@ -574,7 +640,7 @@ impl crate::Ledger {
             static_id: Option<String>,
         }
         let auth = self.cloud_credentials()?.ok_or(CloudError::Unauthorized)?;
-        let api = Api::new(&auth.profile.endpoint)?;
+        let api = self.cloud_api(&auth.profile.endpoint)?;
         let server = self.active_server()?.ok_or(CloudError::Rejected)?;
         let payload = update.map_or_else(|| serde_json::json!({"server":server}), |value| serde_json::json!({"server":server,"static_id":value}));
         let response = api.post("public_static", &auth.profile.nickname, &auth.secret, payload)?;

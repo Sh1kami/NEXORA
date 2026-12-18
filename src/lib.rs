@@ -87,7 +87,7 @@ pub use rentals::{Rental, RentalAsset, RentalPayment, RentalTerms};
 mod revisions;
 pub use revisions::EntryRouting;
 pub mod vault;
-pub use farm::{FarmSession, FarmState};
+pub use farm::{FarmSession, FarmState, FarmTrip, TripReport, ObservedBalance};
 mod goals;
 mod inventory;
 pub use inventory::{
@@ -140,7 +140,7 @@ pub struct Ledger {
 
 impl Ledger {
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
-        const SCHEMA_VERSION: i64 = 20;
+        const SCHEMA_VERSION: i64 = 21;
         let path = path.as_ref();
         let mut db = Connection::open(path)?;
         db.create_scalar_function(
@@ -225,6 +225,9 @@ impl Ledger {
         }
         if version < 20 {
             tx.execute_batch(include_str!("schema_v20.sql"))?;
+        }
+        if version < 21 {
+            tx.execute_batch(include_str!("schema_v21.sql"))?;
         }
         tx.commit()?;
         let root = path.is_file().then(|| {

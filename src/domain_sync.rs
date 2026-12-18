@@ -75,6 +75,18 @@ struct FarmData {
 }
 
 #[derive(Serialize, Deserialize)]
+struct FarmTripData {
+    server:String,
+    session:String,
+    observed_at:i64,
+    distance_m:i64,
+    duration_s:i64,
+    fuel_ml:Option<i64>,
+    payout:String,
+    cargo:String,
+}
+
+#[derive(Serialize, Deserialize)]
 struct RentalAssetData {
     server: String,
     title: String,
@@ -198,6 +210,13 @@ pub fn snapshot(db: &Connection, entity: &str, id: &str) -> Result<Value> {
             )?;
             serde_json::to_value(row)
         }
+        "farmTrips" => {
+            let row=db.query_row("SELECT f.server,t.session,t.observed_at,t.distance_m,t.duration_s,t.fuel_ml,t.payout,t.cargo
+                FROM farm_trips t JOIN farm_sessions f ON f.id=t.session WHERE t.id=?1",[id],|row|Ok(FarmTripData{
+                    server:row.get(0)?,session:row.get(1)?,observed_at:row.get(2)?,distance_m:row.get(3)?,duration_s:row.get(4)?,
+                    fuel_ml:row.get(5)?,payout:row.get::<_,i64>(6)?.to_string(),cargo:row.get(7)?}))?;
+            serde_json::to_value(row)
+        }
         "farmSessions" => {
             let mut row = db.query_row(
                 "SELECT server,title,account,started,transition_at,active_seconds,
@@ -314,6 +333,23 @@ pub fn apply(tx: &Transaction<'_>, entity: &str, id: &str, value: Value) -> Resu
                 )?;
             }
             changed
+        }
+        "farmTrips" => {
+            let trip:FarmTripData=serde_json::from_value(value).map_err(|_|CloudError::InvalidResponse)?;
+            let payout=amount(&trip.payout)?;
+            if trip.observed_at<0||!(1..=10_000_000).contains(&trip.distance_m)||!(1..=86400).contains(&trip.duration_s)
+                ||trip.fuel_ml.is_some_and(|fuel|!(0..=10_000_000).contains(&fuel))||payout<0||trip.cargo.chars().count()>128{
+                return Err(CloudError::InvalidResponse);
+            }
+            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM farm_sessions WHERE id=?1 AND server=?2 AND started<=?3)",
+                params![trip.session,trip.server,trip.observed_at],|row|row.get(0))?;
+            if !valid{return Err(CloudError::InvalidResponse);}
+            tx.execute("INSERT INTO farm_trips(id,session,observed_at,distance_m,duration_s,fuel_ml,payout,cargo)
+                VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+                ON CONFLICT(id) DO UPDATE SET observed_at=excluded.observed_at,distance_m=excluded.distance_m,
+                duration_s=excluded.duration_s,fuel_ml=excluded.fuel_ml,payout=excluded.payout,cargo=excluded.cargo
+                WHERE farm_trips.session=excluded.session",
+                params![id,trip.session,trip.observed_at,trip.distance_m,trip.duration_s,trip.fuel_ml,payout,trip.cargo])?
         }
         "farmSessions" => {
             let farm: FarmData =

@@ -45,6 +45,13 @@ try {
         } };
     }, version);
     await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.locator('.simple-balance.lg-host .lg-view').waitFor();
+    const refraction=await page.locator('.simple-balance.lg-host .lg-view').evaluate(node=>getComputedStyle(node).backdropFilter);
+    assert.match(refraction,/url\(/,'The Liquid Glass library must install its displacement filter');
+    await page.evaluate(()=>document.documentElement.dataset.liquid='off');
+    await page.locator('.simple-balance.lg-host').waitFor({state:'detached'});
+    await page.evaluate(()=>document.documentElement.dataset.liquid='on');
+    await page.locator('.simple-balance.lg-host .lg-view').waitFor();
     const banner = page.getByRole('complementary', { name: 'Обновление установлено' });
     await banner.getByRole('heading').waitFor();
     for (const width of [360, 1280]) {

@@ -10,7 +10,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SECRET = /^[a-f0-9]{64}$/;
 const RENTAL_ENTITIES = new Set(['rentalAssets', 'rentalPhotos']);
 const PRIVATE_ENTITIES = new Set([
-  'accounts', 'transactions', 'goals', 'trades', 'farmSessions',
+  'accounts', 'transactions', 'goals', 'trades', 'farmSessions', 'farmTrips',
   'categories', 'achievements', 'settings', 'images'
 ].concat(Array.from(RENTAL_ENTITIES)));
 
@@ -26,10 +26,13 @@ function initialize() {
   const existing = properties.getProperty('DATABASE_ID');
   if (existing && existing !== sheet.getId()) throw new Error('Уже привязана другая таблица.');
   const schema = {
-    Users: ['nickname_key', 'nickname', 'server', 'owner_id', 'secret_hash'],
+    Users: ['nickname_key', 'nickname', 'server', 'owner_id', 'secret_hash','google_subject_hash'],
     SyncChanges: ['owner_id', 'batch_id', 'digest', 'changes_json', 'committed_at'],
     SchemaVersions: ['version'], PublicProfiles: ['owner_id', 'options_json'],
-    Images: ['owner_id', 'media_id', 'file_id', 'sha256']
+    Images: ['owner_id', 'media_id', 'file_id', 'sha256'],
+    SharedGoals: ['goal_id','owner_id','server','title','target'],
+    SharedGoalMembers: ['goal_id','member_id','contribution'],
+    SharedGoalRequests: ['request_id','goal_id','sender_id','recipient_id','kind','state']
   };
   for (const [name, header] of Object.entries(schema)) {
     const tab = sheet.getSheetByName(name) || sheet.insertSheet(name);
@@ -39,6 +42,10 @@ function initialize() {
       tab.getRange(1, 5, 1, 1).setValue(header[4]);
       actual[4] = header[4];
     }
+    if(name==='Users'&&!actual[5]&&header.slice(0,5).every((value,i)=>value===actual[i])){
+      tab.getRange(1,6,1,1).setValue(header[5]);
+      actual[5]=header[5];
+    }
     if (!header.every((value, index) => value === actual[index])) {
       throw new Error('Несовместимая схема: ' + name);
     }
@@ -46,16 +53,28 @@ function initialize() {
   const versions = sheet.getSheetByName('SchemaVersions');
   if (versions.getLastRow() === 1) versions.appendRow([1]);
   if (versions.getLastRow() === 2) versions.appendRow([2]);
+  if (versions.getLastRow() === 3) versions.appendRow([3]);
   properties.setProperty('DATABASE_ID', sheet.getId());
+  properties.setProperty('NEXORA_SCHEMA_VERSION','3');
 }
 
 function doGet() {
   const properties = PropertiesService.getScriptProperties();
   const key = properties.getProperty('NEXORA_AI_GRANT_KEY');
   const initialized = Boolean(properties.getProperty('DATABASE_ID'));
-  return response_({ ok: true, version: API_VERSION, rental_sync: true, hidden_qa_profiles: true,
+  return response_({ ok: true, version: API_VERSION, rental_sync: true, farm_trip_sync:true, hidden_qa_profiles: true,
     initialized, image_storage_initialized: initialized && Boolean(properties.getProperty('IMAGE_FOLDER_ID')),
-    ai_profile_grants: initialized && typeof key === 'string' && SECRET.test(key) });
+    ai_profile_grants: initialized && typeof key === 'string' && SECRET.test(key),
+    account_deletion: initialized, shared_goals: properties.getProperty('NEXORA_SCHEMA_VERSION')==='3',
+    google_required: properties.getProperty('NEXORA_GOOGLE_REQUIRED')==='1' });
+}
+
+// Run once from the Apps Script editor when enabling the Google identity bridge.
+function authorizeNexoraIdentityService() {
+  const reply=UrlFetchApp.fetch('https://nexora-ai.nexora-shikami.workers.dev/quota',{
+    method:'get',followRedirects:false,timeoutSeconds:10});
+  if(reply.getResponseCode()!==200)throw new Error('Cloudflare identity service unavailable');
+  console.log('NEXORA external HTTPS access authorized.');
 }
 
 function doPost(event) {
@@ -98,11 +117,17 @@ function dispatch_(db, request) {
   }
   const nicknameKey = "nick:" + nickname.toLowerCase();
   const users = db.getSheetByName('Users');
-  const allUsers = rows_(users, 5);
-  const byOwner = ['authenticate', 'profile_nickname', 'ai_grant'].includes(request.action) && typeof request.owner === 'string';
+  const allUsers = rows_(users, 6);
+  const sharedAction = typeof request.action === 'string' && request.action.startsWith('shared_goal_');
+  const byOwner = (['authenticate', 'profile_nickname', 'ai_grant', 'delete_account'].includes(request.action) || sharedAction) && typeof request.owner === 'string';
   const personOffset = allUsers.findIndex(row => byOwner ? row[3] === request.owner : row[0] === nicknameKey);
   const person = allUsers[personOffset];
   const hash = digest_(request.secret);
+  const requireGoogle = PropertiesService.getScriptProperties().getProperty('NEXORA_GOOGLE_REQUIRED')==='1';
+  if (request.action === 'delete_account' && request.confirm === true && UUID.test(request.owner || '') && !person) {
+    const receipt = CacheService.getScriptCache().get('deleted:' + digest_(request.owner + ':' + request.secret));
+    if (receipt === '1') return { ok: true, owner: request.owner };
+  }
   if (request.action === 'register' && !person) {
     if (!permit_('registration', 24)) return { ok: false, error: 'quota' };
     const server = request.server;
@@ -110,17 +135,42 @@ function dispatch_(db, request) {
       return { ok: false, error: 'invalid_server' };
     }
     const owner = Utilities.getUuid();
+    if(requireGoogle){
+      const linked=googleSubject_(request.google_token);
+      if(!linked)return {ok:false,error:'google_required'};
+      if(allUsers.some(row=>row[5]===linked))return {ok:false,error:'google_already_linked'};
+      users.appendRow([nicknameKey, JSON.stringify(nickname), JSON.stringify(server), owner, "sha256:" + hash,linked]);
+      SpreadsheetApp.flush();
+      return {ok:true,owner,nickname,server,rental_sync:true,farm_trip_sync:true};
+    }
     users.appendRow([nicknameKey, JSON.stringify(nickname), JSON.stringify(server), owner, "sha256:" + hash]);
     SpreadsheetApp.flush();
-    return { ok: true, owner, nickname, server, rental_sync: true };
+    return { ok: true, owner, nickname, server, rental_sync: true, farm_trip_sync:true };
   }
   if (!person || !equalDigest_("sha256:" + hash, person[4])) {
     return { ok: false, error: request.action === 'register' ? 'nickname_unavailable' : 'unauthorized' };
   }
   const owner = person[3];
+  let googleIdentity=null;
   if (!permit_('account:' + owner, 120)) return { ok: false, error: 'quota' };
+  if (request.action === 'delete_account') {
+    if (request.confirm !== true || request.owner !== owner) return { ok: false, error: 'invalid_request' };
+    return deleteAccount_(db, owner, request.secret);
+  }
+  if(requireGoogle){
+    const linked=googleSubject_(request.google_token);
+    if(!linked)return {ok:false,error:'google_required'};
+    if(person[5]&&person[5]!==linked)return {ok:false,error:'google_mismatch'};
+    if(!person[5]){
+      if(allUsers.some(item=>item[5]===linked))return {ok:false,error:'google_already_linked'};
+      users.getRange(personOffset+2,6,1,1).setValue(linked);
+      SpreadsheetApp.flush();
+    }
+    googleIdentity=linked;
+  }
+  if (sharedAction) return sharedGoal_(db, person, request);
   if (request.action === 'register' || request.action === 'authenticate') {
-    return { ok: true, owner, nickname: JSON.parse(person[1]), server: JSON.parse(person[2]), rental_sync: true };
+    return { ok: true, owner, nickname: JSON.parse(person[1]), server: JSON.parse(person[2]), rental_sync: true, farm_trip_sync:true };
   }
   if (request.action === 'ai_grant') {
     if (request.owner !== owner || typeof request.body_hash !== 'string' || !SECRET.test(request.body_hash)) {
@@ -129,7 +179,9 @@ function dispatch_(db, request) {
     const key = PropertiesService.getScriptProperties().getProperty('NEXORA_AI_GRANT_KEY');
     if (typeof key !== 'string' || !SECRET.test(key)) return { ok: false, error: 'ai_unavailable' };
     const exp = Math.floor(Date.now() / 1000) + 90;
-    const scope = ['nexora-ai-v1', owner, Utilities.getUuid(), exp, request.body_hash].join('.');
+    // Re-registering a deleted profile must not reset the daily AI account quota.
+    const quotaOwner=googleIdentity?googleIdentity.slice(0,32).replace(/^(........)(....)(....)(....)(............)$/,'$1-$2-$3-$4-$5'):owner;
+    const scope = ['nexora-ai-v1', quotaOwner, Utilities.getUuid(), exp, request.body_hash].join('.');
     const signature = Utilities.computeHmacSha256Signature(scope, key, Utilities.Charset.UTF_8);
     const proof = signature.map(byte => ('0' + (byte & 255).toString(16)).slice(-2)).join('');
     return { ok: true, token: scope + '.' + proof };
@@ -159,7 +211,7 @@ function dispatch_(db, request) {
     if (hiddenQa_(nicknameKey) !== hiddenQa_(nextKey) || hiddenQa_(person[0]) !== hiddenQa_(nextKey)) return { ok: false, error: 'invalid_credentials' };
     users.getRange(personOffset + 2, 1, 1, 2).setValues([[nextKey, JSON.stringify(next)]]);
     SpreadsheetApp.flush();
-    return { ok: true, owner, nickname: next, server: JSON.parse(person[2]), rental_sync: true };
+    return { ok: true, owner, nickname: next, server: JSON.parse(person[2]), rental_sync: true, farm_trip_sync:true };
   }
   const log = db.getSheetByName('SyncChanges');
   if (request.action === 'image_put' || request.action === 'image_get') {
@@ -172,9 +224,208 @@ function dispatch_(db, request) {
   if (request.action === 'players' || request.action === 'rankings') {
     return publicDirectory_(db, users, log, owner, request);
   }
-  if (request.action === 'pull') return pull_(log, owner, request.after, request.rental_sync === true);
+  if (request.action === 'pull') return pull_(log, owner, request.after, request.rental_sync === true,request.farm_trip_sync===true);
   if (request.action === 'push') return push_(log, owner, request);
   return { ok: false, error: 'unknown_action' };
+}
+
+// Run under the existing script lock. Scrub the history in place to preserve every
+// other user's global cursor and base revisions. The user row is removed last.
+function deleteAccount_(db, owner, secret) {
+  const users = db.getSheetByName('Users');
+  const log = db.getSheetByName('SyncChanges');
+  const publicProfiles = db.getSheetByName('PublicProfiles');
+  const images = db.getSheetByName('Images');
+  if (!users || !log || !publicProfiles || !images) return { ok: false, error: 'not_initialized' };
+  const folderId = PropertiesService.getScriptProperties().getProperty('IMAGE_FOLDER_ID');
+  const ownedImages = rows_(images, 4).filter(row => row[0] === owner);
+  if (ownedImages.length && !folderId) return { ok: false, error: 'image_storage_not_initialized' };
+  if (folderId) {
+    const folder = DriveApp.getFolderById(folderId);
+    // Include a file saved immediately before an interrupted image_put journal append.
+    const files = folder.getFiles();
+    const selected=[];
+    while (files.hasNext()) {
+      const file = files.next();
+      if (file.getName().startsWith(owner + '-')) selected.push(file.getId());
+    }
+    for(const record of ownedImages)if(!selected.includes(record[2]))selected.push(record[2]);
+    const headers={Authorization:'Bearer '+ScriptApp.getOAuthToken()};
+    for(const id of selected){
+      const fileUrl='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id);
+      const metadata=UrlFetchApp.fetch(fileUrl+'?fields=name,parents',{
+        method:'get',headers,muteHttpExceptions:true,followRedirects:false,timeoutSeconds:15});
+      if(metadata.getResponseCode()===404)continue;
+      if(metadata.getResponseCode()!==200)throw new Error('Image verification unavailable');
+      const file=JSON.parse(metadata.getContentText());
+      if(typeof file.name!=='string'||!file.name.startsWith(owner+'-')||!Array.isArray(file.parents)||!file.parents.includes(folderId))
+        return {ok:false,error:'invalid_image'};
+      const reply=UrlFetchApp.fetch(fileUrl,{
+        method:'delete',headers,muteHttpExceptions:true,followRedirects:false,timeoutSeconds:15});
+      if(reply.getResponseCode()!==204&&reply.getResponseCode()!==404)throw new Error('Image deletion unavailable');
+    }
+  }
+  const history = rows_(log, 5);
+  for (let index = 0; index < history.length; index++) {
+    if (history[index][0] === owner) {
+      log.getRange(index + 2, 1, 1, 5).setValues([['deleted', '', '', '[]', '']]);
+    }
+  }
+  const removeRows = (tab, width, column) => {
+    const records = rows_(tab, width);
+    for (let index = records.length - 1; index >= 0; index--) {
+      if (records[index][column] === owner) tab.deleteRow(index + 2);
+    }
+  };
+  removeRows(publicProfiles, 2, 0);
+  removeRows(images, 4, 0);
+  deleteSharedGoalAccount_(db, owner);
+  SpreadsheetApp.flush();
+  removeRows(users, 5, 3);
+  if(secret)CacheService.getScriptCache().put('deleted:' + digest_(owner + ':' + secret), '1', 600);
+  SpreadsheetApp.flush();
+  return { ok: true, owner };
+}
+
+function googleSubject_(token) {
+  if(typeof token!=='string'||token.length<32||token.length>10000||!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token))return null;
+  const cache=CacheService.getScriptCache();
+  const key='google:'+digest_(token);
+  const cached=cache.get(key);
+  if(cached&&SECRET.test(cached))return cached;
+  const secret=PropertiesService.getScriptProperties().getProperty('NEXORA_AI_GRANT_KEY');
+  if(typeof secret!=='string'||!SECRET.test(secret))return null;
+  const body=JSON.stringify({token});
+  const now=Math.floor(Date.now()/1000);
+  const proof=['nexora-google-v1',now+60,digest_(body)].join('.');
+  const mac=Utilities.computeHmacSha256Signature(proof,secret,Utilities.Charset.UTF_8)
+    .map(byte=>('0'+(byte&255).toString(16)).slice(-2)).join('');
+  const reply=UrlFetchApp.fetch('https://nexora-ai.nexora-shikami.workers.dev/google-identity',{
+    method:'post',contentType:'application/json',payload:body,followRedirects:false,muteHttpExceptions:true,timeoutSeconds:10,
+    headers:{Authorization:'Bearer '+proof+'.'+mac}
+  });
+  const status=reply.getResponseCode();
+  if(status===401||status===400)return null;
+  if(status!==200)throw new Error('Identity verifier unavailable');
+  const result=JSON.parse(reply.getContentText());
+  if(!SECRET.test(result.subject||'')||!Number.isSafeInteger(result.expires)||result.expires<=now)return null;
+  cache.put(key,result.subject,Math.min(600,result.expires-now));
+  return result.subject;
+}
+
+function sharedGoalTabs_(db) {
+  const goals = db.getSheetByName('SharedGoals');
+  const members = db.getSheetByName('SharedGoalMembers');
+  const requests = db.getSheetByName('SharedGoalRequests');
+  return goals && members && requests ? {goals, members, requests} : null;
+}
+
+function deleteSharedGoalAccount_(db, owner) {
+  const tabs = sharedGoalTabs_(db);
+  if (!tabs) return;
+  const goals = rows_(tabs.goals, 5);
+  const owned = new Set(goals.filter(row => row[1] === owner).map(row => row[0]));
+  for (const [tab, width, predicate] of [
+    [tabs.requests, 6, row => owned.has(row[1]) || row[2] === owner || row[3] === owner],
+    [tabs.members, 3, row => owned.has(row[0]) || row[1] === owner],
+    [tabs.goals, 5, row => owned.has(row[0])],
+  ]) {
+    const records = rows_(tab, width);
+    for (let i = records.length - 1; i >= 0; i--) if (predicate(records[i])) tab.deleteRow(i + 2);
+  }
+}
+
+function sharedGoal_(db, person, request) {
+  const tabs = sharedGoalTabs_(db);
+  if (!tabs) return {ok:false,error:'not_initialized'};
+  const owner = person[3], server = JSON.parse(person[2]), qa = hiddenQa_(person[0]);
+  const profiles = rows_(db.getSheetByName('Users'),5).filter(row => hiddenQa_(row[0]) === qa);
+  const users = new Map(profiles
+    .map(row => [row[3], JSON.parse(row[1])]));
+  const goals = rows_(tabs.goals,5).filter(row => JSON.parse(row[2]) === server && users.has(row[1]));
+  const members = rows_(tabs.members,3);
+  const requests = rows_(tabs.requests,6);
+  const visible = new Map(goals.map(row => [row[0],row]));
+  const pending = () => requests.filter(row => row[3] === owner && row[5] === 'pending' && visible.has(row[1]) && users.has(row[2]))
+    .map(row => ({id:row[0],goal:row[1],title:JSON.parse(visible.get(row[1])[3]),from:users.get(row[2]),kind:row[4]}));
+  if (request.action === 'shared_goal_notifications') return {ok:true,pending:pending()};
+  if (request.action === 'shared_goal_list') {
+    const offset = request.offset === undefined ? 0 : request.offset;
+    if (!Number.isSafeInteger(offset) || offset < 0) return {ok:false,error:'invalid_cursor'};
+    const list = goals.slice(offset,offset+40).map(goal => {
+      const contributions = members.filter(row=>row[0]===goal[0]&&users.has(row[1]))
+        .map(row=>({nickname:users.get(row[1]),mine:row[1]===owner,amount:JSON.parse(row[2])}));
+      let total='0';
+      for (const entry of contributions) total=addInt_(total,entry.amount);
+      return {id:goal[0],owner:users.get(goal[1]),mine:goal[1]===owner,title:JSON.parse(goal[3]),
+        target:JSON.parse(goal[4]),total,joined:contributions.some(entry=>entry.mine),contributions};
+    });
+    return {ok:true,goals:list,more:offset+40<goals.length,pending:pending()};
+  }
+  if (request.action === 'shared_goal_create') {
+    if (!UUID.test(request.id || '') || typeof request.title !== 'string' || !request.title.trim() || request.title.length>128)
+      return {ok:false,error:'invalid_request'};
+    const target=readI64_(request.target);
+    if (target===null || compareInt_(target,'0')<=0) return {ok:false,error:'invalid_request'};
+    const duplicate=rows_(tabs.goals,5).find(row=>row[0]===request.id);
+    if (duplicate) {
+      if(duplicate[1]!==owner||JSON.parse(duplicate[2])!==server||JSON.parse(duplicate[3])!==request.title.trim()||JSON.parse(duplicate[4])!==target)
+        return {ok:false,error:'conflict'};
+      if(!members.some(row=>row[0]===request.id&&row[1]===owner))tabs.members.appendRow([request.id,owner,JSON.stringify('0')]);
+      SpreadsheetApp.flush();
+      return {ok:true,id:request.id};
+    }
+    if (goals.filter(row=>row[1]===owner).length>=20) return {ok:false,error:'quota'};
+    tabs.goals.appendRow([request.id,owner,JSON.stringify(server),JSON.stringify(request.title.trim()),JSON.stringify(target)]);
+    tabs.members.appendRow([request.id,owner,JSON.stringify('0')]);
+    SpreadsheetApp.flush();
+    return {ok:true,id:request.id};
+  }
+  const goal=visible.get(request.goal);
+  if (!goal) return {ok:false,error:'invalid_request'};
+  const membership=members.findIndex(row=>row[0]===goal[0]&&row[1]===owner);
+  if (request.action==='shared_goal_contribute') {
+    const amount=readI64_(request.amount);
+    if(membership<0||amount===null||compareInt_(amount,'0')<0)return {ok:false,error:'invalid_request'};
+    tabs.members.getRange(membership+2,3,1,1).setValue(JSON.stringify(amount));
+    SpreadsheetApp.flush();
+    return {ok:true};
+  }
+  if (request.action==='shared_goal_invite'||request.action==='shared_goal_join') {
+    let recipient,kind;
+    if(request.action==='shared_goal_invite'){
+      if(goal[1]!==owner||typeof request.invitee!=='string')return {ok:false,error:'unauthorized'};
+      const nick=request.invitee.normalize('NFKC').trim().toLowerCase();
+      const match=profiles.find(row=>row[0]==='nick:'+nick&&JSON.parse(row[2])===server);
+      recipient=match&&match[3];
+      kind='invite';
+    } else { recipient=goal[1];kind='join'; }
+    const candidate=kind==='invite'?recipient:owner;
+    if(!recipient||recipient===owner||members.some(row=>row[0]===goal[0]&&row[1]===candidate))
+      return {ok:false,error:'invalid_request'};
+    if(requests.some(row=>row[1]===goal[0]&&row[2]===owner&&row[3]===recipient&&row[5]==='pending'))return {ok:true};
+    if(requests.filter(row=>row[2]===owner&&row[5]==='pending').length>=50)return {ok:false,error:'quota'};
+    tabs.requests.appendRow([Utilities.getUuid(),goal[0],owner,recipient,kind,'pending']);
+    SpreadsheetApp.flush();
+    return {ok:true};
+  }
+  if (request.action==='shared_goal_respond') {
+    const index=requests.findIndex(row=>row[0]===request.id&&row[1]===goal[0]&&row[3]===owner);
+    if(index<0||typeof request.accept!=='boolean')return {ok:false,error:'unauthorized'};
+    const item=requests[index];
+    const status=request.accept?'accepted':'declined';
+    if(item[5]!=='pending')return item[5]===status?{ok:true}:{ok:false,error:'conflict'};
+    const candidate=item[4]==='invite'?owner:item[2];
+    if(!users.has(candidate))return {ok:false,error:'invalid_request'};
+    if(request.accept&&!members.some(row=>row[0]===goal[0]&&row[1]===candidate)){
+      if(members.filter(row=>row[0]===goal[0]).length>=25)return {ok:false,error:'quota'};
+      tabs.members.appendRow([goal[0],candidate,JSON.stringify('0')]);
+    }
+    tabs.requests.getRange(index+2,6,1,1).setValue(status);
+    SpreadsheetApp.flush();
+    return {ok:true};
+  }
+  return {ok:false,error:'unknown_action'};
 }
 
 // Calls run under the script lock. Cache eviction can reset the counters.
@@ -201,6 +452,16 @@ function push_(log, owner, request) {
         || !Number.isSafeInteger(item.base) || item.base < 0 || typeof item.deleted !== 'boolean'
         || (!item.deleted && (!item.data || Array.isArray(item.data) || typeof item.data !== 'object'))) {
       return { ok: false, error: 'invalid_change' };
+    }
+    if(item.entity==='farmTrips'){
+      const trip=item.data;
+      if(item.deleted||!UUID.test(trip.session||'')||typeof trip.server!=='string'||!trip.server||
+        !Number.isSafeInteger(trip.observed_at)||trip.observed_at<0||
+        !Number.isSafeInteger(trip.distance_m)||trip.distance_m<1||trip.distance_m>10000000||
+        !Number.isSafeInteger(trip.duration_s)||trip.duration_s<1||trip.duration_s>86400||
+        (trip.fuel_ml!==null&&(!Number.isSafeInteger(trip.fuel_ml)||trip.fuel_ml<0||trip.fuel_ml>10000000))||
+        readI64_(trip.payout)===null||compareInt_(readI64_(trip.payout),'0')<0||
+        typeof trip.cargo!=='string'||trip.cargo.length>128)return {ok:false,error:'invalid_change'};
     }
     const change = {
       entity: item.entity, id: item.id.toLowerCase(), base: item.base,
@@ -340,7 +601,7 @@ function verifyV8Compatibility() {
   console.log('PASS Apps Script V8: точная арифметика, FIFO, комиссия и сравнение рейтингов.');
 }
 
-function pull_(log, owner, after, rentalSync) {
+function pull_(log, owner, after, rentalSync, farmTripSync) {
   if (!Number.isSafeInteger(after) || after < 0) {
     return { ok: false, error: 'invalid_cursor' };
   }
@@ -353,6 +614,7 @@ function pull_(log, owner, after, rentalSync) {
     if (row[0] === owner) {
       let changes = JSON.parse(row[3]);
       if (!rentalSync) changes = changes.filter(change => !RENTAL_ENTITIES.has(change.entity));
+      if(!farmTripSync)changes=changes.filter(change=>change.entity!=='farmTrips');
       if (changes.length) batches.push({ revision: after + offset + 1, batch: row[1], changes });
     }
   });
@@ -465,7 +727,7 @@ function publicGoals_(entities, progressBalance) {
         : Number(multiplyDivide_(current, '100', price));
     }
     result.push({
-      id: item.id, title: data.name.slice(0, 160), main: data.main === true, percent,
+      id: item.id, title: data.name.slice(0, 160), main: data.main === true, percent, target:compareInt_(price,'0')>0?price:null,
       photo: data.public_photo === true && !!photo && photo.entity === 'goal'
         && typeof photo.media_id === 'string' && data.public_media === photo.media_id,
     });

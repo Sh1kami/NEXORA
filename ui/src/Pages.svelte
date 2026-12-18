@@ -1,12 +1,14 @@
 <script lang="ts">
   import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Archive, Boxes, ChevronLeft, ChevronRight, Clock, Filter, Image, MoreHorizontal, Plus, RefreshCw, Search, Target, Trophy, UserRound, Wallet } from 'lucide-svelte';
-  import { api, amount, date, duration, kinds, message, money, net, progress, servers, signed, type Day, type Money, type Row, type Workspace } from './api';
+  import { api, amount, date, duration, kinds, message, money, net, progress, servers, signed, type Day, type Farm, type Money, type Row, type Workspace } from './api';
   import * as forms from './forms';
   import type { FormSpec } from './forms';
   import Chart from './Chart.svelte';
   import { type ChartMetric } from './chart';
   import Photo from './Photo.svelte';
   import Listing from './Listing.svelte';
+  import SharedGoals from './SharedGoals.svelte';
+  import FarmCapture from './FarmCapture.svelte';
   import { tr, type Locale } from './i18n';
   let listing=$state<{card:string;title:string}|null>(null);
 
@@ -30,7 +32,7 @@
   let publicPhoto=$state<string|null>(null);
   let publicPhotoError=$state('');
   let photoDialog=$state<HTMLDialogElement>();
-  type Player={nickname:string;server:string;static_id?:string|null;stats:Record<string,string>;goals:{id:string;title:string;percent:number|null;photo:boolean}[];last_work:string|null;last_sync:number|null};
+  type Player={nickname:string;server:string;static_id?:string|null;stats:Record<string,string>;goals:{id:string;title:string;percent:number|null;photo:boolean;target?:string|null}[];last_work:string|null;last_sync:number|null};
   let players=$state<Player[]>([]);
   let directoryMore=$state(false);
   let directoryPage=$state(0);
@@ -104,6 +106,12 @@
     publicPhotoError='';
     try{publicPhoto=await api.cloud('public-image',{nickname,id});photoDialog?.showModal()}catch(cause){publicPhotoError=message(cause)}
   }
+  function copyGoal(goal:Player['goals'][number]){
+    if(!goal.target)return;
+    profileDialog?.close();
+    const spec=forms.goal(w);
+    open({...spec,values:{title:goal.title,amount:goal.target,enabled:false}});
+  }
   function report(name:string,description:string,values:FormSpec['values'],title:string,danger=false){open(forms.confirm(name,title,description,values,danger))}
   function useExisting(name:string,id:string,title:string){
     open({name,title,fields:[{key:'entry',label:'UUID проводки',placeholder:'Идентификатор из истории'}],values:{id}});
@@ -138,6 +146,7 @@
       </article>
     {:else}{@render empty(Target,archive?'Архив пока пуст':'Пока нет целей',archive?'Архивные цели появятся здесь.':'Добавь то, на что хочешь накопить.')}{/each}
   </div>
+  {#if !archive}<SharedGoals {locale} connected={w.cloudActive}/>{/if}
 {:else if page==='trade'||page==='stock'}
   {@render heading(page==='stock'?'Склад':'Перекуп',page==='stock'?'Партии, остатки и фотографии товаров.':'Управляй сделками без лишних действий.')}
   <div class="actions page-actions"><button class="secondary" onclick={()=>open(forms.stock(w,false))}><Plus size={18}/> Покупка</button>
@@ -209,13 +218,15 @@
         <button class="secondary" onclick={()=>open(forms.editFarm(item))}>Изменить</button>
         <button class="secondary" onclick={()=>useExisting('farm-link',item.id,'Привязать операцию к фарму')}>Привязать операцию</button>
         <button class="text-button" onclick={()=>report('farm-state','Отменить игровую сессию?',{id:item.id,state:'3'},'Отменить сессию',true)}>Отменить</button></div>
+      {@render tripDetails(item)}
       {/if}
     </article>
   {:else}{@render empty(Clock,'Активной сессии нет','Начни сессию, чтобы видеть время и доход в час.')}{/each}
+  <FarmCapture {w} {locale}/>
   <h2 class="section-title">Недавние сессии</h2>
   {#each w.farm.filter(item=>item.state==='Finished'||item.state==='Cancelled') as item (item.id)}
-    <article class="glass list-row"><strong class="item-body">{item.title}</strong><span class="muted">{duration(item.active_seconds)}</span>
-      <strong class={Number(item.net)<0?'negative':'positive'}>{signed(item.net)}</strong><button class="icon-button" aria-label="Изменить сессию" onclick={()=>open(forms.editFarm(item))}><MoreHorizontal size={20}/></button></article>
+    <article class="glass card"><div class="between"><strong>{item.title}</strong><span class="muted">{duration(item.active_seconds)}</span>
+      <strong class={Number(item.net)<0?'negative':'positive'}>{signed(item.net)}</strong><button class="icon-button" aria-label="Изменить сессию" onclick={()=>open(forms.editFarm(item))}><MoreHorizontal size={20}/></button></div>{@render tripDetails(item)}</article>
   {:else}<p class="muted">Завершённые сессии появятся здесь.</p>{/each}
 {:else if page==='accounts'}
   {@render heading('Счета','Все деньги в одном месте.')}
@@ -361,7 +372,10 @@
         {#each Object.entries(player.stats) as [key,value]}<div class="player-detail between"><span>{statNames[key]?t(statNames[key]):key}</span><strong>{statValue(key,value)}</strong></div>{/each}
         {#if player.last_work}<div class="player-detail between"><span>{t('lastWork')}</span><strong>{player.last_work}</strong></div>{/if}
         {#if player.last_sync}<div class="player-detail between"><span>{t('lastSync')}</span><time>{new Date(player.last_sync*1000).toLocaleString(locale)}</time></div>{/if}
-        {#each player.goals as goal}<div class="player-detail between"><span>{goal.title}{goal.percent==null?'':' · '+goal.percent+'%'}</span>{#if goal.photo}<button class="icon-button" aria-label={t('goalPhoto')} onclick={()=>showPublic(player.nickname,goal.id)}><Image size={18}/></button>{/if}</div>{/each}
+        {#each player.goals as goal}<div class="player-detail between"><span>{goal.title}{goal.percent==null?'':' · '+goal.percent+'%'}</span>
+          <div class="actions">{#if goal.target}<button class="secondary" onclick={()=>copyGoal(goal)}>{t('copyGoal')}</button>{/if}
+          {#if goal.photo}<button class="icon-button" aria-label={t('goalPhoto')} onclick={()=>showPublic(player.nickname,goal.id)}><Image size={18}/></button>{/if}</div>
+        </div>{/each}
         {#if !Object.keys(player.stats).length&&!player.goals.length&&!player.last_work&&!player.last_sync}<p class="muted">{t('privatePlayer')}</p>{/if}
         {#if publicPhotoError}<p class="notice error" role="alert">{publicPhotoError}</p>{/if}
       </div>
@@ -379,3 +393,17 @@
   </div>
 {/snippet}
 {#snippet metric(label:string,value:Money,color:string)}<div><p class="muted">{label}</p><strong class={color}>{money(value)}</strong></div>{/snippet}
+{#snippet tripDetails(item:Farm)}
+  {#if item.trips?.length}
+    {@const trips=item.trips}
+    <details class="disclosure">
+      <summary>{t('farmTrips')} · {trips.length} · {trips.reduce((total,trip)=>total+trip.distance_m,0)/1000} km · {money(trips.reduce((total,trip)=>total+amount(trip.payout),0n))}</summary>
+      <div class="stack">{#each trips as trip (trip.id)}
+        <div class="row-detail">
+          <div class="between"><span>{trip.cargo||t('farmTrips')}</span><strong class="positive">{money(trip.payout)}</strong></div>
+          <p class="muted">{t('farmDistance')} {trip.distance_m/1000} km · {duration(trip.duration_s)}{trip.fuel_ml==null?'':' · '+t('farmFuel')+' '+trip.fuel_ml/1000+' L'}</p>
+        </div>
+      {/each}</div>
+    </details>
+  {/if}
+{/snippet}

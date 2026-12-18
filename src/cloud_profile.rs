@@ -3,6 +3,7 @@ use uuid::Uuid;
 
 use crate::cloud::{parse_endpoint, Api, CloudError, Identity, Result, Secret};
 use crate::Ledger;
+use base64::{engine::general_purpose::STANDARD, Engine};
 
 #[derive(Clone)]
 pub struct CloudProfile {
@@ -19,10 +20,55 @@ pub(crate) struct CloudCredentials {
 }
 
 impl Ledger {
+    pub(crate) fn cloud_api(&self, endpoint: &str) -> Result<Api> {
+        let configured =
+            option_env!("NEXORA_CLOUD_ENDPOINT").and_then(|value| parse_endpoint(value).ok());
+        if configured.as_ref() != Some(&parse_endpoint(endpoint)?) {
+            return Api::new(endpoint);
+        }
+        let token = self
+            .local_setting("google_identity_token")?
+            .filter(|value| !value.is_empty())
+            .map(|sealed| -> Result<_> {
+                let bytes = STANDARD
+                    .decode(sealed)
+                    .map_err(|_| CloudError::Credential)?;
+                let plain = zeroize::Zeroizing::new(
+                    crate::vault::unprotect(&bytes).map_err(|_| CloudError::Credential)?,
+                );
+                let value = std::str::from_utf8(&plain).map_err(|_| CloudError::Credential)?;
+                Ok(zeroize::Zeroizing::new(value.to_owned()))
+            })
+            .transpose()?;
+        Ok(Api::new(endpoint)?.with_google_token(token))
+    }
+    pub fn verify_cloud_account_deletion(&self) -> Result<bool> {
+        let auth = self.cloud_credentials()?.ok_or(CloudError::Credential)?;
+        auth.profile.owner.ok_or(CloudError::Credential)?;
+        if self.cloud_key_change_pending()? {
+            return Err(CloudError::KeyChangePending);
+        }
+        self.cloud_api(&auth.profile.endpoint)?
+            .account_deletion_available()
+    }
+
+    pub fn delete_cloud_account(&self) -> Result<()> {
+        let auth = self.cloud_credentials()?.ok_or(CloudError::Credential)?;
+        let owner = auth.profile.owner.ok_or(CloudError::Credential)?;
+        if self.cloud_key_change_pending()? {
+            return Err(CloudError::KeyChangePending);
+        }
+        self.cloud_api(&auth.profile.endpoint)?.delete_account(
+            &auth.profile.nickname,
+            &auth.secret,
+            owner,
+        )
+    }
+
     pub fn request_ai_grant(&self, body_hash: &str) -> Result<zeroize::Zeroizing<String>> {
         let auth = self.cloud_credentials()?.ok_or(CloudError::Credential)?;
         let owner = auth.profile.owner.ok_or(CloudError::Credential)?;
-        Api::new(&auth.profile.endpoint)?.ai_grant(
+        self.cloud_api(&auth.profile.endpoint)?.ai_grant(
             &auth.profile.nickname,
             &auth.secret,
             owner,
@@ -44,7 +90,7 @@ impl Ledger {
             if self.cloud_key_change_pending()? {
                 return Err(CloudError::KeyChangePending);
             }
-            let identity = Api::new(&auth.profile.endpoint)?.rename_profile(
+            let identity = self.cloud_api(&auth.profile.endpoint)?.rename_profile(
                 &auth.profile.nickname,
                 &auth.secret,
                 owner,
@@ -150,8 +196,9 @@ impl Ledger {
             return Ok(());
         }
         let owner = auth.profile.owner.ok_or(CloudError::ProfileAlreadyBound)?;
-        let remote =
-            Api::new(endpoint.as_str())?.authenticate(&auth.profile.nickname, &auth.secret)?;
+        let remote = self
+            .cloud_api(endpoint.as_str())?
+            .authenticate(&auth.profile.nickname, &auth.secret)?;
         if remote.owner != owner {
             return Err(CloudError::Unauthorized);
         }
@@ -196,7 +243,7 @@ impl Ledger {
                 params![sealed, owner.to_string()],
             )?;
         }
-        let api = Api::new(&auth.profile.endpoint)?;
+        let api = self.cloud_api(&auth.profile.endpoint)?;
         self.resume_cloud_key_change(&api, &auth)?;
         Ok(())
     }

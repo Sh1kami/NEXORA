@@ -21,8 +21,10 @@ test('entire Apps Script uses the ES2018 syntax baseline and avoids unsupported 
     'Buffer', 'window', 'document', 'navigator', 'fetch', 'URL', 'URLSearchParams',
     'TextEncoder', 'TextDecoder', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval'
   ]);
-  for (const token of tokens) {
+  for (const [index,token] of tokens.entries()) {
     if (token.type === tokTypes.name) {
+      // UrlFetchApp.fetch is a native Apps Script service, unlike the browser global.
+      if(token.value==='fetch'&&tokens[index-1]?.type===tokTypes.dot&&tokens[index-2]?.value==='UrlFetchApp')continue;
       assert.ok(!unsupported.has(token.value), `Unsupported identifier ${token.value} at line ${token.loc.start.line}`);
     }
   }

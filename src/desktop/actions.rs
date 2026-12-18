@@ -87,6 +87,9 @@ pub async fn action(
     data: Value,
 ) -> Result<Value> {
     let state = state.inner().clone();
+    let update_farm_widget = name == "farm-start" && data["showWidget"].is_boolean();
+    let widget_state = update_farm_widget.then(|| state.clone());
+    let appearance_changed = name == "preference" && data["key"].as_str().is_some_and(|key| key.starts_with("ui_") || key == "widgets_layout" || key == "widget_goal");
     let notify = !matches!(
         name.as_str(),
         "advanced"
@@ -106,6 +109,13 @@ pub async fn action(
     .await?;
     if notify {
         let _ = app.emit("nexora-refresh", ());
+    }
+    if appearance_changed {
+        let _ = app.emit("nexora-appearance-changed", ());
+    }
+    if let Some(state) = widget_state {
+        super::native::apply_farm_widget(&app, &state);
+        let _ = app.emit("nexora-widgets-changed", ());
     }
     Ok(result)
 }
@@ -209,6 +219,13 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                 "ui_backdrop_strength",
                 "ui_theme",
                 "ui_background",
+                "ui_custom_from",
+                "ui_custom_to",
+                "ui_custom_surface",
+                "ui_custom_accent",
+                "ui_glow_color",
+                "ui_neon",
+                "ui_neon_animation",
                 "ui_window_opacity",
                 "updates_start",
                 "updates_background",
@@ -229,13 +246,16 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
             }
             let value = text_at("value");
             let allowed = match key {
-                "ui_theme" => matches!(value, "violet" | "ocean" | "forest" | "ember"),
+                "ui_theme" => matches!(value, "violet" | "ocean" | "forest" | "ember" | "oled" | "graphite" | "custom"),
                 "ui_background" => matches!(value, "gradient" | "solid"),
                 "ui_window_opacity" => value
                     .parse::<u8>()
                     .is_ok_and(|value| value <= 100),
                 "ui_glass_blur" | "ui_backdrop_strength" => value.parse::<u8>().is_ok_and(|value| value <= 100),
                 "ui_glass_adaptive" | "ui_glass_system_blur" => matches!(value, "0" | "1"),
+                "ui_neon" | "ui_neon_animation" => matches!(value,"0"|"1"),
+                "ui_custom_from" | "ui_custom_to" | "ui_custom_surface" | "ui_custom_accent" | "ui_glow_color" =>
+                    value.len()==7 && value.starts_with('#') && value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit),
                 _ => true,
             };
             if !allowed {
@@ -496,6 +516,13 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                 .map_err(err)?;
         }
         "farm-start" => {
+            if data["favorite"].as_bool() == Some(true) {
+                if title.is_empty() || title.chars().count() > 128 { return Err("Проверьте название работы".into()); }
+                ledger.set_local_setting("favorite_farm", title).map_err(err)?;
+            }
+            if let Some(show) = data["showWidget"].as_bool() {
+                super::native::set_farm_widget(ledger, show)?;
+            }
             return ledger
                 .start_farm(server, account.unwrap_or_default(), title, now())
                 .map(|id| json!(id))

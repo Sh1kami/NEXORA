@@ -6,6 +6,9 @@ mod install;
 mod paths;
 #[path = "../updater/release.rs"]
 mod release;
+#[cfg(windows)]
+#[path = "../desktop/backdrop.rs"]
+mod backdrop;
 
 use serde_json::{json, Value};
 use std::{
@@ -78,10 +81,40 @@ struct Ui {
 #[tauri::command]
 fn updater_info(state: tauri::State<'_, Ui>) -> Value {
     let o = &state.options;
+    let mut appearance = json!({});
+    if let Ok(path) = paths::data(&o.root) {
+        if let Ok(db) = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
+            for key in ["ui_theme", "ui_background", "ui_window_opacity", "ui_glass_blur", "ui_backdrop_strength",
+                "ui_glass_system_blur", "ui_experimental_glass", "ui_custom_from", "ui_custom_to", "ui_custom_surface", "ui_custom_accent", "ui_glow_color",
+                "ui_neon", "ui_neon_animation", "ui_effects", "ui_reduced_motion"] {
+                if let Ok(value) = db.query_row("SELECT value FROM local_settings WHERE key=?1", [key], |row| row.get::<_, String>(0)) {
+                    appearance[key] = json!(value);
+                }
+            }
+        }
+    }
     json!({"current_version": o.current, "preview": o.preview,
         "automatic":o.has("--install") || o.has("--repair") || o.has("--self-update"),
-        "repair":o.has("--repair"),"classic":o.has("--classic"),"reduced":o.has("--reduce-motion"),
-        "effects":if o.has("--minimal") {"minimal"} else if o.has("--high") {"high"} else {"balanced"}})
+        "repair":o.has("--repair"),"classic":o.has("--classic")||appearance["ui_experimental_glass"]=="0",
+        "reduced":o.has("--reduce-motion")||appearance["ui_reduced_motion"]=="1",
+        "effects":if o.has("--minimal") {"minimal"} else if o.has("--high") {"high"} else {appearance["ui_effects"].as_str().filter(|value|matches!(*value,"minimal"|"balanced"|"high")).unwrap_or("balanced")},
+        "appearance":appearance})
+}
+
+#[tauri::command]
+async fn updater_backdrop(window: tauri::WebviewWindow, strength: u8) -> Result<(), String> {
+    if strength > 100 { return Err("Некорректная интенсивность размытия".into()); }
+    #[cfg(windows)]
+    {
+        let set_window = window.clone();
+        let (reply,result)=std::sync::mpsc::sync_channel(1);
+        window.run_on_main_thread(move || {
+            let _ = reply.send(backdrop::set(&set_window,strength));
+        }).map_err(|error| error.to_string())?;
+        tauri::async_runtime::spawn_blocking(move||result.recv_timeout(std::time::Duration::from_secs(3)).map_err(|error|error.to_string()))
+            .await.map_err(|error|error.to_string())???;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -249,6 +282,10 @@ fn real_main() -> Result<(), String> {
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(windows)]
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                backdrop::remove(window.label());
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<Ui>();
                 if let Ok(active) = state.active.lock() {
@@ -261,6 +298,7 @@ fn real_main() -> Result<(), String> {
         })
         .invoke_handler(tauri::generate_handler![
             updater_info,
+            updater_backdrop,
             updater_check,
             updater_install,
             updater_cancel,

@@ -14,7 +14,7 @@ use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    cloud::{Api, CloudError, Result, Secret},
+    cloud::{CloudError, Result, Secret},
     Ledger,
 };
 
@@ -68,7 +68,7 @@ impl Ledger {
         let identity = auth.profile;
         let owner = identity.owner.ok_or(CloudError::Credential)?;
         let nickname = if validate_remote {
-            let remote = Api::new(&identity.endpoint)?.authenticate_owner(
+            let remote = self.cloud_api(&identity.endpoint)?.authenticate_owner(
                 &identity.nickname,
                 &auth.secret,
                 owner,
@@ -111,7 +111,7 @@ impl Ledger {
             return Err(CloudError::RecoveryFile);
         }
         let data = unseal(bytes, code.trim())?;
-        let api = Api::new(&data.endpoint)?;
+        let api = self.cloud_api(&data.endpoint)?;
         let secret = Secret::from_hex(Zeroizing::new(data.secret.clone()))?;
         let remote = api.authenticate_owner(&data.nickname, &secret, data.owner)?;
         if remote.owner != data.owner {

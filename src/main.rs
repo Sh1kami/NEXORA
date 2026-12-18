@@ -46,9 +46,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cloud: Arc::new(Mutex::new(())),
         game: Arc::new(AtomicBool::new(false)),
     };
+    if !probe {
+        desktop::media::finish_local_reset(&state.path)?;
+    }
     tauri::Builder::default()
         .manage(state)
         .on_window_event(|window, event| {
+            #[cfg(windows)]
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                desktop::backdrop::remove(window.label());
+            }
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     let state = window.state::<desktop::State>();
@@ -99,6 +106,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             desktop::native::setup(app.handle(), &state, tray_start)?;
+            #[cfg(windows)]
+            desktop::farm_capture::start(app.handle().clone(),state.inner().clone());
             desktop::legal::start(app.handle().clone(), state.path.clone());
             Ok(())
         })
@@ -117,6 +126,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             desktop::media::photo,
             desktop::media::preferences,
             desktop::native::native,
+            #[cfg(windows)]
+            desktop::farm_capture::farm_capture,
             updates::update_command
         ])
         .run(tauri::generate_context!())?;

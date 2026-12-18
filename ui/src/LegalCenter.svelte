@@ -21,6 +21,10 @@
   let busy=$state(false);
   let error=$state('');
   let sourceUrl=$state('');
+  let pastedTitle=$state('');
+  let pastedSection=$state('');
+  let pastedText=$state('');
+  let globalText=$state(false);
   let checking=$state(false);
   let status=$state<{checked:number;unavailable:number}>({checked:0,unavailable:0});
   async function search(input=query){
@@ -70,6 +74,14 @@
     try{await api.legal('import-thread',{url:sourceUrl});sourceUrl='';await load();}
     catch(cause){error=message(cause)}finally{checking=false;}
   }
+  async function importText(){
+    if(checking||!sourceUrl.trim()||!pastedTitle.trim()||!pastedText.trim())return;
+    checking=true;error='';
+    try{
+      await api.legal('import-text',{url:sourceUrl,title:pastedTitle,section:pastedSection,text:pastedText,allServers:globalText});
+      pastedText='';pastedTitle='';pastedSection='';await load();
+    }catch(cause){error=message(cause)}finally{checking=false;}
+  }
   onMount(()=>{
     void load();
     const stop=listen('nexora-rules-updated',()=>void load());
@@ -116,6 +128,16 @@
         <button class="secondary" type="button" disabled={checking||!sourceUrl.trim()} onclick={importThread}>{t('rulesSavedThread')}</button>
       </div>
     </form>
+    <details class="disclosure"><summary>{t('rulesPasteText')}</summary>
+      <form class="stack" onsubmit={(event)=>{event.preventDefault();void importText()}}>
+        <label for="rule-paste-url">{t('rulesThreadUrl')}</label><input id="rule-paste-url" type="url" bind:value={sourceUrl} required/>
+        <label for="rule-paste-title">{t('rulesTitle')}</label><input id="rule-paste-title" bind:value={pastedTitle} maxlength="400" required/>
+        <label for="rule-paste-section">{t('rulesSection')}</label><input id="rule-paste-section" bind:value={pastedSection} maxlength="120"/>
+        <label for="rule-paste-text">{t('rulesPasteText')}</label><textarea id="rule-paste-text" bind:value={pastedText} rows="7" maxlength="96000" required></textarea>
+        <label class="check"><input type="checkbox" bind:checked={globalText}/> {t('allServers')}</label>
+        <button class="primary" disabled={checking}>{t('rulesTrack')}</button>
+      </form>
+    </details>
     <details class="disclosure"><summary>{t('sources')}</summary>
       {#each sources as item (item.source)}
         <button class="more-link" onclick={()=>open(item.source)}><BookOpen size={16}/><span>{item.title}</span><ExternalLink size={15}/></button>

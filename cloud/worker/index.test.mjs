@@ -3,9 +3,31 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import {createHash,createHmac,randomUUID} from 'node:crypto';
 import test from 'node:test';
-import worker from './index.mjs';
+import worker, {verifyGoogleToken} from './index.mjs';
+import {generateKeyPair, exportJWK, SignJWT, createLocalJWKSet} from 'jose';
 
-function fixture(usage) {
+test('Google identity verifies RSA signature, issuer, audience, expiry and authorized party', async()=>{
+  const {publicKey,privateKey}=await generateKeyPair('RS256');
+  const key=await exportJWK(publicKey);
+  const keys=createLocalJWKSet({keys:[{...key,kid:'test',alg:'RS256'}]});
+  const audience='123.apps.googleusercontent.com';
+  const issue=(overrides={})=>new SignJWT({sub:'test-subject',azp:audience,...overrides})
+    .setProtectedHeader({alg:'RS256',kid:'test'}).setIssuer('https://accounts.google.com')
+    .setAudience(audience).setIssuedAt().setExpirationTime(overrides.exp??'2m').sign(privateKey);
+  const verified=await verifyGoogleToken(await issue(),audience,keys);
+  assert.match(verified.subject,/^[a-f0-9]{64}$/);
+  assert.equal(await verifyGoogleToken(await issue(),'other.apps.googleusercontent.com',keys),null);
+  assert.equal(await verifyGoogleToken(await issue({azp:'other.apps.googleusercontent.com'}),audience,keys),null);
+  assert.equal(await verifyGoogleToken(await issue({exp:Math.floor(Date.now()/1000)-60}),audience,keys),null);
+  const {privateKey:fake}=await generateKeyPair('RS256');
+  const forged=await new SignJWT({sub:'test-subject'}).setProtectedHeader({alg:'RS256',kid:'test'})
+    .setIssuer('https://accounts.google.com').setAudience(audience).setIssuedAt().setExpirationTime('2m').sign(fake);
+  assert.equal(await verifyGoogleToken(forged,audience,keys),null);
+  const reply=await worker.fetch(new Request('https://worker.example/google-identity',{method:'POST',body:'{}'}),{});
+  assert.equal(reply.status,401);
+});
+
+function fixture(usage, failInference = false) {
   const db = new DatabaseSync(':memory:');
   db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
   const env = {
@@ -14,6 +36,7 @@ function fixture(usage) {
       return db.prepare(sql).get(...args);
     }}; }}; }},
     AI: { async run(model, request) {
+      if (failInference) throw new Error('Fixture inference unavailable');
       assert.match(model, /glm-4\.7-flash$/);
       assert.equal(request.max_completion_tokens, 512);
       return { usage, choices: [{ message: { content: '{"answer":"Sample","citations":[1,1,999]}' } }] };
@@ -80,4 +103,23 @@ test('a signed profile grant binds the exact request and can only be used once',
   const pair=await Promise.all([app.ask('owner',app.good,token),app.ask('owner',app.good,token)]);
   assert.deepEqual(pair.map(result=>result.status).sort(),[200,409]);
   assert.equal((await app.quota()).reserved,300);
+});
+
+test('failed inference retains the worst case reservation and cannot be replayed', async (t) => {
+  const app=fixture(undefined,true);t.after(app.close);
+  const signed=app.token('fixture');
+  assert.equal((await app.ask('fixture',app.good,signed)).status,503);
+  assert.equal((await app.ask('fixture',app.good,signed)).status,409);
+  assert.equal((await app.quota()).remaining,9700);
+});
+
+test('quota remains conservative for missing, negative, or implausibly large metering', async (t) => {
+  for (const usage of [undefined,{prompt_tokens:-1,completion_tokens:42},{prompt_tokens:500000,completion_tokens:200}]) {
+    const app=fixture(usage);t.after(app.close);
+    assert.equal((await app.ask('fixture')).status,200);
+    const quota=await app.quota();
+    assert.equal(quota.reserved,300);
+    assert.equal(quota.used,0);
+    assert.equal(quota.remaining+quota.used+quota.reserved,quota.limit);
+  }
 });

@@ -29,6 +29,10 @@
     }
     error='';busy=true;
     try {
+      if(cloud){
+        const google=await api.googleDrive<{connected:boolean}>('status');
+        if(!google.connected)await api.googleDrive('connect');
+      }
       const result=await api.action<{cloud:boolean}>('onboard',{server,nickname:nick,enabled:cloud});
       await onDone();
       if(result.cloud) void api.cloud('sync').catch(()=>{});
@@ -37,7 +41,11 @@
   async function restoreProfile(event:SubmitEvent) {
     event.preventDefault();
     error='';busy=true;
-    try { await api.cloud('restore',{code});code='';await onDone(); }
+    try {
+      const google=await api.googleDrive<{connected:boolean}>('status');
+      if(!google.connected)await api.googleDrive('connect');
+      await api.cloud('restore',{code});code='';await onDone();
+    }
     catch(cause){error=message(cause)} finally{busy=false}
   }
 </script>
@@ -73,7 +81,7 @@
         <div class="input-wrap"><UserRound size={17}/><input id="nickname" bind:this={nicknameInput} bind:value={nick}
           autocomplete="nickname" maxlength="32" placeholder={t('name')} required /></div>
         {#if error}<p class="notice error" role="alert">{error}</p>{/if}
-        <button class="primary full" type="submit" disabled={busy}>{busy?t('setup'):t('start')}</button>
+        <button class="primary full" type="submit" disabled={busy||!googleAvailable}>{busy?t('setup'):t('startWithGoogle')}</button>
         <button class="text-button recovery-link" type="button" onclick={()=>{restore=true;error=''}} disabled={busy}>{t('restoreLink')}</button>
       </form>
     {/if}
