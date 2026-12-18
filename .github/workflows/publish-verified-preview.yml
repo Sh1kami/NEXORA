@@ -6,7 +6,7 @@ permissions:
   actions: read
   contents: write
 
-concurrency: nexora-preview-060rc1
+concurrency: nexora-preview-060rc4
 
 jobs:
   preview:
@@ -25,23 +25,23 @@ jobs:
       - name: Check the source of the signed package
         shell: pwsh
         run: |
-          $data=gh api repos/Sh1kami/NEXORA/actions/runs/49283096884 | ConvertFrom-Json
+          $data=gh api repos/Sh1kami/NEXORA/actions/runs/50315942530 | ConvertFrom-Json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ($data.conclusion -ne 'success' -or $data.head_sha -ne '987a681f438881d0de5c2bf35681f467949399ad' -or $data.path -ne '.github/workflows/release.yml') { throw 'Unexpected candidate workflow.' }
+          if ($data.conclusion -ne 'success' -or $data.head_sha -ne '92f198d9a1ec43f24f5504627a7fdc4f442b42c1' -or $data.path -ne '.github/workflows/release.yml') { throw 'Unexpected candidate workflow.' }
       - uses: actions/download-artifact@v4
         with:
           name: signed-release-candidate
           repository: Sh1kami/NEXORA
-          run-id: 49283096884
+          run-id: 50315942530
           github-token: ${{ github.token }}
           path: candidate
       - name: Verify the package and publish only the preview
         shell: pwsh
         run: |
-          node packaging/verify-release.mjs candidate --version 0.6.0-rc.1 --runtime
+          node packaging/verify-release.mjs candidate --version 0.6.0-rc.4 --runtime
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $tag='v0.6.0-rc.1'
-          $commit='987a681f438881d0de5c2bf35681f467949399ad'
+          $tag='v0.6.0-rc.4'
+          $commit='92f198d9a1ec43f24f5504627a7fdc4f442b42c1'
           $current=gh api "repos/Sh1kami/NEXORA/git/ref/tags/$tag" --jq .object.sha 2>$null
           if ($LASTEXITCODE) {
             gh api repos/Sh1kami/NEXORA/git/refs -f "ref=refs/tags/$tag" -f "sha=$commit" --jq .ref
