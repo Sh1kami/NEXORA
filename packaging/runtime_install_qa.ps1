@@ -22,11 +22,21 @@ function Invoke-Button([string]$Name,[int]$Seconds) {
     $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
+function Write-UiState {
+    foreach ($item in $window.FindAll($scope,[System.Windows.Automation.Condition]::TrueCondition)) {
+        $name=$item.Current.Name
+        if ($name) { Write-Output ("UI: {0} [{1}] enabled={2}" -f $name,$item.Current.ControlType.ProgrammaticName,$item.Current.IsEnabled) }
+    }
+}
+
 Invoke-Button 'NEXORA AI' 40
 $combined=$false
 if (-not (Test-Path -LiteralPath $RuntimePath)) {
-    try { Invoke-Button 'Установить локальный ИИ' 20; $combined=$true }
-    catch { Invoke-Button 'Скачать Ollama' 45 }
+    try { $null=Wait-Element 'Установить локальный ИИ' 45; Invoke-Button 'Установить локальный ИИ' 30; $combined=$true }
+    catch {
+        Write-UiState
+        try { Invoke-Button 'Скачать Ollama' 15 } catch { throw 'Neither managed installation button was enabled.' }
+    }
     $until=[DateTime]::UtcNow.AddMinutes(9)
     while (-not (Test-Path -LiteralPath $RuntimePath)) {
         if ([DateTime]::UtcNow -gt $until) { throw 'Verified Ollama runtime installation timed out.' }

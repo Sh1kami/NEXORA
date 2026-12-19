@@ -326,10 +326,14 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
       assert.equal(civil.sources[0].section,'ГК · 21');
     }
     await navigate('NEXORA AI');
-    await page.getByText('Qwen2.5',{exact:true}).waitFor();
+    await page.getByRole('combobox').first().waitFor();
     await page.getByRole('button',{name:'Обновить статус'}).waitFor();
     await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='Обновить статус'&&!button.disabled));
-    const emit=(event,payload)=>command('plugin:event|emit',{event,payload});
+    const emit=(event,payload)=>page.evaluate(({event,payload})=>{
+      const listeners=window.__internal_unstable_listeners_object_id__[event];
+      if(!listeners)throw new Error('Missing native event listener: '+event);
+      window.__internal_unstable_listeners_function_id__({event,payload},Object.getOwnPropertyNames(listeners).map(Number));
+    },{event,payload});
     await emit('nexora-ai-download',{status:'aiDownloadModel',completed:500000000,total:1000000000,transferred:500000000});
     await page.getByText('50%',{exact:true}).waitFor();
     await page.waitForTimeout(650);
@@ -366,6 +370,14 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     const widget=await widgetEvent;
     await widget.getByText('Баланс',{exact:true}).waitFor();
     await capture(widget,'window-balance');
+    const sizeBefore=await widget.evaluate(()=>({width:innerWidth,height:innerHeight}));
+    await page.getByLabel('Размер виджета').selectOption('1.3');
+    await widget.waitForFunction(before=>innerWidth>=before.width*1.25&&innerHeight>=before.height*1.25,sizeBefore);
+    await page.getByRole('checkbox',{name:'Фон виджета'}).uncheck();
+    await page.getByRole('checkbox',{name:'Обводка без фона'}).check();
+    await widget.locator('.widget-outline-only').waitFor();
+    assert.equal(await widget.locator('.widget-outline-only').evaluate(node=>getComputedStyle(node).backgroundColor),'rgba(0, 0, 0, 0)');
+    await capture(widget,'window-balance-outline');
     const quickEvent=context.waitForEvent('page');
     await command('native',{name:'quick',data:{}});
     const quick=await quickEvent;

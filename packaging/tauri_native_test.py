@@ -58,6 +58,7 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
             if mode=='auxiliary':
                 for title in ('NEXORA · Баланс','NEXORA · Быстрое меню'):
                     smoke.assert_auxiliary(windows[title])
+                assert not smoke.window_style(windows['NEXORA · Баланс'],-16)&0x00040000, 'Widget retains a manual resize frame'
                 smoke.verify_backdrops(desktop,windows['NEXORA · Быстрое меню'])
                 smoke.check(smoke.post_message(windows['NEXORA · Быстрое меню'],0x0010,0,0))
                 deadline=time.monotonic()+4
