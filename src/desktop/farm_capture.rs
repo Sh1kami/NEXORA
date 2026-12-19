@@ -7,7 +7,7 @@ use std::{
     sync::{atomic::Ordering, Mutex},
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use windows::{
     Globalization::Language,
     Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap},
@@ -18,7 +18,8 @@ use windows_sys::Win32::{
     Foundation::CloseHandle,
     Graphics::Gdi::{
         BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-        SelectObject, StretchBlt, BITMAPINFO, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
+        SelectObject, StretchBlt, GetMonitorInfoW, MonitorFromWindow, MONITORINFO,
+        MONITOR_DEFAULTTONULL, BITMAPINFO, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
     },
     System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -77,6 +78,26 @@ fn virtual_screen() -> Region {
             height: GetSystemMetrics(SM_CYVIRTUALSCREEN).max(0) as u32,
         }
     }
+}
+
+fn foreground_monitor() -> Option<Region> {
+    unsafe {
+        let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONULL);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        let r = info.rcMonitor;
+        Some(Region { x: r.left, y: r.top, width: (r.right-r.left) as u32, height: (r.bottom-r.top) as u32 })
+    }
+}
+
+fn centered_report(monitor: Region) -> Region {
+    let width = (monitor.height * 45 / 100).min(monitor.width).min(1920);
+    let height = (monitor.height * 52 / 100).min(1600);
+    Region { x: monitor.x + ((monitor.width-width)/2) as i32,
+        y: monitor.y + ((monitor.height-height)/2) as i32, width, height }
 }
 
 fn contains(parent: Region, region: Region) -> bool {
@@ -315,31 +336,32 @@ fn thousandths(line: &str) -> Option<i64> {
 }
 
 fn trip_time(line: &str) -> Option<i64> {
+    let line=line.trim().strip_prefix("время").unwrap_or(line.trim()).trim_start_matches([':', '.', ' ']);
     let mut number = String::new();
     let mut total = 0_i64;
-    let mut found = false;
+    let mut previous_unit=86401;
     for letter in line.chars() {
         if letter.is_ascii_digit() {
             number.push(letter);
             continue;
         }
-        if number.is_empty() || letter.is_whitespace() {
+        if letter.is_whitespace() {
             continue;
         }
         let unit = match letter {
             'ч' | 'h' => 3600,
             'м' | 'm' => 60,
             'с' | 'c' | 's' => 1,
-            _ => {
-                number.clear();
-                continue;
-            }
+            _ => return None,
         };
-        total = total.checked_add(number.parse::<i64>().ok()?.checked_mul(unit)?)?;
-        found = true;
+        if unit>=previous_unit || number.is_empty(){return None;}
+        let value=number.parse::<i64>().ok()?;
+        if previous_unit!=86401 && value>=previous_unit/unit{return None;}
+        total = total.checked_add(value.checked_mul(unit)?)?;
+        previous_unit=unit;
         number.clear();
     }
-    found
+    (previous_unit!=86401 && number.is_empty())
         .then_some(total)
         .filter(|value| *value > 0 && *value <= 86400)
 }
@@ -468,12 +490,18 @@ fn recognize_report(
     numeric: &OcrEngine,
     image: &image::DynamicImage,
 ) -> Result<Option<nexora::TripReport>> {
-    let rows = image_rows(engine, image, 2.0)?;
+    let mut rows = image_rows(engine, image, 2.0)?;
     if !rows.iter().any(|row| {
         let row = row.to_lowercase();
         row.contains("заказ") && row.contains("доставлен")
     }) {
         return Ok(None);
+    }
+    let times=field_text(numeric,image,[0.70,0.233,0.27,0.062])?;
+    if let Some(duration)=confirmed_field(&times,|text|trip_time(&text.to_lowercase())) {
+        if let Some(time)=rows.iter_mut().find(|row| {
+            let lower=row.to_lowercase();lower.starts_with("время")&&!lower.contains("доставки")
+        }){*time=format!("Время: {duration} с");}
     }
     if let Some(mut report) = parse_report(&rows) {
         if report.fuel_ml.is_none() {
@@ -485,7 +513,7 @@ fn recognize_report(
     // The Majestic report uses fixed relative positions for the four values.
     // Only use these narrow crops after confirming its title.
     let distance = field_text(engine, image, [0.35, 0.187, 0.62, 0.052])?;
-    let duration = field_text(numeric, image, [0.70, 0.233, 0.27, 0.052])?;
+    let duration = field_text(numeric, image, [0.70, 0.233, 0.27, 0.062])?;
     let fuel = field_text(engine, image, [0.35, 0.275, 0.62, 0.055])?;
     let payout = field_text(numeric, image, [0.755, 0.660, 0.22, 0.055])?;
     let (Some(distance_m), Some(duration_s), Some(payout)) = (
@@ -528,7 +556,15 @@ fn capture_report(
     numeric: &OcrEngine,
     region: Region,
 ) -> Result<Option<nexora::TripReport>> {
-    recognize_report(engine, numeric, &region_image(region)?)
+    let image = region_image(region)?;
+    let header = image.crop_imm(0, 0, image.width(), (image.height()/4).max(1));
+    if !image_rows(engine, &header, 1.5)?.iter().any(|row| {
+        let row = row.to_lowercase();
+        row.contains("заказ") && row.contains("доставлен")
+    }) {
+        return Ok(None);
+    }
+    recognize_report(engine, numeric, &image)
 }
 
 fn foreground_game(names: &str) -> bool {
@@ -569,17 +605,27 @@ fn config(ledger: &nexora::Ledger, server: &str) -> Result<Config> {
 
 #[tauri::command]
 pub async fn farm_capture(
+    app: AppHandle,
     state: tauri::State<'_, State>,
     name: String,
     data: Value,
 ) -> Result<Value> {
     let state = state.inner().clone();
-    blocking(move||{
+    let preview = name == "preview";
+    let hidden = if preview {
+        app.webview_windows().into_values().filter(|window| {
+            window.is_visible().unwrap_or(false) && window.hide().is_ok()
+        }).collect::<Vec<_>>()
+    } else { Vec::new() };
+    let result=blocking(move||{
         if name=="preview"{
             std::thread::sleep(Duration::from_secs(3));
-            let region=virtual_screen();
+            let ledger=open(&state.path)?;
+            let names=setting(&ledger,"game_processes")?.unwrap_or_else(||crate::game_monitor::GAME_PROCESSES.into());
+            if !foreground_game(&names){return Err("Переключитесь на окно GTA перед снимком".into());}
+            let region=foreground_monitor().ok_or("Экран GTA недоступен")?;
             if region.width==0||region.height==0{return Err("Экран недоступен".into());}
-            let factor=(1500.0/f64::from(region.width.max(region.height))).min(1.0);
+            let factor=(2048.0/f64::from(region.width.max(region.height))).min(1.0);
             let width=(f64::from(region.width)*factor).round() as u32;
             let height=(f64::from(region.height)*factor).round() as u32;
             let mut pixels=capture(region,width,height)?;
@@ -612,7 +658,7 @@ pub async fn farm_capture(
                 let session=data["session"].as_str().unwrap_or("");
                 if !session.is_empty(){
                     let settings=config(&ledger,&server)?;
-                    if settings.slots.is_empty()&&settings.report_region.is_none(){return Err("Сначала выберите область HUD или отчёта".into());}
+                    if settings.slots.is_empty()&&settings.report_region.is_none()&&!settings.delivery{return Err("Сначала выберите область HUD или отчёта".into());}
                     if !ledger.farm_sessions(&server,super::now()).map_err(err)?.iter().any(|item|item.id==session&&item.state==nexora::FarmState::Running){
                         return Err("Запустите сессию фарма".into());
                     }
@@ -623,7 +669,13 @@ pub async fn farm_capture(
             }
             _=>Err("Неизвестное действие автоучёта".into()),
         }
-    }).await
+    }).await;
+    let mut main=None;
+    for window in hidden {
+        if window.label()=="main" {main=Some(window);} else {let _=window.show();}
+    }
+    if let Some(window)=main {let _=window.show();let _=window.set_focus();}
+    result
 }
 
 #[derive(Default)]
@@ -647,7 +699,6 @@ pub fn start(app: AppHandle, state: State) {
         let mut numeric_engine = None;
         let mut refresh = Instant::now();
         let mut sample = Instant::now();
-        let mut delivery_until = Instant::now();
         let mut report_sample = Instant::now();
         let mut report_candidate = None::<nexora::TripReport>;
         let mut report_repeats = 0u8;
@@ -694,7 +745,7 @@ pub fn start(app: AppHandle, state: State) {
                     let generation =
                         setting(&ledger, "farm_capture_generation")?.unwrap_or_default();
                     let settings = config(&ledger, &server)?;
-                    if settings.slots.is_empty() && settings.report_region.is_none() {
+                    if settings.slots.is_empty() && settings.report_region.is_none() && !settings.delivery {
                         return Err("Области HUD не настроены".into());
                     }
                     Ok((server, current.id, generation, settings))
@@ -709,7 +760,6 @@ pub fn start(app: AppHandle, state: State) {
                         .unwrap_or_default();
                     previous = active;
                     sample = Instant::now();
-                    delivery_until = Instant::now();
                     report_candidate = None;
                     report_latched = None;
                     report_repeats = 0;
@@ -730,34 +780,26 @@ pub fn start(app: AppHandle, state: State) {
                 continue;
             };
             if !foreground_game(&names) {
-                readers
-                    .iter_mut()
-                    .for_each(|reader| *reader = Reader::default());
+                for reader in &mut readers {
+                    reader.candidate=None;
+                    reader.repeats=0;
+                }
                 key_down = false;
                 continue;
             }
             if settings.delivery || settings.report_region.is_some() {
                 let down = unsafe { GetAsyncKeyState(0x45) } < 0;
                 if down && !key_down {
-                    delivery_until = Instant::now() + Duration::from_secs(60);
-                    report_candidate = None;
-                    report_repeats = 0;
+                    sample = Instant::now() - Duration::from_secs(settings.interval);
                     report_sample = Instant::now() - Duration::from_secs(2);
                 }
                 key_down = down;
             }
             let balance_due = !settings.slots.is_empty()
-                && sample.elapsed() >= Duration::from_secs(settings.interval)
-                && (!settings.delivery
-                    || Instant::now() <= delivery_until
-                    || readers
-                        .iter()
-                        .any(|reader| !reader.initialized && !reader.blocked));
-            let report_due = settings.report_region.is_some()
-                && report_sample.elapsed() >= Duration::from_secs(2)
-                && (Instant::now() <= delivery_until
-                    || (report_latched.is_some()
-                        && Instant::now() <= delivery_until + Duration::from_secs(15)));
+                && sample.elapsed() >= Duration::from_secs(settings.interval);
+            let report_region = settings.report_region.or_else(||settings.delivery.then(foreground_monitor).flatten().map(centered_report));
+            let report_due = report_region.is_some()
+                && report_sample.elapsed() >= Duration::from_secs(2);
             if !balance_due && !report_due {
                 continue;
             }
@@ -833,7 +875,7 @@ pub fn start(app: AppHandle, state: State) {
             }
             if report_due {
                 report_sample = Instant::now();
-                if let Some(region) = settings.report_region {
+                if let Some(region) = report_region {
                     match capture_report(engine, numeric, region) {
                         Ok(Some(report)) => {
                             absent = 0;
@@ -844,8 +886,7 @@ pub fn start(app: AppHandle, state: State) {
                                 report_repeats = 1;
                             }
                             if report_repeats >= 2
-                                && report_latched.as_ref() != Some(&report)
-                                && Instant::now() <= delivery_until
+                                && report_latched.is_none()
                             {
                                 match open(&state.path).and_then(|mut ledger| {
                                     ledger
@@ -1007,4 +1048,13 @@ fn recognizes_supplied_majestic_screenshots() {
             .and_then(|line| parse_balance(line)),
         Some(2952753)
     );
+    if let Ok(path)=std::env::var("NEXORA_CONTROLLER_REPORT_QA") {
+        let full=image::open(path).unwrap();
+        let region=centered_report(Region{x:0,y:0,width:full.width(),height:full.height()});
+        let panel=full.crop_imm(region.x as u32,region.y as u32,region.width,region.height);
+        println!("Controller report rows: {:?}",image_rows(&engine,&panel,2.0).unwrap());
+        println!("Controller time: {:?}",field_text(&numeric,&panel,[0.70,0.233,0.27,0.062]).unwrap());
+        let trip=recognize_report(&engine,&numeric,&panel).unwrap().expect("Centered controller delivery report");
+        assert_eq!((trip.distance_m,trip.duration_s,trip.payout),(11000,405,8506));
+    }
 }

@@ -19,6 +19,7 @@
   let opacity=$state(.95);
   let scale=$state(1);
   let background=$state(true);
+  let outline=$state(false);
   let preferredAccount=$derived(w.accounts.find(account=>account.id===w.lastAccount)??w.accounts[0]);
   let farm=$derived(w.farm.find(s=>s.state==='Running')??w.farm.find(s=>s.state==='Paused'));
   let goal=$derived(w.goals.find(g=>g.id===preferredGoal&&!g.archived&&!g.completed)??w.goals.find(g=>g.main&&!g.archived&&!g.completed)??w.goals.find(g=>!g.archived&&!g.completed));
@@ -29,8 +30,8 @@
     const prefs=await api.preferences();
     preferredGoal=String(prefs.widget_goal??'');
     const index=Object.keys(labels).indexOf(widget);
-    const row=(JSON.parse(String(prefs.widgets_layout??'[]')) as {opacity?:number;zoom?:number;background?:boolean;blur?:number|null}[])[index];
-    opacity=(row?.opacity??244)/255;scale=row?.zoom??1;
+    const row=(JSON.parse(String(prefs.widgets_layout??'[]')) as {opacity?:number;zoom?:number;background?:boolean;outline?:boolean;blur?:number|null}[])[index];
+    opacity=(row?.opacity??244)/255;scale=Math.min(1.6,Math.max(.8,row?.zoom??1));outline=row?.outline===true;
     background=row?.background!==false;
     const strength=!background?0:row?.blur??backdropStrength(prefs);
     await api.native('backdrop-radius',{strength});
@@ -70,7 +71,7 @@
 </script>
 
 <svelte:window onkeydown={(event)=>{if(event.key==='Escape'){if(quick){quick=null;error=''}else void api.native('close')}}}/>
-<section class="overlay glass" class:widget-overlay={view==='widget'} class:widget-content-only={view==='widget'&&!background} style:--widget-opacity={view==='widget'?opacity:undefined} style:--widget-scale={scale}>
+<section class="overlay glass" class:widget-overlay={view==='widget'} class:widget-content-only={view==='widget'&&!background} class:widget-outline-only={view==='widget'&&!background&&outline} style:--widget-opacity={view==='widget'?opacity:undefined} style:--widget-scale={scale}>
   <header class="overlay-header"><div class="overlay-title" role="presentation" onpointerdown={drag}>
     {#if view==='notice'}<Gamepad2 size={16}/> {ui("NEXORA · Игровой помощник")}
     {:else if view==='quick'}NEXORA

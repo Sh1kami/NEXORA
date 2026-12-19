@@ -451,6 +451,7 @@ pub async fn preferences(state: tauri::State<'_, State>) -> Result<Value> {
             "updates_preview",
             "updates_skipped",
             "ui_sidebar_collapsed",
+            "ui_star_dismissed",
             "widget_goal",
             "widgets_layout",
             "reconciliation_threshold",

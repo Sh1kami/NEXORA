@@ -9,6 +9,7 @@
   import Listing from './Listing.svelte';
   import SharedGoals from './SharedGoals.svelte';
   import FarmCapture from './FarmCapture.svelte';
+  import RowMenu from './RowMenu.svelte';
   import { tr, type Locale } from './i18n';
   import { uiText } from './ui-text';
   let listing=$state<{card:string;title:string}|null>(null);
@@ -138,12 +139,12 @@
         </div>
         <div class="row-actions">
           {#if !goal.archived&&!goal.completed}<button class="primary" onclick={()=>open(forms.purchaseGoal(w,goal))}>{ui("Покупка")}</button>{/if}
-          <details class="menu"><summary aria-label={ui("Действия цели")}><MoreHorizontal size={20}/></summary><div class="menu-items">
+          <RowMenu label={ui("Действия цели")}>
             <button onclick={()=>open(forms.goal(w,goal))}>{ui("Изменить")}</button>
             <button onclick={()=>run('goal-archive',{id:goal.id,enabled:!goal.archived})}>{goal.archived?ui("Восстановить"):ui("В архив")}</button>
             {#if !goal.archived&&!goal.completed}<button onclick={()=>useExisting('goal-link',goal.id,ui("Привязать расход к цели"))}>{ui("Привязать расход")}</button>{/if}
             {#if w.cloudActive}<button onclick={()=>run('goal-visibility',{id:goal.id,enabled:!goal.is_public,photo:false})}>{goal.is_public?ui("Скрыть от игроков"):ui("Опубликовать цель")}</button>{#if goal.is_public}<button onclick={()=>run('goal-visibility',{id:goal.id,enabled:true,photo:!goal.public_photo})}>{goal.public_photo?ui("Скрыть фото"):ui("Показать фото")}</button>{/if}{/if}
-          </div></details>
+          </RowMenu>
         </div>
       </article>
     {:else}{@render empty(Target,archive?ui("Архив пока пуст"):ui("Пока нет целей"),archive?ui("Архивные цели появятся здесь."):ui("Добавь то, на что хочешь накопить."))}{/each}
@@ -193,11 +194,11 @@
         <strong class:positive={Number(item.profit)>0} class:negative={Number(item.profit)<0}>{item.removed?ui("В архиве"):item.sale===null?ui("В продаже"):money(item.profit)}</strong>
         <div class="row-actions">
           {#if !item.removed&&item.sale===null}<button class="primary" onclick={()=>open(forms.legacyTrade(w,'sell',item))}>{ui("Продать")}</button>{/if}
-          <details class="menu"><summary aria-label={ui("Действия сделки")}><MoreHorizontal size={20}/></summary><div class="menu-items">
+          <RowMenu label={ui("Действия сделки")}>
             <button onclick={()=>open(forms.legacyTrade(w,'edit',item))}>{ui("Изменить")}</button><button onclick={()=>listing={card:item.id,title:item.title}}>{ui("Объявление")}</button>
             <button onclick={()=>open(forms.legacyTrade(w,'expense',item))}>{ui("Добавить расход")}</button>
             <button onclick={()=>useExisting('trade-link',item.id,ui("Привязать расход к сделке"))}>{ui("Привязать расход")}</button>
-          </div></details>
+          </RowMenu>
         </div>
       </article>
     {:else}{@render empty(Boxes,ui("Индивидуальных сделок пока нет"),ui("Записывай покупки и продажи в журнале."))}{/each}
@@ -228,7 +229,7 @@
   <h2 class="section-title">{ui("Недавние сессии")}</h2>
   {#each w.farm.filter(item=>item.state==='Finished'||item.state==='Cancelled') as item (item.id)}
     <article class="glass card"><div class="between"><strong>{item.title}</strong><span class="muted">{duration(item.active_seconds)}</span>
-      <strong class={Number(item.net)<0?'negative':'positive'}>{signed(item.net)}</strong><button class="icon-button" aria-label={ui("Изменить сессию")} onclick={()=>open(forms.editFarm(item))}><MoreHorizontal size={20}/></button></div>{@render tripDetails(item)}</article>
+      <div><small class="muted">{ui('Чистая прибыль')}</small><strong class={Number(item.net)<0?'negative':'positive'} style="display:block">{signed(item.net)}</strong></div><button class="icon-button" aria-label={ui("Изменить сессию")} onclick={()=>open(forms.editFarm(item))}><MoreHorizontal size={20}/></button></div><p class="muted">{ui('Доходы')} {money(item.income)} · {ui('Расходы')} {money(item.expense)}</p>{@render tripDetails(item)}</article>
   {:else}<p class="muted">{ui("Завершённые сессии появятся здесь.")}</p>{/each}
 {:else if page==='accounts'}
   {@render heading(ui("Счета"),ui("Все деньги в одном месте."))}
@@ -237,10 +238,10 @@
     {#each w.accounts as item (item.id)}
       <article class="glass card account-card"><p class="muted"><Wallet size={16}/> {item.name}</p><strong>{money(item.balance)}</strong>
         <div class="actions"><button class="secondary" onclick={()=>open(forms.reconcile(w,item))}>{ui("Сверить")}</button>
-          <details class="menu"><summary aria-label={ui("Действия счёта")}><MoreHorizontal size={20}/></summary><div class="menu-items">
+          <RowMenu label={ui("Действия счёта")}>
             <button onclick={()=>open(forms.createAccount(item))}>{ui("Изменить")}</button><button onclick={()=>{const operation=forms.entry(w,'opening');operation.values={...operation.values,account:item.id};open(operation)}}>{ui("Начальный баланс")}</button>
             <button disabled={amount(item.balance)!==0n} onclick={()=>run('account-archive',{id:item.id,enabled:true})}>{ui("В архив")}</button>
-          </div></details>
+          </RowMenu>
         </div></article>
     {/each}
   </div>
@@ -284,11 +285,11 @@
           <p class="muted">{ui(kinds[row.kind])}{row.debit||row.credit?' · '+[row.debit,row.credit].filter(Boolean).join(' → '):''} · {date(row.date)}</p></div>
         <strong class:negative={outgoing} class:positive={incoming}>{outgoing?'−':incoming?'+':''}{money(row.amount)}</strong>
         {#if [1,2,3,6,10].includes(row.kind)}
-          <details class="menu"><summary aria-label={ui("Действия операции")}><MoreHorizontal size={20}/></summary><div class="menu-items">
+          <RowMenu label={ui("Действия операции")}>
             <button onclick={()=>open(forms.entry(w,'edit',row))}>{ui("Изменить")}</button>
             <button onclick={()=>report('entry-edit',ui("Эффект операции будет снят с баланса."),{id:row.id,version:String(row.version),enabled:true},ui("Отменить операцию"),true)}>{ui("Отменить операцию")}</button>
             <button onclick={()=>navigator.clipboard.writeText(row.id)}>{ui("Копировать идентификатор")}</button>
-          </div></details>
+          </RowMenu>
         {/if}
       </article>
     {:else}{@render empty(Filter,ui("Операций пока нет"),search?ui("Попробуй изменить условия поиска."):ui("Записи появятся здесь после первой операции."))}{/each}

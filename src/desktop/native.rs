@@ -29,6 +29,7 @@ struct WidgetLayout {
     opacity: u8,
     zoom: f32,
     background: bool,
+    outline: bool,
     blur: Option<u8>,
     size: [f64; 2],
     position: Option<[f64; 2]>,
@@ -43,6 +44,7 @@ impl Default for WidgetLayout {
             opacity: 244,
             zoom: 1.0,
             background: true,
+            outline: false,
             blur: None,
             size: [340.0, 174.0],
             position: None,
@@ -51,13 +53,14 @@ impl Default for WidgetLayout {
 }
 
 fn widget_minimum(name: &str, zoom: f32) -> [f64; 2] {
-    let factor = f64::from(zoom.clamp(1.0, 1.6));
+    let factor = f64::from(zoom.clamp(0.8, 1.6));
     let height = match name {
-        "goal" | "goals" => 206.0,
-        "balance" | "players" | "rankings" | "hourly" | "chart" => 180.0,
-        _ => 166.0,
+        "goal" | "goals" => 230.0,
+        "chart" | "players" | "rankings" => 220.0,
+        "balance" | "hourly" => 180.0,
+        _ => 174.0,
     };
-    [300.0 * factor, height * factor]
+    [340.0 * factor, height * factor]
 }
 
 fn read_layouts(ledger: &nexora::Ledger) -> Vec<WidgetLayout> {
@@ -210,15 +213,13 @@ fn apply_selected_widgets(app: &AppHandle, state: &State, show: bool, only: Opti
             let existing = app.get_webview_window(&label);
             let window = existing.or_else(|| {
                 let page = format!("index.html?view=widget&widget={name}");
-                let size = [
-                    layout.size[0].clamp(minimum[0], 1600.0),
-                    layout.size[1].clamp(minimum[1], 1200.0),
-                ];
+                let size = minimum;
                 let mut builder = crate::update_paths::auxiliary(app, &label, page)
                     .title(format!("NEXORA · {}", WIDGET_TITLES[index]))
                     .skip_taskbar(true)
                     .inner_size(size[0], size[1])
                     .min_inner_size(minimum[0], minimum[1])
+                    .resizable(false)
                     .focused(false)
                     .always_on_top(layout.pinned);
                 let position =
@@ -265,12 +266,13 @@ fn apply_selected_widgets(app: &AppHandle, state: &State, show: bool, only: Opti
                 Some(window)
             });
             if let Some(window) = window {
+                let _ = window.set_resizable(false);
                 let _ = window.set_min_size(Some(tauri::LogicalSize::new(minimum[0], minimum[1])));
                 if let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
                     let width = f64::from(size.width) / scale;
                     let height = f64::from(size.height) / scale;
-                    if width < minimum[0] || height < minimum[1] {
-                        let _ = window.set_size(tauri::LogicalSize::new(width.max(minimum[0]), height.max(minimum[1])));
+                    if (width-minimum[0]).abs()>1.0 || (height-minimum[1]).abs()>1.0 {
+                        let _ = window.set_size(tauri::LogicalSize::new(minimum[0], minimum[1]));
                     }
                 }
                 let _ = window.set_always_on_top(layout.pinned);

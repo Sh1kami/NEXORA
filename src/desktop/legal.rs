@@ -513,6 +513,32 @@ fn article_number(query: &str) -> Option<&str> {
     .then_some(number)
 }
 
+pub(super) fn article_reference(query: &str) -> Option<(&'static str, String)> {
+    let lower = query.to_lowercase();
+    let words: Vec<_> = lower.split(|c: char| !c.is_alphanumeric() && c != '.').filter(|s| !s.is_empty()).collect();
+    let title = if words.contains(&"дк") || lower.contains("дорожный кодекс") { "Дорожный кодекс" }
+        else if words.contains(&"ук") || lower.contains("уголовный кодекс") { "Уголовный кодекс" }
+        else if words.contains(&"пк") || lower.contains("процессуальный кодекс") { "Процессуальный кодекс" }
+        else if words.contains(&"гк") || lower.contains("гражданский кодекс") { "Гражданский кодекс" }
+        else if words.iter().any(|word|matches!(*word,"акшs"|"акшс"|"ак")) || lower.contains("административный кодекс") { "Административный кодекс штата San Andreas" }
+        else if words.iter().any(|word|matches!(*word,"ткшs"|"ткшс"|"тк")) || lower.contains("трудовой кодекс") { "Трудовой кодекс Штата San Andreas" }
+        else if words.iter().any(|word|matches!(*word,"скшs"|"скшс")) || lower.contains("судебный кодекс") { "Судебный Кодекс Штата San Andreas" }
+        else if words.contains(&"кэсп") || lower.contains("кодекс этики") { "Кодекс этики и служебного поведения Штата San Andreas" }
+        else { return None; };
+    let number = words.iter().find_map(|word| article_number(word))?;
+    Some((title, number.into()))
+}
+
+pub(super) fn normalize_query(query: &str) -> String {
+    let mut lower = query.to_lowercase();
+    if lower.split(|c:char| !c.is_alphanumeric()).any(|word| matches!(word,"нрд"|"nrd"|"nonrp")) {
+        lower.push_str(" nonRP drive non rp drive");
+    }
+    if lower.contains("госник") {lower.push_str(" сотрудник правоохранительных органов");}
+    if lower.contains("кафа")||lower.contains("кафн") {lower.push_str(" задержание задерживать");}
+    lower.chars().take(650).collect()
+}
+
 pub fn search(
     db: &Connection,
     server: &str,
@@ -525,6 +551,11 @@ pub fn search(
 
 fn search_scoped(db:&Connection,server:&str,query:&str,favorites:bool,limit:usize,scope:u8,title:&str,offset:usize)->Result<Vec<Match>> {
     let limit = limit.min(100);
+    let reference=article_reference(query);
+    let (query,title)=match &reference {
+        Some((document,number)) if title.is_empty()||title==*document => (number.as_str(),*document),
+        _ => (query,title),
+    };
     if let Some(section) = article_number(query) {
         let mut statement = db
             .prepare(
@@ -539,16 +570,25 @@ fn search_scoped(db:&Connection,server:&str,query:&str,favorites:bool,limit:usiz
             .map_err(err)?;
         return rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err);
     }
-    let terms: Vec<_> = query
+    let normalized=normalize_query(query);
+    let words: Vec<_> = normalized
         .split(|c: char| !c.is_alphanumeric())
         .filter(|term| !term.is_empty())
+        .filter(|term| !matches!(*term,"можно"|"может"|"могу"|"какие"|"какой"|"если"|"просто"|"меня"|"что"|"это"|"как"|"ли"|"по"|"на"|"за"|"где"|"the"|"what"|"can"|"could"|"would"|"should"|"if"|"is"|"a"|"to"))
         .take(16)
+        .collect();
+    let mut terms: Vec<_> = words.iter()
         .map(|term| {
             let short: String = term.chars().take(48).collect();
             format!("\"{short}\"*")
         })
         .collect();
+    for term in words.iter().filter(|term|term.chars().count()>5){
+        let prefix=term.chars().take(5).collect::<String>();
+        terms.push(format!("\"{prefix}\"*"));
+    }
     if terms.is_empty() {
+        if !query.trim().is_empty(){return Ok(Vec::new());}
         let mut statement = db.prepare("SELECT id,server,title,section,source,substr(text,1,300),favorite FROM documents
             WHERE retired=0 AND (server='' OR server=?1) AND (?2=0 OR favorite=1) AND (?4=0 OR (?4=1 AND server='') OR (?4=2 AND server=?1)) AND (?5='' OR title=?5) ORDER BY server<>'',title,id LIMIT ?3 OFFSET ?6").map_err(err)?;
         return statement
@@ -771,6 +811,15 @@ fn imports_supplied_corpus_with_separate_ooc_and_server_laws()->Result<()> {
         assert!(!criminal.is_empty());
         assert!(criminal.iter().all(|item|item.server=="Phoenix"));
         assert!(!search_scoped(&db,"Phoenix","",false,75,2,"Дорожный кодекс",0)?.is_empty());
+        let traffic=search(&db,"Phoenix","дк 2.2 что это",false,5)?;
+        assert_eq!(traffic.len(),1);
+        assert_eq!(traffic[0].title,"Дорожный кодекс");
+        assert!(traffic[0].text.contains("Бронированный автомобиль"));
+        let civil=search(&db,"Phoenix","гк 21",false,5)?;
+        assert_eq!(civil.len(),1);
+        assert_eq!(civil[0].section,"ГК · 21");
+        assert_eq!(search(&db,"Phoenix","АКШS 10.4",false,5)?[0].title,"Административный кодекс штата San Andreas");
+        assert!(search(&db,"Phoenix","нрд",false,5)?.iter().any(|item|item.text.to_lowercase().contains("drive")));
         let rules=search_scoped(&db,"Phoenix","",false,75,1,"Основные правила проекта",0)?;
         assert!(!rules.is_empty()&&rules.iter().all(|item|item.server.is_empty()));
         let count:i64=db.query_row("SELECT count(*) FROM documents",[],|r|r.get(0)).map_err(err)?;

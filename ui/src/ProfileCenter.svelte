@@ -6,8 +6,12 @@
   import { api, message, type Workspace } from './api';
   import { languages, tr, type Locale } from './i18n';
   import { update, messages, type UpdateResult } from './update';
+  import { uiText } from './ui-text';
   let {page,w,locale,saveLocale,refresh,openSettings}:{page:string;w:Workspace;locale:Locale;saveLocale:(next:Locale)=>Promise<void>;refresh:()=>Promise<void>;openSettings:()=>void}=$props();
   const t=(key:string)=>tr(locale,key);
+  const ui=(label:string)=>uiText(locale,label);
+  let staticId=$state('');
+  let staticReady=$state(false);
   let nickname=$state('');
   let editing=$state(false);
   let confirming=$state(false);
@@ -21,7 +25,10 @@
   onMount(()=>{
     void getVersion().then(value=>version=value).catch(()=>{});
     if(page==='about')void api.appDetails().then(value=>details=value).catch(cause=>error=message(cause));
-    if(page==='profile')void api.action<{id:string;createdAt:number|null}>('profile_summary').then(value=>profile=value).catch(cause=>error=message(cause));
+    if(page==='profile'){
+      void api.action<{id:string;createdAt:number|null}>('profile_summary').then(value=>profile=value).catch(cause=>error=message(cause));
+      if(w.cloudActive)void api.cloud<string|null>('public-static').then(value=>{staticId=value??'';staticReady=true;}).catch(cause=>error=message(cause));
+    }
   });
   async function checkUpdate(){
     busy=true;error='';
@@ -34,6 +41,11 @@
       await refresh();
       editing=false;confirming=false;toast=t('saved');
     }catch(cause){error=message(cause)}finally{busy=false}
+  }
+  async function saveStatic(){
+    busy=true;error='';toast='';
+    try{await api.cloud('public-static',{staticId:staticId.trim()||null});await refresh();toast=t('saved');}
+    catch(cause){error=message(cause)}finally{busy=false;}
   }
 </script>
 <header class="page-heading"><h1>{t(page)}</h1></header>
@@ -54,6 +66,7 @@
       <button class="secondary" onclick={()=>api.projectLink('developer').catch(cause=>error=message(cause))}>Shikami</button>
       <button class="secondary" onclick={()=>api.projectLink('changes').catch(cause=>error=message(cause))}>{t('appChanges')}</button>
       <button class="secondary" onclick={()=>api.projectLink('issues').catch(cause=>error=message(cause))}>{t('reportIssue')}</button>
+      <button class="secondary" onclick={()=>api.projectLink('suggestion').catch(cause=>error=message(cause))}>{t('suggestFeature')}</button>
       <button class="secondary" disabled={busy} onclick={checkUpdate}>{t(busy?'loading':'checkUpdate')}</button>
     </div>
     {#if updateResult}<p role="status">{updateResult.message??messages[updateResult.status]} {updateResult.latest_version??''}</p>{/if}
@@ -76,6 +89,13 @@
       </form>
     {:else}
       <button class="secondary" onclick={()=>{nickname=w.nickname??'';editing=true;toast=''}}>{t('changeNickname')}</button>
+    {/if}
+    {#if w.cloudActive&&staticReady}
+      <form class="field-line" onsubmit={(event)=>{event.preventDefault();void saveStatic()}}>
+        <label>{ui('Публичный статик ·')} {w.server}<input inputmode="numeric" pattern={'[0-9]{1,12}'} maxlength="12" placeholder={ui('Например, 12345')} bind:value={staticId}/></label>
+        <button class="secondary" disabled={busy}>{ui('Сохранить статик')}</button>
+      </form>
+      <p class="muted">{ui('Статик будет виден рядом с ником. Чтобы скрыть его, очистите поле и сохраните.')}</p>
     {/if}
     <button class="text-button" onclick={openSettings}>{t('settings')}</button>
     {#if toast}<p role="status">{toast}</p>{/if}

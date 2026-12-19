@@ -3,10 +3,10 @@
   import { listen } from '@tauri-apps/api/event';
   import { api, message } from './api';
   import { tr, type Locale } from './i18n';
-  import { uiText } from './ui-text';
+  import VoiceInput from './VoiceInput.svelte';
   type Setup={ram:number;vram?:number;threads:number;running:boolean;cloud:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;managedBackend:boolean;backends:Record<string,string>;models:{id:string;gb:number;min:number;installed:boolean}[]};
   type Quota={limit:number;remaining:number;reserved:number;used?:number;cost:number;resetsAt:string;available?:boolean};
-  type Answer={answer:string|null;sources:{id:number;title:string;section:string;source:string}[]};
+  type Answer={answer:string|null;reference?:boolean;definition?:boolean;sources:{id:number;title:string;section:string;source:string}[]};
   type ModelTest={ok:boolean;loadMs:number|null;contextMs:number|null;firstTokenMs:number|null;elapsedMs:number;tokensPerSecond:number|null};
   let {locale,game}: {locale:Locale;game:boolean}=$props();
   const t=(key:string)=>tr(locale,key);
@@ -19,11 +19,31 @@
   let question=$state('');
   let model=$state('');
   let answer=$state<Answer|null>(null);
+  let sourceArticle=$state<{title:string;section:string;text:string;source:string;server:string}|null>(null);
+  let sourceEdition=$state('');
+  let sourceDialog=$state<HTMLDialogElement>();
   let busy=$state(false);
+  let voiceBusy=$state(false);
   let calibrating=$state(false);
+  type Calibration={backend:string;trial:number;completed:number;total:number};
+  let calibration=$state<Calibration|null>(null);
+  let cancelPending=$state(false);
   const attemptedCalibration=new Set<string>();
   let error=$state('');
-  let progress=$state<{status:string;total?:number;completed?:number}|null>(null);
+  type DownloadProgress={status:string;total?:number;completed?:number;transferred?:number};
+  let progress=$state<DownloadProgress|null>(null);
+  let speed=$state<number|null>(null);
+  let lastSample:{at:number;bytes:number}|null=null;
+  function downloadProgress(next:DownloadProgress){
+    progress=next;
+    if(!['aiDownloadRuntime','aiDownloadModel'].includes(next.status)){speed=null;lastSample=null;return;}
+    const at=performance.now(),bytes=next.transferred??0;
+    if(!lastSample||bytes<lastSample.bytes){lastSample={at,bytes};speed=null;return;}
+    const seconds=(at-lastSample.at)/1000;
+    if(seconds>=.5){const instant=(bytes-lastSample.bytes)/seconds;speed=speed===null?instant:speed*.65+instant*.35;lastSample={at,bytes};}
+  }
+  const formatNumber=(value:number)=>new Intl.NumberFormat(locale,{maximumFractionDigits:1}).format(value);
+  function formatBytes(value:number){return value>=1e9?`${formatNumber(value/1e9)} ${t('downloadGB')}`:`${formatNumber(value/1e6)} ${t('downloadMB')}`;}
   let modelTest=$state<ModelTest|null>(null);
   let selected=$derived(setup?.models.find(entry=>entry.id===model));
   let gameAllowsAnswer=$derived(!game||(setup?.lowGame&&model==='qwen2.5:1.5b'));
@@ -36,6 +56,7 @@
     }
   }
   async function command(name:string, options:Record<string,boolean>={}){
+    if(voiceBusy)return;
     busy=true;error='';
     try{
       if(name==='ask'){
@@ -44,6 +65,10 @@
       }else if(name==='model_test'){
         modelTest=null;
         modelTest=await api.assistant<ModelTest>(name,{model});
+      }else if(name==='calibrate'){
+        calibrating=true;calibration=null;attemptedCalibration.add(model);
+        await api.assistant(name,{model});
+        calibrating=false;calibration=null;
       }else if(name!=='refresh'){
         await api.assistant(name,{model,...options});
       }
@@ -53,14 +78,20 @@
         calibrating=true;
         try{await api.assistant('calibrate',{model});await refresh();}finally{calibrating=false;}
       }
-    }catch(cause){error=message(cause)}finally{busy=false;progress=null}
+    }catch(cause){error=message(cause)}finally{busy=false;progress=null;speed=null;lastSample=null;calibrating=false;calibration=null;cancelPending=false;}
   }
   onMount(()=>{
     void command('refresh');
-    const detach=listen<{status:string;total?:number;completed?:number}>('nexora-ai-download',event=>progress=event.payload);
-    return ()=>{void detach.then(fn=>fn()).catch(()=>{})};
+    const detach=listen<DownloadProgress>('nexora-ai-download',event=>downloadProgress(event.payload));
+    const detachCalibration=listen<Calibration>('nexora-ai-calibration',event=>{calibrating=true;calibration=event.payload;});
+    return ()=>{void detach.then(fn=>fn()).catch(()=>{});void detachCalibration.then(fn=>fn()).catch(()=>{});};
   });
-  async function source(url:string){try{await api.legal('open',{url})}catch(cause){error=message(cause)}}
+  async function cancelCalibration(){if(cancelPending)return;cancelPending=true;try{await api.assistant('cancel_calibration');}catch(cause){error=message(cause);cancelPending=false;}}
+  async function source(id:number){try{
+    const [article,catalog]=await Promise.all([api.legal<NonNullable<typeof sourceArticle>>('get',{id}),api.legal<{snapshots:{server:string;date:string}[]}>('catalog')]);
+    sourceArticle=article;sourceEdition=catalog.snapshots.find(item=>item.server===article.server)?.date??'';sourceDialog?.showModal();
+  }catch(cause){error=message(cause)}}
+  async function openSource(url:string){try{await api.legal('open',{url})}catch(cause){error=message(cause)}}
 </script>
 <header class="page-heading"><h1>NEXORA AI</h1><p>{t('legal')} · Majestic RP</p></header>
 <div class="more-grid legal-grid">
@@ -68,7 +99,7 @@
     <h2>{t('local')} · Ollama</h2>
     {#if setup}
       <p class="muted">RAM {setup.ram} GiB · VRAM {setup.vram??'—'} GiB · CPU {setup.threads}{#if setup.freeGiB!==null} · {t('freeDisk')} {setup.freeGiB} GiB{/if}</p>
-      {#if !setup.running}<p class="muted">{t('runtimeSize')}</p><button class="secondary" disabled={busy||game} onclick={()=>command('install_runtime')}>{t('runtime')}</button>{/if}
+      {#if !setup.running}<p class="muted">{t('runtimeSize')}</p>{/if}
       <label>Qwen2.5
         <select bind:value={model} disabled={busy} onchange={()=>{modelTest=null;void command('select_model')}}>
           {#each setup.models as item (item.id)}
@@ -80,14 +111,17 @@
       <label class="check"><input type="checkbox" checked={setup.lowGame} disabled={busy} onchange={event=>command('load_options',{lowGame:event.currentTarget.checked})}/> {t('gameLow')}</label>
       {#if game&&!gameAllowsAnswer}<p class="muted">{t('pause')}</p>{/if}
       {#if setup.managedBackend&&!setup.cpuOnly&&setup.backends?.[model]}<p class="muted">{t('backendSelected')} · {setup.backends[model]}</p>{/if}
-      {#if calibrating}<p role="status">{t('backendCalibrating')}</p><progress aria-label={t('backendCalibrating')}></progress>{/if}
+      {#if calibrating}<div class="ai-download-progress" role="status"><p>{t('backendCalibrating')}</p>
+        {#if calibration}<div class="between"><strong>{calibration.backend} · {t(calibration.trial?'backendTrial':'backendStarting')} {calibration.trial?`${calibration.trial}/3`:''}</strong><span>{Math.floor(100*calibration.completed/calibration.total)}%</span></div><progress max={calibration.total} value={calibration.completed}></progress>{:else}<progress></progress>{/if}
+        <button class="secondary" disabled={cancelPending||!calibration} onclick={cancelCalibration}>{t(cancelPending?'backendCancelling':'cancel')}</button></div>{/if}
       {#if model==='qwen2.5:1.5b'}<p class="muted">{t('extractiveModel')}</p>{/if}
       <div class="actions">
         <button class="secondary" disabled={busy} onclick={()=>command('refresh')}>{t('refresh')}</button>
-        <button class="primary" disabled={busy||game||!setup.running||!selected||selected.installed||(setup.freeGiB!==null&&setup.freeGiB<selected.gb)} onclick={()=>command('pull')}>{t('download')}</button>
+        <button class="primary" disabled={busy||game||!selected||selected.installed||(setup.freeGiB!==null&&setup.freeGiB<selected.gb)} onclick={()=>command('pull')}>{t(setup.running?'download':'aiDownloadAll')}</button>
         <button class="secondary" disabled={busy||game||!selected?.installed} onclick={()=>command('model_test')}>{t('testModel')}</button>
         {#if setup.managedBackend}<button class="secondary" disabled={busy||game||setup.cpuOnly||!selected?.installed} onclick={()=>command('calibrate')}>{t('backendTest')}</button>{/if}
       </div>
+      {#if setup.managedBackend}<p class="muted">{t('backendExplanation')}</p>{/if}
       {#if modelTest}
         <p role="status" class:positive={modelTest.ok} class:negative={!modelTest.ok}>{t(modelTest.ok?'testPassed':'testFailed')}</p>
         <ul class="muted">
@@ -99,8 +133,13 @@
         </ul>
       {/if}
       {#if progress}
-        <p role="status">{uiText(locale,progress.status)}</p>
-        {#if progress.total&&progress.completed!==undefined}<progress max={progress.total} value={progress.completed}></progress>{:else}<progress></progress>{/if}
+        <div class="ai-download-progress" role="status">
+          <div class="between"><strong>{t(progress.status)}</strong>{#if progress.total&&progress.completed!==undefined}<strong>{formatNumber(100*progress.completed/progress.total)}%</strong>{/if}</div>
+          {#if progress.total&&progress.completed!==undefined}
+            <progress aria-label={t(progress.status)} max={progress.total} value={progress.completed}></progress>
+            <p class="muted">{formatBytes(progress.completed)} / {formatBytes(progress.total)}{#if speed!==null} · {formatNumber(speed/1e6)} {t('downloadMBps')}{/if}</p>
+          {:else}<progress aria-label={t(progress.status)}></progress>{/if}
+        </div>
       {/if}
     {/if}
   </section>
@@ -126,12 +165,24 @@
     <button type="button" class:active={provider==='cloud'} disabled={busy||quota?.available!==true} onclick={()=>provider='cloud'}>{t('cloud')}</button>
   </div>
   <label>{t('ask')}<textarea bind:value={question} minlength="3" maxlength="650" required></textarea></label>
-  {#if provider==='cloud'}<label class="check"><input type="checkbox" bind:checked={consent}/> {t('consent')}</label>{/if}
-  <button class="primary" disabled={busy||(provider==='local'?(!gameAllowsAnswer||!selected?.installed):(!consent||!quota||quota.available!==true||quota.remaining<quota.cost))}>{busy?t('loading'):t('ask')}</button>
+  <VoiceInput {locale} {game} disabled={busy} onBusy={value=>voiceBusy=value} onText={text=>question=Array.from([question.trim(),text].filter(Boolean).join(' ')).slice(0,650).join('')}/>
+  {#if provider==='cloud'}<label class="switch-row ai-consent"><span>{t('consent')}</span><input type="checkbox" role="switch" bind:checked={consent}/></label>{/if}
+  <button class="primary" disabled={busy||voiceBusy||(provider==='local'?(!gameAllowsAnswer||!selected?.installed):(!consent||!quota||quota.available!==true||quota.remaining<quota.cost))}>{busy?t('loading'):t('ask')}</button>
 </form>
 {#if error}<p class="notice error" role="alert">{error}</p>{/if}
 {#if answer}
-  <section class="glass card legal-article" aria-live="polite"><p>{answer.answer??t('noEvidence')}</p>
-    {#each answer.sources as item (item.id)}<button class="text-button" onclick={()=>source(item.source)}>{item.title} {item.section}</button>{/each}
+  <section class="glass card legal-article" aria-live="polite">
+    {#if answer.reference}<h2>{t('aiDirectArticle')}</h2>{/if}
+    <p>{answer.answer??t('noEvidence')}</p>
+    {#if answer.definition}<p class="muted">{t('aiDefinitionNote')}</p>{/if}
+    {#if !answer.answer&&answer.sources.length}<p class="muted">{t('aiRelatedRules')}</p>{/if}
+    {#each answer.sources as item (item.id)}<button class="text-button" onclick={()=>source(item.id)}>{item.title} {item.section}</button>{/each}
   </section>
 {/if}
+<dialog class="dialog glass legal-article" bind:this={sourceDialog} onclose={()=>sourceArticle=null}>
+  {#if sourceArticle}<article><header class="dialog-header"><h2>{sourceArticle.title} {sourceArticle.section}</h2><button class="secondary" onclick={()=>sourceDialog?.close()}>{t('close')}</button></header>
+    <p class="muted">{sourceArticle.server||t('rulesOoc')}{#if sourceEdition} · {t('rulesSnapshot')} {sourceEdition}{/if}</p>
+    <p>{sourceArticle.text}</p>
+    {#if sourceArticle.source==='https://forum.majestic-rp.ru/'}<p class="muted">{t('aiArchiveOrigin')}</p>{/if}
+    <button class="text-button" onclick={()=>sourceArticle&&openSource(sourceArticle.source)}>{t(sourceArticle.source==='https://forum.majestic-rp.ru/'?'aiForumHome':'aiOriginalSource')}</button></article>{/if}
+</dialog>

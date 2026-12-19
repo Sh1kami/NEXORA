@@ -96,6 +96,7 @@ async function onboard(nickname){
   await page.getByLabel('Игровой сервер').selectOption('Phoenix');
   await page.getByLabel('Игровой никнейм').fill(nickname);
   await page.getByRole('button',{name:'Продолжить без облака',exact:true}).click();
+  await page.getByRole('button',{name:'Пропустить обучение',exact:true}).click();
   await page.getByRole('heading',{name:'Привет, '+nickname+'!',exact:true}).waitFor();
 }
 async function fillModes(){
@@ -277,14 +278,23 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.waitForFunction(()=>!(document.querySelector('input[role="switch"]')?.checked));
   }else if(mode==='offline-rules'){
     await onboard('NEXORA_QA_Rules');
+    await navigate('Фарм');
+    await page.getByRole('button',{name:'Начать сессию',exact:true}).click();
+    const farmDialog=page.getByRole('dialog').filter({hasText:'Начать фарм'});
+    const jobs=farmDialog.getByLabel('Работа',{exact:true});
+    assert.equal(await jobs.locator('optgroup[label="Легальные работы"] option').count(),19);
+    assert.equal(await jobs.locator('optgroup[label="Нелегальные работы"] option').count(),4);
+    await jobs.selectOption('Дальнобойщик');
+    assert.equal(await jobs.inputValue(),'Дальнобойщик');
+    await jobs.selectOption('__custom');
+    await farmDialog.getByLabel('Название работы').fill('Тестовая работа');
+    await farmDialog.getByRole('button',{name:'Отмена',exact:true}).click();
     const catalog=await command('legal',{name:'catalog',data:{}});
     assert.ok(catalog.titles.some(item=>item.server==='Phoenix'&&item.title==='Уголовный кодекс'));
     assert.ok(catalog.titles.some(item=>item.server==='Phoenix'&&item.title==='Дорожный кодекс'));
     assert.ok(catalog.titles.some(item=>item.server===''&&item.title==='Основные правила проекта'));
     await navigate('Правовой центр');
-    const documentSelect=page.getByLabel('Название документа');
-    await documentSelect.locator('option[value="Уголовный кодекс"]').waitFor({state:'attached'});
-    await documentSelect.selectOption('Уголовный кодекс');
+    await page.getByRole('button',{name:/^Уголовный кодекс\s+\d+$/}).click();
     await page.getByRole('searchbox').fill('1.1');
     await page.getByRole('button',{name:'Поиск по правилам'}).click();
     const result=page.getByRole('button',{name:/Уголовный кодекс.*1\.1/}).first();
@@ -296,8 +306,17 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await reader.getByRole('button',{name:'Закрыть',exact:true}).click();
     await reader.waitFor({state:'hidden'});
     await page.getByRole('button',{name:'Общие правила (OOC)',exact:true}).click();
-    await documentSelect.locator('option[value="Основные правила проекта"]').waitFor({state:'attached'});
-    assert.equal(await documentSelect.locator('option[value="Уголовный кодекс"]').count(),0);
+    await page.getByRole('button',{name:/^Основные правила проекта\s+\d+$/}).waitFor();
+    assert.equal(await page.getByRole('button',{name:/^Уголовный кодекс\s+\d+$/}).count(),0);
+    for(const provider of ['local','cloud']){
+      const direct=await command('assistant',{name:'ask',data:{provider,consent:true,model:'qwen2.5:1.5b',question:'Может ли госник меня кафать по 2.2 дк если я просто рубил дерево?'}});
+      assert.equal(direct.reference,true);
+      assert.equal(direct.definition,true);
+      assert.match(direct.answer,/Бронированный автомобиль/);
+      assert.equal(direct.sources[0].section,'ДК · 2.2');
+      const civil=await command('assistant',{name:'ask',data:{provider,consent:true,model:'qwen2.5:1.5b',question:'гк 21'}});
+      assert.equal(civil.sources[0].section,'ГК · 21');
+    }
     console.log('Offline corpus contains separate Phoenix criminal and traffic codes and OOC rules');
   }else if(mode==='backdrop'){
     await onboard('NEXORA_QA_Backdrop');
@@ -305,7 +324,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
       Array.from(document.querySelectorAll('feDisplacementMap')).some(node=>Number(node.getAttribute('scale'))!==0)&&
       Array.from(document.querySelectorAll('.lg-view')).some(node=>getComputedStyle(node).backdropFilter.includes('url(')));
     const radius=strength=>command('native',{name:'backdrop-radius',data:{strength}});
-    for(const strength of [0,12,48,100,0])await radius(strength);
+    for(const strength of [0,1,2,5,12,20,48,100,0,1,0])await radius(strength);
     await assert.rejects(radius(101));
     console.log('WebView2 applies the imported optical displacement filter; native host backdrop accepted Gaussian blur strengths and disabled at zero');
   }else if(mode==='auxiliary'){
@@ -342,6 +361,12 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('heading',{name:headings[locale],exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>document.documentElement.lang),locale);
     await page.screenshot({path:resolve(output,'window-updater-'+locale+'.png'),animations:'disabled',omitBackground:true});
+    for(const [width,height] of [[540,530],[420,415]]){
+      await page.setViewportSize({width,height});
+      const dimensions=await page.locator('.updater-window').evaluate(node=>({clientWidth:node.clientWidth,scrollWidth:node.scrollWidth,clientHeight:node.clientHeight,scrollHeight:node.scrollHeight,overflow:getComputedStyle(node).overflow,progressScrollbar:getComputedStyle(node.querySelector('.updater-progress')).scrollbarWidth}));
+      assert.equal(dimensions.overflow,'hidden');assert.equal(dimensions.progressScrollbar,'none');
+      assert.ok(dimensions.scrollWidth<=dimensions.clientWidth+1&&dimensions.scrollHeight<=dimensions.clientHeight+1,JSON.stringify(dimensions));
+    }
   }else if(mode==='offline'){
     assert.equal((await command('bootstrap')).cloudAvailable,true);
     await onboard('NEXORA_QA_Offline');
@@ -567,6 +592,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByLabel('Игровой никнейм').fill('Shikami QA');
     await screenshot('01-onboarding');
     await page.getByRole('button',{name:'Продолжить без облака'}).click();
+    await page.getByRole('button',{name:'Пропустить обучение',exact:true}).click();
     await page.getByRole('heading',{name:'Привет, Shikami QA!',exact:true}).waitFor();
     await page.getByRole('button',{ name:'Доход',exact:true}).first().click();
     await form('Новый доход','Записать',{'Сумма, $':'250000'});

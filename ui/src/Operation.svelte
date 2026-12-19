@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { CircleAlert, ImagePlus, X } from 'lucide-svelte';
   import { api, money, message, type Workspace, type Payload, type Money } from './api';
-  import type { Field, FormSpec } from './forms';
+  import { farmJobs, isFarmJob, type Field, type FormSpec } from './forms';
   import type { Locale } from './i18n';
   import { uiText } from './ui-text';
   let { spec, workspace, locale, onClose, onSaved, onMulti }: {spec:FormSpec;workspace:Workspace;locale:Locale;onClose:()=>void;onSaved:()=>Promise<void>;onMulti:()=>void}=$props();
@@ -16,10 +16,12 @@
   let impacts=$state<{name:string;before:Money;after:Money}[]|null>(null);
   let photoFile=$state<File|null>(null);
   let savedProduct=$state<string|null>(null);
+  let customJob=$state(false);
   const id=crypto.randomUUID();
   function initial(field:Field) {return spec.values?.[field.key] ?? field.value ?? (field.type==='check'?false:'')}
   onMount(()=> {
     values=Object.fromEntries([...spec.fields,...(spec.extra??[])].map(field=>[field.key,initial(field)]));
+    if(spec.name==='farm-start')customJob=Boolean(values.title)&&!isFarmJob(String(values.title));
     dialog.showModal();
     queueMicrotask(()=>dialog.querySelector<HTMLElement>("input:not([type=checkbox]),select,textarea")?.focus());
   });
@@ -137,7 +139,19 @@
       {:else}<label class="check"><input type="checkbox" checked={Boolean(values[field.key])} onchange={(event)=>{values[field.key]=event.currentTarget.checked;change()}}/>{t(field.label)}</label>{/if}
     {:else}
       <label for={fieldId}>{t(field.label)}</label>
-      {#if field.options}
+      {#if field.type==='farm-job'}
+        <select id={fieldId} required value={customJob?'__custom':String(values[field.key]??'')}
+          onchange={(event)=>{customJob=event.currentTarget.value==='__custom';values[field.key]=customJob?'':event.currentTarget.value;change()}}>
+          <option value="" disabled>{t('Выберите')}</option>
+          {#each farmJobs as group}
+            <optgroup label={t(group.label)}>
+              {#each group.jobs as [name,level]}<option value={name}>{t(name)} · {t('Уровень')} {level}</option>{/each}
+            </optgroup>
+          {/each}
+          <option value="__custom">{t('Другая работа')}</option>
+        </select>
+        {#if customJob}<input aria-label={t('Название работы')} placeholder={t('Название работы')} required value={String(values[field.key]??'')} oninput={(event)=>{values[field.key]=event.currentTarget.value;change()}}/>{/if}
+      {:else if field.options}
         <select id={fieldId} required={field.required!==false} value={String(values[field.key]??'')}
           onchange={(event)=>{values[field.key]=event.currentTarget.value;change()}}>
           {#if field.required===false}<option value="">{t('Не выбрано')}</option>{:else}<option value="" disabled>{t('Выберите')}</option>{/if}
@@ -148,10 +162,8 @@
           oninput={(event)=>{values[field.key]=event.currentTarget.value;change()}}></textarea>
       {:else}
         <input id={fieldId} type={field.type==='date'?'date':'text'} inputmode={field.type==='number'?'numeric':undefined}
-          list={field.suggestions?fieldId+'-suggestions':undefined}
           value={String(values[field.key]??'')} placeholder={t(field.placeholder??'')} required={field.required!==false}
           onblur={()=>groupMoney(field)} oninput={(event)=>{values[field.key]=event.currentTarget.value;change()}} />
-        {#if field.suggestions}<datalist id={fieldId+'-suggestions'}>{#each field.suggestions as suggestion}<option value={suggestion}></option>{/each}</datalist>{/if}
       {/if}
     {/if}
   </div>

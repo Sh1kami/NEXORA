@@ -121,6 +121,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             desktop::media::cloud,
             desktop::google_drive::google_drive,
             desktop::assistant::assistant,
+            desktop::speech::speech,
             desktop::legal::legal,
             desktop::media::storage,
             desktop::media::photo,

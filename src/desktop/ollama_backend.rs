@@ -25,6 +25,8 @@ use windows_sys::Win32::{
 use tauri::Emitter;
 
 pub const BACKENDS: [&str; 3] = ["CUDA", "Vulkan", "CPU"];
+static CANCEL_CALIBRATION:AtomicBool=AtomicBool::new(false);
+pub fn cancel_calibration(){CANCEL_CALIBRATION.store(true,Ordering::Release);}
 const RUNTIME_VERSION: &str = "0.40.22";
 const RUNTIME_SIZE: u64 = 1_770_695_005;
 const RUNTIME_SHA256: &str = "8c07d3b7cdc20d8d5a5e129b44f2001e1bd55a06623c448ddcfa91673103f0a8";
@@ -92,11 +94,11 @@ pub fn install(app:&tauri::AppHandle,state:&State)->Result<()> {
             completed+=count as u64;
             if completed>RUNTIME_SIZE{return Err("Размер архива Ollama не совпадает с проверенным выпуском".into());}
             file.write_all(&buffer[..count]).map_err(err)?;hash.update(&buffer[..count]);
-            if last.elapsed()>=Duration::from_millis(250){app.emit("nexora-ai-download",json!({"status":"Загрузка среды Ollama","completed":completed,"total":RUNTIME_SIZE})).map_err(err)?;last=Instant::now();}
+            if last.elapsed()>=Duration::from_millis(250){app.emit("nexora-ai-download",json!({"status":"aiDownloadRuntime","completed":completed,"total":RUNTIME_SIZE,"transferred":completed})).map_err(err)?;last=Instant::now();}
         }
         file.sync_all().map_err(err)?;drop(file);
         if completed!=RUNTIME_SIZE||format!("{:x}",hash.finalize())!=RUNTIME_SHA256{return Err("Архив Ollama не прошёл проверку SHA-256".into());}
-        app.emit("nexora-ai-download",json!({"status":"Проверка и распаковка Ollama"})).map_err(err)?;
+        app.emit("nexora-ai-download",json!({"status":"aiDownloadExtract","completed":completed,"total":RUNTIME_SIZE,"transferred":completed})).map_err(err)?;
         // The archive matches the pinned official digest. Extract only into the new staging directory.
         let tar=PathBuf::from(std::env::var_os("SystemRoot").ok_or("Не найдена системная папка Windows")?).join("System32/tar.exe");
         let mut child=Command::new(tar).arg("-xf").arg(&archive).arg("-C").arg(&output).creation_flags(0x08000000)
@@ -164,7 +166,7 @@ pub fn endpoint(path:&PathBuf,backend:&str,model:&str,client:&Client,state:&Stat
         }
     }
     *active=None;
-    let runtime=Runtime::start(path,backend,client,state,allow_game)?;
+    let runtime=Runtime::start(path,backend,client,state,allow_game,false)?;
     let endpoint=runtime.endpoint.clone();
     *active=Some(ManagedRuntime{backend:backend.to_owned(),model:model.to_owned(),runtime,allow_game});
     Ok(endpoint)
@@ -184,7 +186,7 @@ impl Drop for Runtime {
 }
 
 impl Runtime {
-    pub fn start(path: &PathBuf, backend: &str, client: &Client, state: &State, allow_game:bool) -> Result<Self> {
+    pub fn start(path: &PathBuf, backend: &str, client: &Client, state: &State, allow_game:bool,calibration:bool) -> Result<Self> {
         if state.game.load(Ordering::Relaxed)&&(!allow_game||backend!="CPU") {
             return Err("Локальный тест приостановлен на время GTA".into());
         }
@@ -247,7 +249,7 @@ impl Runtime {
         let stop=runtime.stop_watch.clone();
         runtime.watch=Some(std::thread::spawn(move||{
             while !stop.load(Ordering::Acquire) {
-                if game.load(Ordering::Relaxed)&&!allow_game {
+                if (game.load(Ordering::Relaxed)&&!allow_game)||(calibration&&CANCEL_CALIBRATION.load(Ordering::Acquire)) {
                     unsafe {TerminateJobObject(job.0,1);}
                     break;
                 }
@@ -276,20 +278,24 @@ impl Runtime {
 }
 
 pub fn benchmark(
+    app:&tauri::AppHandle,
     path: &PathBuf,
     state: &State,
     model: &str,
     client: &Client,
     probe: &Client,
 ) -> Result<(&'static str, Vec<Value>)> {
+    CANCEL_CALIBRATION.store(false,Ordering::Release);
     let mut scores = Vec::new();
-    for backend in BACKENDS {
+    for (index,backend) in BACKENDS.into_iter().enumerate() {
+        if CANCEL_CALIBRATION.load(Ordering::Acquire){return Err("Подбор вычислительного режима отменён".into());}
         if state.game.load(Ordering::Relaxed) {
             return Err("GTA запущена. Локальный тест остановлен".into());
         }
         let trial = (|| -> Result<(u128, u128, u128, u64)> {
+            app.emit("nexora-ai-calibration",json!({"backend":backend,"trial":0,"completed":index*4,"total":12})).map_err(err)?;
             let start = Instant::now();
-            let runtime = Runtime::start(path, backend, client, state,false)?;
+            let runtime = Runtime::start(path, backend, client, state,false,true)?;
             let runtime_ms = start.elapsed().as_millis();
             let sources = [
                 json!({"id":1,"text":"Article 12.1. On weekdays, drivers must park vehicles in the blue lot. The public lot may only be used by service staff. Overnight parking requires a permit."}),
@@ -300,7 +306,9 @@ pub fn benchmark(
             let input = json!({"question":"Where must a driver park on Tuesday?","language":"en","sources":sources});
             let format = super::assistant::selection_format(&sources);
             let mut times = [0; 3];
-            for time in &mut times {
+            for (trial,time) in times.iter_mut().enumerate() {
+                if CANCEL_CALIBRATION.load(Ordering::Acquire){return Err("Подбор вычислительного режима отменён".into());}
+                app.emit("nexora-ai-calibration",json!({"backend":backend,"trial":trial+1,"completed":index*4+trial+1,"total":12})).map_err(err)?;
                 if state.game.load(Ordering::Relaxed) {
                     return Err("Локальный ИИ приостановлен на время GTA".into());
                 }
@@ -337,6 +345,7 @@ pub fn benchmark(
             scores.push((backend, runtime, cold, warm, vram));
         }
     }
+    if CANCEL_CALIBRATION.load(Ordering::Acquire){return Err("Подбор вычислительного режима отменён".into());}
     if state.game.load(Ordering::Relaxed) {
         return Err("GTA запущена. Локальный тест остановлен".into());
     }

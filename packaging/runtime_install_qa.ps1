@@ -23,8 +23,10 @@ function Invoke-Button([string]$Name,[int]$Seconds) {
 }
 
 Invoke-Button 'NEXORA AI' 40
+$combined=$false
 if (-not (Test-Path -LiteralPath $RuntimePath)) {
-    Invoke-Button 'Скачать Ollama' 45
+    try { Invoke-Button 'Установить локальный ИИ' 20; $combined=$true }
+    catch { Invoke-Button 'Скачать Ollama' 45 }
     $until=[DateTime]::UtcNow.AddMinutes(9)
     while (-not (Test-Path -LiteralPath $RuntimePath)) {
         if ([DateTime]::UtcNow -gt $until) { throw 'Verified Ollama runtime installation timed out.' }
@@ -33,7 +35,7 @@ if (-not (Test-Path -LiteralPath $RuntimePath)) {
 }
 Write-Output 'Managed Ollama installed by NEXORA wizard.'
 if (-not (Test-Path -LiteralPath $ManifestPath)) {
-    Invoke-Button 'Скачать модель' 90
+    if (-not $combined) { Invoke-Button 'Скачать модель' 90 }
     $until=[DateTime]::UtcNow.AddMinutes(7)
     while (-not (Test-Path -LiteralPath $ManifestPath)) {
         if ([DateTime]::UtcNow -gt $until) { throw 'Ollama model download timed out.' }

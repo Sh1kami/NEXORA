@@ -33,6 +33,7 @@
     if(busy)return;
     query=input;error='';busy=true;
     try{
+      if(!query.trim()&&!title&&!only){matches=[];more=false;history=await api.legal<string[]>('history');return;}
       const result=await api.legal<Rule[]>('search',{query,favorites:only,scope,title,offset:append?matches.length:0});
       matches=append?[...matches,...result]:result;
       more=result.length===75;
@@ -68,7 +69,8 @@
     try{await api.legal('refresh');await load()}
     catch(cause){error=message(cause)}finally{checking=false;}
   }
-  function selectScope(next:'ooc'|'ic'){scope=next;title='';void search()}
+  function selectScope(next:'ooc'|'ic'){scope=next;title='';query='';void search()}
+  function selectTitle(next:string){title=next;query='';only=false;void search()}
   onMount(()=>{
     void load();
     const stop=listen('nexora-rules-updated',()=>void load());
@@ -82,11 +84,8 @@
     <button class:active={scope==='ic'} aria-pressed={scope==='ic'} disabled={busy} onclick={()=>selectScope('ic')}>{t('rulesIc')} · {server}</button>
     <button class:active={scope==='ooc'} aria-pressed={scope==='ooc'} disabled={busy} onclick={()=>selectScope('ooc')}>{t('rulesOoc')}</button>
   </div>
-  <div class="field-line"><label for="rule-document">{t('rulesTitle')}</label><select id="rule-document" bind:value={title} disabled={busy} onchange={()=>search()}>
-    <option value="">{t('rulesAllDocuments')}</option>{#each scopedTitles as item}<option value={item.title}>{item.title} · {item.articles}</option>{/each}
-  </select></div>
   {#if snapshot}<p class="muted">{t('rulesSnapshot')} · {snapshot.date} · {snapshot.articles} {t('rulesArticles')}</p>{/if}
-  <form class="field-line" onsubmit={event=>{event.preventDefault();void search()}}>
+  <form class="field-line rules-search" onsubmit={event=>{event.preventDefault();void search()}}>
     <label>{t('search')}<input bind:value={query} maxlength="256" type="search"/></label>
     <button class="primary" disabled={busy}><Search size={16}/> {t('search')}</button>
   </form>
@@ -101,7 +100,12 @@
 {#if error}<p role="alert" class="notice error">{error}</p>{/if}
 <div class="more-grid legal-grid">
   <section class="glass card">
-    <h2>{t('rulesOffline')}</h2>
+    <div class="between"><h2>{title||t('rulesOffline')}</h2>{#if title}<button class="secondary" disabled={busy} onclick={()=>selectTitle('')}>{t('rulesAllDocuments')}</button>{/if}</div>
+    {#if !title&&!query.trim()&&!only}
+      {#each scopedTitles as item (item.title)}
+        <button class="more-link" disabled={busy} onclick={()=>selectTitle(item.title)}><BookOpen size={18}/><span>{item.title}</span><small class="muted">{item.articles}</small></button>
+      {:else}<p class="muted">{busy?t('loading'):t('rulesEmptyOffline')}</p>{/each}
+    {:else}
     {#each matches as item (item.id)}
       <div class="legal-result">
         <button class="more-link" onclick={()=>show(item)}><BookOpen size={16}/><span>{item.title} {item.section}</span></button>
@@ -110,6 +114,7 @@
       <p class="muted">{item.text}</p>
     {:else}<p class="muted">{busy?t('loading'):query||only?t('empty'):t('rulesEmptyOffline')}</p>{/each}
     {#if more}<button class="secondary full" disabled={busy} onclick={()=>search(query,true)}>{t('more')}</button>{/if}
+    {/if}
   </section>
   <section class="glass card">
     <h2>{t('sources')}</h2>
@@ -127,7 +132,8 @@
 {#if selected}
   <article>
     <header class="dialog-header"><h2 id="rule-reader-title">{selected.title} {selected.section}</h2><button class="secondary" onclick={()=>reader?.close()}>{t('close')}</button></header>
-    <button class="text-button" onclick={()=>selected&&open(selected.source)}><ExternalLink size={15}/> {t('sources')}</button>
+    {#if selected.source==='https://forum.majestic-rp.ru/'}<p class="muted">{t('aiArchiveOrigin')}</p>{/if}
+    <button class="text-button" onclick={()=>selected&&open(selected.source)}><ExternalLink size={15}/> {t(selected.source==='https://forum.majestic-rp.ru/'?'aiForumHome':'aiOriginalSource')}</button>
     <p>{selected.text}</p>
     {#if revisions.length}
       <details><summary>{t('revisions')}</summary><div class="actions">

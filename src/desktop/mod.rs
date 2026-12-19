@@ -8,6 +8,7 @@ use std::{
 
 pub mod actions;
 pub mod assistant;
+pub mod speech;
 pub mod google_drive;
 pub mod legal;
 pub mod media;
@@ -49,6 +50,7 @@ pub fn project_link(page: &str) -> Result<()> {
         "developer" => "https://github.com/Sh1kami",
         "changes" => "https://github.com/Sh1kami/NEXORA/releases",
         "issues" => "https://github.com/Sh1kami/NEXORA/issues/new",
+        "suggestion" => "https://github.com/Sh1kami/NEXORA/issues/new?title=Feature%20request%3A%20",
         _ => return Err("Неизвестная ссылка проекта".into()),
     };
     assistant::open_browser(link)

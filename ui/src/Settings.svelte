@@ -8,12 +8,12 @@
   import { uiText } from './ui-text';
   import { applyAppearance, backdropStrength, customColors, palettes } from './appearance';
 
-  type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null;background:boolean;blur:number|null};
+  type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null;background:boolean;outline:boolean;blur:number|null};
   type CloudInfo={available:boolean;enabled:boolean;connected:boolean;staged:boolean;endpoint:string|null;status:{pending:number;conflicts:number};conflicts:{entity:string;id:string;local:string;remote:string}[];stockRejections:[string,string,number][]};
   let { page,w,refresh,locale }: {page:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale}=$props();
   const ui=(text:string)=>uiText(locale,text);
   const widgetTitles=['Баланс','Выбранная цель','Фарм','Перекуп','Цель','Доходы и расходы','Заработок в час','Игроки','Рейтинги','График капитала'];
-  const defaults=():Widget=>({enabled:false,pinned:true,passthrough:false,framed:false,opacity:244,zoom:1,size:[340,174],position:null,background:true,blur:null});
+  const defaults=():Widget=>({enabled:false,pinned:true,passthrough:false,framed:false,opacity:244,zoom:1,size:[340,174],position:null,background:true,outline:false,blur:null});
   let widgets=$state<Widget[]>(widgetTitles.map(defaults));
   let prefs=$state<Record<string,string|boolean|null>>({});
   let info=$state<CloudInfo|null>(null);
@@ -176,10 +176,12 @@
             <label class="check"><input type="checkbox" bind:checked={widget.pinned} onchange={saveWidgets}/> {ui("Поверх окон")}</label>
             <label class="check"><input type="checkbox" bind:checked={widget.passthrough} onchange={saveWidgets}/> {ui("Пропускать щелчки")}</label>
             <label class="check"><input type="checkbox" bind:checked={widget.background} onchange={saveWidgets}/> {ui("Фон виджета")}</label>
+            {#if !widget.background}<label class="check"><input type="checkbox" bind:checked={widget.outline} onchange={saveWidgets}/> {ui('Обводка без фона')}</label>{/if}
             <label>{ui("Непрозрачность")} <input type="range" min="0" max="255" bind:value={widget.opacity} onchange={saveWidgets} disabled={!widget.background}/></label>
             <label class="check"><input type="checkbox" checked={widget.blur===null} onchange={(event)=>{widget.blur=event.currentTarget.checked?null:Number(prefs.ui_backdrop_strength??40);void saveWidgets();}} disabled={!widget.background}/> {ui("Общее размытие")}</label>
             {#if widget.blur!==null}<label>{ui("Размытие")} {widget.blur}% <input type="range" min="0" max="100" bind:value={widget.blur} onchange={saveWidgets} disabled={!widget.background}/></label>{/if}
             <label>{ui("Масштаб")} <input type="range" min=".8" max="1.6" step=".05" bind:value={widget.zoom} onchange={saveWidgets}/></label>
+            <label>{ui('Размер виджета')}<select value={[.8,1,1.3].includes(widget.zoom)?String(widget.zoom):'custom'} onchange={(event)=>{widget.zoom=Number(event.currentTarget.value);void saveWidgets();}}><option value="0.8">{ui('Маленький')}</option><option value="1">{ui('Обычный')}</option><option value="1.3">{ui('Большой')}</option><option value="custom" disabled>{ui('Свой размер')}</option></select></label>
           </div>
         {/if}
       </article>

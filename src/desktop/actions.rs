@@ -233,6 +233,7 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                 "updates_quiet_game",
                 "updates_preview",
                 "ui_sidebar_collapsed",
+                "ui_star_dismissed",
                 "widget_goal",
                 "widgets_layout",
                 "reconciliation_threshold",

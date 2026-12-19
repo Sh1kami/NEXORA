@@ -1,7 +1,12 @@
 import { money, type Workspace, type Account, type Money, type Row, type Stock, type Goal, type Farm, type Trade, type Rental } from './api';
 
 export type Option={value:string;label:string};
-export type Field={key:string;label:string;type?:'number'|'date'|'check'|'textarea';options?:Option[];suggestions?:string[];value?:string|boolean;required?:boolean;half?:boolean;placeholder?:string};
+export type Field={key:string;label:string;type?:'number'|'date'|'check'|'textarea'|'farm-job';options?:Option[];value?:string|boolean;required?:boolean;half?:boolean;placeholder?:string};
+export const farmJobs=[
+  {label:'Легальные работы',jobs:[['Шахтёр',1],['Строитель',1],['Собиратель',1],['Рыбак',2],['Таксист',2],['Кладоискатель',2],['Повар',2],['Мусорщик',3],['Фермер',3],['Грибник',4],['Карьерщик',5],['Водитель автобуса',5],['Охотник',5],['Лесоруб',6],['Почтальон',7],['Электрик',8],['Инкассатор',9],['Пожарный',9],['Дальнобойщик',10]]},
+  {label:'Нелегальные работы',jobs:[['Закладчик',4],['Сыщик',6],['Грабитель домов',7],['Угонщик',8]]}
+] as const;
+export const isFarmJob=(name:string)=>farmJobs.some(group=>group.jobs.some(([job])=>job===name));
 export type FormSpec={name:string;title:string;description?:string;fields:Field[];extra?:Field[];values?:Record<string,string|boolean>;submit?:string;danger?:boolean};
 const f=(key:string,label:string,opts:Partial<Field>={}):Field=>({key,label,...opts});
 const num=(key:string,label:string,opts:Partial<Field>={}):Field=>f(key,label,{type:'number',...opts});
@@ -66,7 +71,7 @@ export const purchaseGoal=(w:Workspace,item:Goal):FormSpec=>({name:'goal-purchas
 export const createAccount=(item?:Account):FormSpec=>({name:item?'account-edit':'account-add',title:item?'Изменить счёт':'Новый счёт',
   values:item?{id:item.id,title:item.name,enabled:item.available}:{enabled:true},fields:[f('title','Название счёта'),flag('enabled','Включать в доступный баланс')]});
 export const startFarm=(w:Workspace):FormSpec=>({name:'farm-start',title:'Начать фарм',fields:[
-  f('title','Работа',{value:w.favoriteFarm??'',suggestions:['Дальнобойщик','Почтальон','Таксист','Автобусник','Шахтёр','Фермер','Рыбак','Мусорщик','Инкассатор']}),
+  f('title','Работа',{type:'farm-job',value:w.favoriteFarm==='Автобусник'?'Водитель автобуса':w.favoriteFarm??''}),
   account(w),flag('favorite','Выбирать эту работу в следующий раз'),
   f('showWidget','Отобразить виджет фарма',{type:'check',value:w.farmWidget??false})],submit:'Начать сессию'});
 export const finishFarm=(w:Workspace,item:Farm):FormSpec=>({name:'farm-state',title:'Завершить фарм',description:item.title,

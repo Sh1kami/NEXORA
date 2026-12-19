@@ -27,7 +27,7 @@ button.icon-button{width:36px;min-width:36px;min-height:34px;padding:0;color:var
 button.icon-button:hover{background:#a8a2df20;color:var(--text)}
 .full{width:100%}.muted{color:var(--muted)}.positive{color:var(--positive)}.negative{color:var(--negative)}.accent{color:var(--accent)}
 .glass{border:1px solid var(--line);background:linear-gradient(130deg,#2b2e41e8,#222736eb 58%,#202635e8);box-shadow:inset 0 1px #ffffff09,0 9px 27px #0a0c142f;backdrop-filter:blur(22px) saturate(120%)}
-.titlebar{height:42px;display:flex;justify-content:space-between;align-items:stretch;background:#1b1d2bc9;border-bottom:1px solid #b2abe417;padding:0 13px 0 18px;user-select:none}
+.titlebar{height:42px;display:flex;justify-content:space-between;align-items:stretch;background:transparent;border:0;padding:0 13px 0 18px;user-select:none}
 .title-drag{flex:1;display:flex;align-items:center;color:var(--accent);font-weight:650;font-size:.82rem;letter-spacing:.05em}
 .window-controls{display:flex;align-items:center;gap:4px}
 .window-controls button.window-close:hover{background:#7b354e;color:#fff}
@@ -56,6 +56,30 @@ input:not([type=checkbox],[type=range]),select,textarea{border:1px solid #a4a1d6
 .select-wrap select{padding-right:22px}
 option{background:#25293a;color:var(--text)}input::placeholder,textarea::placeholder{color:#a0a6bb}
 input[type=checkbox],input[type=range]{accent-color:var(--accent)}
+input[type=checkbox]:not([role=switch]){appearance:none;display:inline-grid;place-content:center;flex:none;width:17px;height:17px;min-width:17px;min-height:17px;margin:0;border:1px solid color-mix(in srgb,var(--accent) 38%,var(--field));border-radius:5px;background:var(--field);vertical-align:middle;cursor:pointer;transition:background .16s,border-color .16s}
+input[type=checkbox]:not([role=switch])::before{content:'';width:8px;height:5px;border-left:2px solid #191629;border-bottom:2px solid #191629;transform:translateY(-1px) rotate(-45deg);opacity:0}
+input[type=checkbox]:not([role=switch]):checked{background:var(--accent);border-color:var(--accent)}
+input[type=checkbox]:not([role=switch]):checked::before{opacity:1}
+input[type=checkbox]:not([role=switch]):hover:not(:disabled){border-color:var(--accent)}
+input[type=checkbox]:not([role=switch]):disabled{cursor:default}
+label.check{display:flex;align-items:center;gap:8px;min-width:0}
+.ai-download-progress{display:grid;gap:7px;margin-top:8px;min-width:0}
+.ai-download-progress progress{width:100%}
+.ai-download-progress .between strong:last-child{color:var(--accent);white-space:nowrap;font-variant-numeric:tabular-nums}
+@supports (appearance:base-select){
+  :root select,:root select::picker(select){appearance:base-select}
+  select{align-items:center;gap:8px;min-width:0}
+  select::picker(select){color:var(--text);background:rgb(var(--canvas,19 23 34));border:1px solid var(--line);border-radius:13px;padding:5px;margin-block-start:4px;box-shadow:0 12px 32px #090b1480;max-height:min(42vh,320px);overflow:auto;scrollbar-width:none}
+  select option{padding:9px 11px;min-height:34px;border-radius:8px;gap:8px;background:transparent;color:var(--text)}
+  select option:hover{background:color-mix(in srgb,var(--accent) 11%,transparent)}
+  select option:checked{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--text)}
+  select option:disabled{opacity:.45}
+  select option::checkmark{color:var(--accent);order:1;margin-left:auto}
+  select::picker-icon{color:var(--muted);transition:rotate .18s}
+  select:open::picker-icon{rotate:180deg}
+  .select-wrap .chevron{display:none}
+  .select-wrap select{padding-right:0}
+}
 textarea{resize:vertical;min-height:64px;max-height:190px}
 .loading,.recovery-screen{text-align:center;padding:30px;display:grid;justify-items:center;gap:14px}
 .recovery-screen .card{width:100%;text-align:left}
@@ -70,6 +94,7 @@ textarea{resize:vertical;min-height:64px;max-height:190px}
 .sidebar-profile{margin-top:auto;padding:12px 9px 6px;border-top:1px solid #aca3e021;overflow-wrap:anywhere}
 .sidebar-profile small{display:flex;gap:5px;align-items:center}
 .workspace{overflow:auto;scrollbar-width:thin;scrollbar-color:#74688c55 transparent;min-width:0}
+.workspace.scroll-fade{mask-image:linear-gradient(to bottom,transparent 0,black var(--workspace-fade,26px),black 100%)}
 .workspace-content{position:relative;width:min(100%,1660px);margin-inline:auto;padding:24px clamp(4px,1.6vw,24px) 28px 0}
 .workspace-content:not(.simple-home,.finance-home){padding-inline-start:6px}
 .dashboard-heading,.between{display:flex;align-items:center;justify-content:space-between;gap:12px}
@@ -149,6 +174,21 @@ progress::-webkit-progress-bar{background:#515569}progress::-webkit-progress-val
 .toast{position:fixed;bottom:16px;right:18px;z-index:30;display:flex;gap:9px;align-items:center;border-radius:13px;padding:8px 14px;border:1px solid var(--line);background:#3b3655;box-shadow:0 6px 15px #0005}
 .check,.switch-row{display:flex;align-items:center;gap:8px;line-height:1.4}.switch-row{justify-content:space-between;min-height:34px;border-bottom:1px solid #a8a2df14}.switch-row span{display:flex;align-items:center;gap:8px}.switch-row input[role="switch"]{appearance:none;width:38px;height:21px;border-radius:20px;border:1px solid #a4a0c955;background:#424655;position:relative;cursor:pointer;flex:none}.switch-row input[role="switch"]::before{content:"";position:absolute;left:2px;top:2px;width:15px;height:15px;border-radius:99px;background:#eeeeff;transition:transform .17s ease}.switch-row input[role="switch"]:checked{background:#ac98ee}.switch-row input[role="switch"]:checked::before{transform:translateX(17px);background:#252038}
 .field-line{margin:8px 0}.field-line input{flex:1;min-width:150px}.widget-controls{display:flex;flex-wrap:wrap;gap:12px;margin-top:10px}
+.field-line.rules-search{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}
+.rules-search label{display:grid;gap:6px;min-width:0}
+.rules-search input{width:100%;min-width:0;height:40px;margin:0}
+.rules-search .primary{height:40px;margin:0;white-space:nowrap}
+.ai-consent{margin:12px 0;padding:10px 12px;gap:14px;border:1px solid var(--line);border-radius:12px;background:rgb(255 255 255 / .025);align-items:center}
+.ai-consent span{min-width:0;flex:1;line-height:1.45;overflow-wrap:anywhere}
+.ai-consent input[role=switch]{flex:none;margin:0;width:38px;min-width:38px}
+.voice-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:9px 0;min-width:0}
+.voice-controls .voice-mic{display:inline-flex;align-items:center;gap:8px}
+.voice-recording{display:inline-flex;align-items:center;gap:7px;color:var(--negative)}
+.voice-recording .status-dot{background:var(--negative);box-shadow:0 0 9px var(--negative)}
+.voice-install{display:flex;align-items:center;flex-wrap:wrap;gap:9px;padding:12px;border-radius:13px;margin:8px 0}
+.voice-install p{flex-basis:100%;color:var(--muted)}
+.voice-install progress,.voice-controls progress{max-width:180px}
+@media(max-width:620px){.field-line.rules-search{grid-template-columns:1fr}.rules-search .primary{width:100%;justify-content:center}}
 pre{overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}.photo-drop{display:grid;justify-items:center;align-content:center;padding:20px;text-align:center;gap:12px;background:#181c2b;border:1px dashed #ab94ea80;border-radius:12px;min-height:130px;cursor:pointer}.photo-drop input[type=file]{position:absolute;width:1px;height:1px;opacity:0}.photo-drop img,.public-photo{max-width:100%;max-height:55vh;border-radius:10px}
 
 .overlay{border-radius:22px;padding:12px 17px;margin:0;width:100%;height:100%;overflow:auto;background:linear-gradient(135deg,rgb(37 40 59 / var(--widget-opacity,.96)),rgb(24 30 45 / var(--widget-opacity,.96)));box-shadow:inset 0 1px #c5b2ff3e;font-size:calc(var(--widget-scale,1)*1rem)}
@@ -387,5 +427,5 @@ dialog[open]{animation:dialog-in 210ms var(--ease-out) both}
 .legal-result .more-link { flex: 1; min-width: 0; }
 .legal-article p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .legal-article { margin-block: 14px; }
-.workspace .card:has(textarea) label { display: grid; gap: 8px; margin-block: 12px; }
+.workspace .card:has(textarea) label:not(.switch-row):not(.check) { display: grid; gap: 8px; margin-block: 12px; }
 .workspace .card progress { max-width: 100%; accent-color: var(--accent, #c7baf8); }

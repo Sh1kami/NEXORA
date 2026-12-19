@@ -22,6 +22,7 @@
   import LegalCenter from './LegalCenter.svelte';
   import AssistantCenter from './AssistantCenter.svelte';
   import ProfileCenter from './ProfileCenter.svelte';
+  import Guide from './Guide.svelte';
   const params=new URL(location.href).searchParams;
   const view=params.get('view')??'main';
   const widget=params.get('widget')??'balance';
@@ -31,6 +32,7 @@
   const ui=(text:string)=>uiText(locale,text);
   let w=$state<Workspace|null>(null);
   let page=$state('home');
+  let workspaceFade=$state(0);
   let form=$state<FormSpec|null>(null);
   let multiReconcile=$state(false);
   let revision=$state(0);
@@ -52,6 +54,8 @@
   let error=$state('');
   let toast=$state('');
   let sharedPending=$state(0);
+  let guide=$state(false);
+  let starPrompt=$state(false);
   let sharedPollActive=false;
   async function pollShared(){
     if(view!=='main'||document.hidden||sharedPollActive||page==='goals'||!w?.cloudActive){
@@ -117,6 +121,7 @@
     if(view==='main'){
       document.documentElement.style.setProperty('--ui-scale',String(options.ui_zoom??'1'));
       sidebarCollapsed=options.ui_sidebar_collapsed==='1';
+      starPrompt=options.ui_star_dismissed!=='1'&&Boolean(w&&!w.game&&(w.farm.filter(item=>item.state==='Finished').length>=3||w.trade.sales>=3));
     }
   }
   $effect(()=>{
@@ -185,7 +190,11 @@
     if(skip&&version)void update('skip',version).catch(cause=>error=message(cause));
     offer=null;showReleaseNotes=false;
   }
-  function go(next:string){page=next;error='';form=null;if(next==='goals')sharedPending=0;document.querySelector('.workspace')?.scrollTo(0,0)}
+  async function dismissStar(openProject=false){
+    try{if(openProject)await api.projectLink('project');await api.action('preference',{key:'ui_star_dismissed',value:'1'});starPrompt=false;}
+    catch(cause){error=message(cause);}
+  }
+  function go(next:string){page=next;error='';form=null;workspaceFade=0;if(next==='goals')sharedPending=0;document.querySelector('.workspace')?.scrollTo(0,0)}
   async function toggleSidebar(){
     const collapsed=!sidebarCollapsed;
     try{
@@ -289,7 +298,7 @@
       </form>
     </section></main>
   {:else if boot&&!boot.server}
-    <Onboarding {boot} {locale} onDone={async()=>{await initialize();await showPreferences();}}/>
+    <Onboarding {boot} {locale} onDone={async()=>{await initialize();await showPreferences();guide=true;}}/>
   {:else if w}
     <div class="shell" class:glass-home={page==='home'} class:simple-shell={!w.advanced} class:sidebar-collapsed={w.advanced&&sidebarCollapsed}>
       {#if w.advanced}
@@ -313,7 +322,7 @@
         <button class="sidebar-profile" title={t('profile')} onclick={()=>go('profile')}><strong>{w.nickname||w.server}</strong><small><span class="status-dot" class:positive={w.cloudActive}></span>{w.server} · {t(w.cloudActive?'cloud':'local')}</small></button>
       </aside>
       {/if}
-      <main class="workspace" aria-label={page==='assistant'?'NEXORA AI':t(page)}>
+      <main class="workspace" class:scroll-fade={workspaceFade>0} style:--workspace-fade={workspaceFade+'px'} onscroll={(event)=>workspaceFade=Math.min(26,event.currentTarget.scrollTop)} aria-label={page==='assistant'?'NEXORA AI':t(page)}>
         <div class="workspace-content" class:finance-home={w.advanced&&page==='home'} class:simple-home={!w.advanced&&page==='home'}>
           {#if page==='home'}
             {#if w.advanced}<FinanceDashboard {w} {locale} open={(spec)=>form=spec} {go}/>
@@ -353,6 +362,7 @@
         </nav>
       {/if}
     </div>
+    {#if guide}<Guide {locale} {go} close={()=>guide=false}/>{/if}
     {#if form}<Operation spec={form} workspace={w} {locale} onClose={()=>form=null} onSaved={saved}
       onMulti={()=>{form=null;multiReconcile=true}}/>{/if}
     {#if multiReconcile}<Reconcile {w} {locale} close={()=>multiReconcile=false} {saved}/>{/if}
@@ -365,6 +375,9 @@
 
 {#if view==='main'}
 <div class="notification-stack">
+{#if starPrompt&&!w?.game&&!guide&&!form&&!successOffer&&!offer}
+  <aside class="toast glass" role="status"><span>{t('starPrompt')}</span><button class="secondary" onclick={()=>dismissStar(true)}>{t('starAction')}</button><button class="icon-button" aria-label={t('close')} onclick={()=>dismissStar()}><X size={17}/></button></aside>
+{/if}
 {#if sharedPending>0&&page!=='goals'}
   <aside class="toast glass" role="status">
     <span>{t('sharedInvitations')} · {sharedPending}</span>

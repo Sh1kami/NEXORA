@@ -324,7 +324,7 @@ impl Ledger {
         );
         if !valid_transition
             || now < then
-            || (next == FarmState::Finished) != actual_balance.is_some()
+            || (next != FarmState::Finished && actual_balance.is_some())
         {
             return Err(Error::InvalidEntry);
         }
@@ -342,7 +342,19 @@ impl Ledger {
             if current != expected {
                 return Err(Error::StaleEntry);
             }
-            let difference = actual.checked_sub(current).ok_or(Error::Overflow)?;
+            let checkpoint = tx.query_row(
+                "SELECT value FROM local_settings WHERE key=?1",
+                [format!("farm_ocr/{session}/{account}")],
+                |r| r.get::<_,String>(0),
+            ).optional()?
+                .map(|value|serde_json::from_str::<BalanceCheckpoint>(&value).map_err(|_|Error::InvalidEntry))
+                .transpose()?;
+            // Reconcile only the change since the last verified HUD reading. Its
+            // initial physical balance can differ from the ledger's opening balance.
+            let difference = if let Some(checkpoint)=checkpoint {
+                let target=checkpoint.ledger.checked_add(actual.checked_sub(checkpoint.visible).ok_or(Error::Overflow)?).ok_or(Error::Overflow)?;
+                target.checked_sub(current).ok_or(Error::Overflow)?
+            }else{actual.checked_sub(current).ok_or(Error::Overflow)?};
             if difference != 0 {
                 let entry = Entry {
                     id: Uuid::new_v4(),
@@ -551,6 +563,22 @@ mod tests {
         assert_eq!(ledger.farm_sessions("A", 8)?[0].net, 40);
         ledger.change_farm_state("A", &session, FarmState::Paused, 9, None)?;
         assert!(observe(&mut ledger, 10_065, 10, false).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn closing_hud_session_excludes_preexisting_untracked_cash() -> Result<()> {
+        let mut ledger=Ledger::open(":memory:")?;
+        let cash=ledger.create_account("A","Cash",true)?;
+        let session=ledger.start_farm("A",&cash,"Trucking",0)?;
+        ledger.observe_farm_balance("A",&session,&cash,128_633,1,true,100_000)?;
+        ledger.observe_farm_balance("A",&session,&cash,135_105,2,false,100_000)?;
+        ledger.settle_farm("A",&session,3,135_200,6_472)?;
+        assert_eq!(ledger.farm_sessions("A",3)?[0].net,6_567);
+        assert_eq!(ledger.balance("A",&cash)?,6_567);
+        let next=ledger.start_farm("A",&cash,"Trucking",4)?;
+        ledger.change_farm_state("A",&next,FarmState::Finished,5,None)?;
+        assert_eq!(ledger.farm_sessions("A",5)?[0].net,0);
         Ok(())
     }
 

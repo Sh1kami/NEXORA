@@ -111,6 +111,17 @@ struct Backdrop {
     visual: SpriteVisual,
 }
 
+fn blur_curve(strength: u8) -> (f32, f32) {
+    let normalized = f32::from(strength.min(100)) / 100.0;
+    let ramp = (normalized / 0.20).min(1.0);
+    // A host backdrop can have a visible baseline when activated. Fade its
+    // native contribution over the low end while increasing the real radius.
+    (
+        60.0 * normalized.powf(1.5),
+        ramp * ramp * (3.0 - 2.0 * ramp),
+    )
+}
+
 thread_local! {
     static QUEUE: RefCell<Option<DispatcherQueueController>> = const { RefCell::new(None) };
     static WINDOWS: RefCell<HashMap<String, (isize, Backdrop)>> = RefCell::new(HashMap::new());
@@ -173,6 +184,7 @@ impl Backdrop {
 
     fn radius(&self, strength: u8) -> windows::core::Result<()> {
         if strength == 0 {
+            self.visual.SetOpacity(0.0)?;
             self.visual.SetIsVisible(false)?;
             return if self.visual.IsVisible()? {
                 Err(Error::from(E_INVALIDARG))
@@ -181,7 +193,7 @@ impl Backdrop {
             };
         }
         let property = HSTRING::from("Blur.BlurAmount");
-        let radius = f32::from(strength) * 0.60;
+        let (radius, opacity) = blur_curve(strength);
         let properties = self.brush.Properties()?;
         properties.InsertScalar(&property, radius)?;
         let mut actual = 0.0;
@@ -190,7 +202,27 @@ impl Backdrop {
         {
             return Err(Error::from(E_INVALIDARG));
         }
+        self.visual.SetOpacity(opacity)?;
+        if (self.visual.Opacity()? - opacity).abs() > 0.001 {
+            return Err(Error::from(E_INVALIDARG));
+        }
         self.visual.SetIsVisible(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blur_curve;
+    #[test]
+    fn native_blur_starts_gently_and_increases_monotonically() {
+        assert_eq!(blur_curve(0), (0.0, 0.0));
+        assert_eq!(blur_curve(100), (60.0, 1.0));
+        assert!(blur_curve(1).0 < 0.1 && blur_curve(1).1 < 0.01);
+        for strength in 1..=100 {
+            let (previous_radius, previous_opacity) = blur_curve(strength - 1);
+            let (radius, opacity) = blur_curve(strength);
+            assert!(radius > previous_radius && opacity >= previous_opacity && opacity <= 1.0);
+        }
     }
 }
 

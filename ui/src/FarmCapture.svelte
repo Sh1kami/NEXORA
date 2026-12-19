@@ -25,6 +25,7 @@
   let startPoint=$state<{x:number;y:number}|null>(null);
   let selection=$state<{x:number;y:number;width:number;height:number}|null>(null);
   let previewDialog=$state<HTMLDialogElement>();
+  let zoom=$state(1);
   let sessions=$derived(w.farm.filter(item=>item.state==='Running'&&!item.needsConfirmation));
 
   async function status(initial=false){
@@ -49,7 +50,7 @@
   async function chooseRegion(index:number|'report'){
     if(busy)return;
     busy=true;error='';notice=t('captureCountdown');
-    try{preview=await api.farmCapture<Preview>('preview');selecting=index;selection=null;startPoint=null;previewDialog?.showModal();}
+    try{preview=await api.farmCapture<Preview>('preview');selecting=index;selection=null;startPoint=null;zoom=1;previewDialog?.showModal();}
     catch(cause){error=message(cause);}
     finally{busy=false;notice='';}
   }
@@ -137,7 +138,7 @@
       <label for="capture-session">{t('captureSession')}</label><select id="capture-session" bind:value={selectedSession}>
         <option value="">{t('select')}</option>{#each sessions as session}<option value={session.id}>{session.title}</option>{/each}
       </select>
-      <button class="primary" disabled={busy||dirty||!selectedSession||(!config.slots.length&&!config.reportRegion)} onclick={()=>enable(selectedSession)}>{t('captureStart')}</button>
+      <button class="primary" disabled={busy||dirty||!selectedSession||(!config.slots.length&&!config.reportRegion&&!config.delivery)} onclick={()=>enable(selectedSession)}>{t('captureStart')}</button>
     </div>
   {/if}
   {#if observations.length}<div class="stack">
@@ -154,10 +155,11 @@
   <header class="dialog-header"><h2>{t('captureSelectRegion')}</h2><button class="icon-button" aria-label={t('close')} onclick={()=>previewDialog?.close()}><X size={18}/></button></header>
   <p class="muted">{t(selecting==='report'?'captureReportDrag':'captureDrag')}</p>
   {#if preview}
-    <div class="capture-preview" role="presentation" onpointerdown={down} onpointermove={move} onpointerup={up}>
+    <label class="field-line"><span>{t('captureZoom')} · {Math.round(zoom*100)}%</span><input type="range" min="1" max="3" step="0.25" bind:value={zoom}/></label>
+    <div class="capture-viewport"><div class="capture-preview" style:width={(zoom*100)+'%'} role="presentation" onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={()=>startPoint=null}>
       <img src={preview.image} alt={t('capturePreview')} draggable="false"/>
       {#if selection}<div class="capture-mark" style:left={selection.x*100+'%'} style:top={selection.y*100+'%'} style:width={selection.width*100+'%'} style:height={selection.height*100+'%'}></div>{/if}
-    </div>
+    </div></div>
     {#if error}<p class="notice error" role="alert">{error}</p>{/if}
     <footer class="dialog-actions"><button class="secondary" onclick={()=>previewDialog?.close()}>{t('cancel')}</button><button class="primary" disabled={!selection} onclick={accept}>{t('save')}</button></footer>
   {/if}
@@ -168,6 +170,8 @@
   .capture-settings h2{display:flex;align-items:center;gap:8px}
   .capture-slot{display:grid;gap:8px}
   .capture-dialog{width:min(920px,94vw)}
+  .capture-viewport{max-height:48vh;overflow:auto;scrollbar-width:none;border-radius:12px}
+  .capture-viewport::-webkit-scrollbar{display:none}
   .capture-preview{position:relative;cursor:crosshair;touch-action:none;user-select:none;overflow:hidden;border-radius:12px}
   .capture-preview img{display:block;width:100%;height:auto;pointer-events:none}
   .capture-mark{position:absolute;border:2px solid var(--accent);background:#a997fa33;pointer-events:none}
