@@ -1,0 +1,58 @@
+"""Exercise the actual signed client's runtime and model wizard on hosted Windows."""
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+
+from live_update_windows import RunnerDesktop, wait_until
+from smoke_windows import run_app, seed_upgrade_state, check, post_message
+
+
+def main():
+    assert os.environ.get('GITHUB_ACTIONS') == 'true'
+    candidate, output = map(lambda value: Path(value).resolve(), sys.argv[1:])
+    output.mkdir(parents=True, exist_ok=False)
+    installation = output / 'installation'
+    installation.mkdir()
+    for name in ('Nexora.exe', 'update.exe', 'update-recovery.exe'):
+        shutil.copy2(candidate / name, installation / name)
+    executable = installation / 'Nexora.exe'
+    local = output / 'appdata'
+    models = output / 'models'
+    local.mkdir(); models.mkdir()
+    environment = {'LOCALAPPDATA': str(local), 'OLLAMA_MODELS': str(models),
+                   'WEBVIEW2_USER_DATA_FOLDER': str(output / 'webview')}
+    with RunnerDesktop() as desktop:
+        run_app(desktop, executable, environment={**environment, 'HTTPS_PROXY': 'http://127.0.0.1:1'}, measure=False)
+        db = installation / 'nexora-data' / 'ledger.sqlite3'
+        seed_upgrade_state(db)
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.executemany('INSERT OR REPLACE INTO local_settings(key,value) VALUES(?,?)', [
+                ('ui_locale','ru'), ('cloud_disabled','1'), ('cloud_prompt_dismissed','1'),
+                ('updates_start','0'), ('updates_background','0'), ('ai_compute','cpu'),
+                ('ai_local_model','qwen2.5:1.5b'), ('game_processes','nexora-qa-never-game.exe')])
+        with desktop.start(executable, environment=environment) as app:
+            hwnd = wait_until(lambda: app.windows().get('NEXORA'), 30, 'NEXORA window unavailable')
+            runtime = local / 'Nexora' / 'ai-runtime' / '0.40.22' / 'ollama.exe'
+            manifest = models / 'manifests' / 'registry.ollama.ai' / 'library' / 'qwen2.5' / '1.5b'
+            result = subprocess.run(['pwsh','-NoProfile','-NonInteractive','-File',str(Path(__file__).with_name('runtime_install_qa.ps1')),
+                                     '-Handle',str(hwnd),'-RuntimePath',str(runtime),'-ManifestPath',str(manifest)],
+                                    capture_output=True, encoding='utf-8', timeout=1100, creationflags=subprocess.CREATE_NO_WINDOW)
+            (output / 'wizard.log').write_text(result.stdout + result.stderr, encoding='utf-8')
+            if result.returncode:
+                raise RuntimeError(result.stdout + result.stderr)
+            assert runtime.is_file() and manifest.is_file()
+            (output/'result.json').write_text(json.dumps({'runtimeInstalled': True,'modelInstalled': True,'cpuModelTest': True},indent=2),encoding='utf-8')
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("INSERT OR REPLACE INTO local_settings(key,value) VALUES('close_to_tray','0')")
+            check(post_message(hwnd,0x0010,0,0))
+            app.wait(15000)
+            print(result.stdout.strip(),flush=True)
+
+
+if __name__ == '__main__':
+    main()

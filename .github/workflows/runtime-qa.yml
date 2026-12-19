@@ -1,0 +1,62 @@
+name: Managed local AI runtime QA
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Signed Windows candidate build run ID
+        required: true
+        type: string
+      version:
+        description: Version to verify
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  runtime:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
+      GH_TOKEN: ${{ github.token }}
+      CANDIDATE_RUN: ${{ inputs.run_id }}
+      CANDIDATE_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Check the candidate source
+        shell: pwsh
+        run: |
+          if ($env:CANDIDATE_RUN -notmatch '^\d+$' -or $env:CANDIDATE_VERSION -notmatch '^\d+\.\d+\.\d+-rc\.\d+$') { throw 'Invalid candidate input.' }
+          $run=gh api "repos/Sh1kami/NEXORA/actions/runs/$env:CANDIDATE_RUN" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $run.conclusion -ne 'success' -or $run.path -ne '.github/workflows/release.yml' -or $run.head_branch -ne 'main') { throw 'Unexpected candidate source.' }
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-release-candidate
+          repository: Sh1kami/NEXORA
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify and exercise the actual runtime wizard
+        shell: pwsh
+        run: |
+          node packaging/verify-release.mjs candidate --runtime --version $env:CANDIDATE_VERSION
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python packaging/runtime_install_qa.py candidate target/runtime-install-qa
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runtime-install-qa
+          if-no-files-found: ignore
+          path: |
+            target/runtime-install-qa/wizard.log
+            target/runtime-install-qa/result.json
