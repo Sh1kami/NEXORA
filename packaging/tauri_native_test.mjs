@@ -254,30 +254,37 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.waitForFunction(()=>!(document.querySelector('input[role="switch"]')?.checked));
   }else if(mode==='offline-rules'){
     await onboard('NEXORA_QA_Rules');
-    await command('legal',{name:'sources',data:{}});
-    execFileSync('python',['-c',`
-import sqlite3, sys
-from pathlib import Path
-with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db:
-    db.execute("INSERT INTO documents(server,title,section,source,text) VALUES(?,?,?,?,?)",
-        ('Phoenix','Тестовое правило','77.4','https://forum.majestic-rp.ru/threads/fixture.1/', 'Вымышленная статья. Парковка отмечена синей линией.'))
-`,database],{windowsHide:true});
+    const catalog=await command('legal',{name:'catalog',data:{}});
+    assert.ok(catalog.titles.some(item=>item.server==='Phoenix'&&item.title==='Уголовный кодекс'));
+    assert.ok(catalog.titles.some(item=>item.server==='Phoenix'&&item.title==='Дорожный кодекс'));
+    assert.ok(catalog.titles.some(item=>item.server===''&&item.title==='Основные правила проекта'));
     await navigate('Правовой центр');
-    await page.getByRole('searchbox').fill('77.4');
+    const documentSelect=page.getByLabel('Название документа');
+    await documentSelect.locator('option[value="Уголовный кодекс"]').waitFor({state:'attached'});
+    await documentSelect.selectOption('Уголовный кодекс');
+    await page.getByRole('searchbox').fill('1.1');
     await page.getByRole('button',{name:'Поиск по правилам'}).click();
-    await page.getByRole('button',{name:'Тестовое правило 77.4'}).click();
-    const reader=page.getByRole('dialog',{name:'Тестовое правило 77.4'});
-    await reader.getByText('Вымышленная статья. Парковка отмечена синей линией.').waitFor();
+    const result=page.getByRole('button',{name:/Уголовный кодекс.*1\.1/}).first();
+    await result.click();
+    const reader=page.getByRole('dialog',{name:/Уголовный кодекс/});
+    await reader.waitFor();
+    assert.ok((await reader.locator('article p').first().innerText()).length>20);
     await screenshot('offline-rule-reader');
     await reader.getByRole('button',{name:'Закрыть',exact:true}).click();
     await reader.waitFor({state:'hidden'});
-    console.log('Offline rule search opened the complete local text in a native dialog');
+    await page.getByRole('button',{name:'Общие правила (OOC)',exact:true}).click();
+    await documentSelect.locator('option[value="Основные правила проекта"]').waitFor({state:'attached'});
+    assert.equal(await documentSelect.locator('option[value="Уголовный кодекс"]').count(),0);
+    console.log('Offline corpus contains separate Phoenix criminal and traffic codes and OOC rules');
   }else if(mode==='backdrop'){
     await onboard('NEXORA_QA_Backdrop');
+    await page.waitForFunction(()=>document.querySelector('.lg-host .lg-pane .lg-view')&&
+      Array.from(document.querySelectorAll('feDisplacementMap')).some(node=>Number(node.getAttribute('scale'))!==0)&&
+      Array.from(document.querySelectorAll('.lg-view')).some(node=>getComputedStyle(node).backdropFilter.includes('url(')));
     const radius=strength=>command('native',{name:'backdrop-radius',data:{strength}});
     for(const strength of [0,12,48,100,0])await radius(strength);
     await assert.rejects(radius(101));
-    console.log('Native host backdrop accepted multiple Gaussian blur strengths and disabled at zero');
+    console.log('WebView2 applies the imported optical displacement filter; native host backdrop accepted Gaussian blur strengths and disabled at zero');
   }else if(mode==='auxiliary'){
     await onboard('NEXORA_QA_Windows');
     const {accounts}=await command('workspace');

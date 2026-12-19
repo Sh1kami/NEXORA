@@ -1,28 +1,28 @@
 use std::{cell::RefCell, collections::HashMap};
 use windows::{
-    core::{implement, Error, Interface, GUID, HSTRING, PCWSTR},
     Foundation::{IPropertyValue, PropertyValue},
     Graphics::Effects::{
-        IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectSource_Impl, IGraphicsEffect_Impl,
+        IGraphicsEffect, IGraphicsEffect_Impl, IGraphicsEffectSource, IGraphicsEffectSource_Impl,
     },
     System::{DispatcherQueue, DispatcherQueueController},
+    UI::Composition::{
+        CompositionEffectBrush, CompositionEffectSourceParameter, CompositionGetValueStatus,
+        Compositor, Desktop::DesktopWindowTarget, SpriteVisual,
+    },
     Win32::{
         Foundation::{E_INVALIDARG, HWND},
-        Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH},
+        Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute},
         System::WinRT::{
             Composition::ICompositorDesktopInterop,
-            CreateDispatcherQueueController, DispatcherQueueOptions,
+            CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT,
+            DispatcherQueueOptions,
             Graphics::Direct2D::{
-                IGraphicsEffectD2D1Interop, IGraphicsEffectD2D1Interop_Impl,
                 GRAPHICS_EFFECT_PROPERTY_MAPPING, GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT,
+                IGraphicsEffectD2D1Interop, IGraphicsEffectD2D1Interop_Impl,
             },
-            DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT,
         },
     },
-    UI::Composition::{
-        CompositionEffectBrush, CompositionEffectSourceParameter, Compositor,
-        Desktop::DesktopWindowTarget, SpriteVisual,
-    },
+    core::{Error, GUID, HSTRING, Interface, PCWSTR, implement},
 };
 use windows_collections::IIterable;
 use windows_numerics::Vector2;
@@ -173,12 +173,23 @@ impl Backdrop {
 
     fn radius(&self, strength: u8) -> windows::core::Result<()> {
         if strength == 0 {
-            return self.visual.SetIsVisible(false);
+            self.visual.SetIsVisible(false)?;
+            return if self.visual.IsVisible()? {
+                Err(Error::from(E_INVALIDARG))
+            } else {
+                Ok(())
+            };
         }
-        self.brush.Properties()?.InsertScalar(
-            &HSTRING::from("Blur.BlurAmount"),
-            f32::from(strength) * 0.60,
-        )?;
+        let property = HSTRING::from("Blur.BlurAmount");
+        let radius = f32::from(strength) * 0.60;
+        let properties = self.brush.Properties()?;
+        properties.InsertScalar(&property, radius)?;
+        let mut actual = 0.0;
+        if properties.TryGetScalar(&property, &mut actual)? != CompositionGetValueStatus::Succeeded
+            || (actual - radius).abs() > 0.01
+        {
+            return Err(Error::from(E_INVALIDARG));
+        }
         self.visual.SetIsVisible(true)
     }
 }

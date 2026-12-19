@@ -232,6 +232,9 @@
     <div class="field-line"><label for="backdrop-strength">{ui("Сила размытия за окном")}</label><input id="backdrop-strength" type="range" min="0" max="100" value={Number(prefs.ui_backdrop_strength??45)} disabled={prefs.ui_glass_system_blur!=='1'}
       oninput={(event)=>previewBackdrop(event.currentTarget.value)} onchange={(event)=>{previewBackdrop(event.currentTarget.value);void set('ui_backdrop_strength',event.currentTarget.value)}}/>
       <output for="backdrop-strength">{prefs.ui_backdrop_strength??'45'}%</output></div>
+    {#if prefs.ui_glass_system_blur==='1'&&Number(prefs.ui_window_opacity??100)===100}
+      <p class="muted">{ui("Увеличьте прозрачность фона окна, чтобы увидеть размытие рабочего стола.")}</p>
+    {/if}
     <div class="field-line"><label for="liquid-blur">{ui("Размытие поверхностей интерфейса")}</label><input id="liquid-blur" type="range" min="0" max="100" value={Number(prefs.ui_glass_blur??65)} disabled={prefs.ui_experimental_glass==='0'}
       oninput={(event)=>previewAppearance('ui_glass_blur',event.currentTarget.value)} onchange={(event)=>appearance('ui_glass_blur',event.currentTarget.value)}/>
       <output for="liquid-blur">{prefs.ui_glass_blur??'65'}%</output></div>
