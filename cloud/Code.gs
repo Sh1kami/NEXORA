@@ -66,6 +66,7 @@ function doGet() {
     initialized, image_storage_initialized: initialized && Boolean(properties.getProperty('IMAGE_FOLDER_ID')),
     ai_profile_grants: initialized && typeof key === 'string' && SECRET.test(key),
     account_deletion: initialized, shared_goals: properties.getProperty('NEXORA_SCHEMA_VERSION')==='3',
+    google_recovery:true, owner_routing:true,
     google_required: properties.getProperty('NEXORA_GOOGLE_REQUIRED')==='1' });
 }
 
@@ -118,8 +119,20 @@ function dispatch_(db, request) {
   const nicknameKey = "nick:" + nickname.toLowerCase();
   const users = db.getSheetByName('Users');
   const allUsers = rows_(users, 6);
+  if (request.action === 'google_recover') {
+    if (!permit_('google-recovery-attempt',120)) return {ok:false,error:'quota'};
+    const linked = googleSubject_(request.google_token);
+    if (!linked) return {ok:false,error:'google_required'};
+    const index = allUsers.findIndex(row => row[5] === linked);
+    if (index < 0) return {ok:false,error:'google_profile_missing'};
+    if (!permit_('google-recovery:'+linked, 6)) return {ok:false,error:'quota'};
+    const row=allUsers[index];
+    users.getRange(index+2,5,1,1).setValue('sha256:'+digest_(request.secret));
+    SpreadsheetApp.flush();
+    return {ok:true,owner:row[3],nickname:JSON.parse(row[1]),server:JSON.parse(row[2]),rental_sync:true,farm_trip_sync:true};
+  }
   const sharedAction = typeof request.action === 'string' && request.action.startsWith('shared_goal_');
-  const byOwner = (['authenticate', 'profile_nickname', 'ai_grant', 'delete_account'].includes(request.action) || sharedAction) && typeof request.owner === 'string';
+  const byOwner = typeof request.owner === 'string' && UUID.test(request.owner);
   const personOffset = allUsers.findIndex(row => byOwner ? row[3] === request.owner : row[0] === nicknameKey);
   const person = allUsers[personOffset];
   const hash = digest_(request.secret);
@@ -129,13 +142,14 @@ function dispatch_(db, request) {
     if (receipt === '1') return { ok: true, owner: request.owner };
   }
   if (request.action === 'register' && !person) {
+    if (byOwner) return {ok:false,error:'unauthorized'};
     if (!permit_('registration', 24)) return { ok: false, error: 'quota' };
     const server = request.server;
     if (typeof server !== 'string' || !/^[\p{L}\p{N}][\p{L}\p{N}_ -]{0,63}$/u.test(server)) {
       return { ok: false, error: 'invalid_server' };
     }
     const owner = Utilities.getUuid();
-    if(requireGoogle){
+    if(requireGoogle || request.google_token){
       const linked=googleSubject_(request.google_token);
       if(!linked)return {ok:false,error:'google_required'};
       if(allUsers.some(row=>row[5]===linked))return {ok:false,error:'google_already_linked'};
@@ -157,7 +171,13 @@ function dispatch_(db, request) {
     if (request.confirm !== true || request.owner !== owner) return { ok: false, error: 'invalid_request' };
     return deleteAccount_(db, owner, request.secret);
   }
-  if(requireGoogle){
+  const grantKey = request.action === 'ai_grant' ? PropertiesService.getScriptProperties().getProperty('NEXORA_AI_GRANT_KEY') : null;
+  if (request.action === 'ai_grant') {
+    if (request.owner !== owner || typeof request.body_hash !== 'string' || !SECRET.test(request.body_hash)) return {ok:false,error:'invalid_request'};
+    if (typeof grantKey !== 'string' || !SECRET.test(grantKey)) return {ok:false,error:'ai_unavailable'};
+  }
+  // AI always requires Google identity, including during migration of legacy sync clients.
+  if(requireGoogle || person[5] || request.google_token || request.action==='ai_grant'){
     const linked=googleSubject_(request.google_token);
     if(!linked)return {ok:false,error:'google_required'};
     if(person[5]&&person[5]!==linked)return {ok:false,error:'google_mismatch'};
@@ -173,16 +193,11 @@ function dispatch_(db, request) {
     return { ok: true, owner, nickname: JSON.parse(person[1]), server: JSON.parse(person[2]), rental_sync: true, farm_trip_sync:true };
   }
   if (request.action === 'ai_grant') {
-    if (request.owner !== owner || typeof request.body_hash !== 'string' || !SECRET.test(request.body_hash)) {
-      return { ok: false, error: 'invalid_request' };
-    }
-    const key = PropertiesService.getScriptProperties().getProperty('NEXORA_AI_GRANT_KEY');
-    if (typeof key !== 'string' || !SECRET.test(key)) return { ok: false, error: 'ai_unavailable' };
     const exp = Math.floor(Date.now() / 1000) + 90;
     // Re-registering a deleted profile must not reset the daily AI account quota.
-    const quotaOwner=googleIdentity?googleIdentity.slice(0,32).replace(/^(........)(....)(....)(....)(............)$/,'$1-$2-$3-$4-$5'):owner;
+    const quotaOwner=googleIdentity.slice(0,32).replace(/^(........)(....)(....)(....)(............)$/,'$1-$2-$3-$4-$5');
     const scope = ['nexora-ai-v1', quotaOwner, Utilities.getUuid(), exp, request.body_hash].join('.');
-    const signature = Utilities.computeHmacSha256Signature(scope, key, Utilities.Charset.UTF_8);
+    const signature = Utilities.computeHmacSha256Signature(scope, grantKey, Utilities.Charset.UTF_8);
     const proof = signature.map(byte => ('0' + (byte & 255).toString(16)).slice(-2)).join('');
     return { ok: true, token: scope + '.' + proof };
   }
@@ -679,7 +694,15 @@ function staticId_(db, owner, server, request) {
   const ids = Object.assign(Object.create(null), stored.staticByServer || {});
   if (request.static_id !== undefined) {
     if (request.static_id === null) delete ids[server];
-    else if (typeof request.static_id === 'string' && /^[0-9]{1,12}$/.test(request.static_id)) ids[server] = request.static_id;
+    else if (typeof request.static_id === 'string' && /^[0-9]{1,12}$/.test(request.static_id)) {
+      const next=request.static_id.replace(/^0+(?=\d)/,'');
+      const users=rows_(db.getSheetByName('Users'),6);
+      const current=users.find(row=>row[3]===owner);
+      const peers=new Set(users.filter(row=>row[3]!==owner&&hiddenQa_(row[0])===hiddenQa_(current[0])).map(row=>row[3]));
+      const tab=db.getSheetByName('PublicProfiles');
+      if(tab&&rows_(tab,2).some(row=>peers.has(row[0])&&String((JSON.parse(row[1]).staticByServer||{})[server]||'').replace(/^0+(?=\d)/,'')===next))return {ok:false,error:'static_id_unavailable'};
+      ids[server]=request.static_id;
+    }
     else return { ok: false, error: 'invalid_static_id' };
     stored.staticByServer = ids;
     if (!writePrivacy_(db, owner, stored)) return { ok: false, error: 'not_initialized' };

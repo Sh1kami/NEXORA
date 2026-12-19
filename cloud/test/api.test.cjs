@@ -129,6 +129,7 @@ test('authenticated nickname change preserves owner and accepts an old recovery 
   assert.equal(renamed.owner, original.owner);
   assert.equal(renamed.nickname, 'Carol');
   assert.equal(call('authenticate', rename).nickname, 'Carol');
+  assert.ok(call('pull',{...rename,after:0}).ok);
   assert.equal(call('profile_nickname', { ...rename, next_nickname: 'Carol' }).owner, original.owner);
 });
 
@@ -150,7 +151,9 @@ test('health reports database and image initialization without exposing identifi
 
 test('AI grants require a real profile, expire, and bind the exact request digest', () => {
   const now = 1780000000000;
-  const call = fixture({now});
+  const googleToken='a'.repeat(40)+'.b.c';
+  const subject='1'.repeat(64);
+  const call = fixture({now,googleSubjects:{[googleToken]:subject}});
   const {owner}=call('register',alice);
   const body_hash='b'.repeat(64);
   const request={...alice,owner,body_hash};
@@ -159,14 +162,17 @@ test('AI grants require a real profile, expire, and bind the exact request diges
   call.context.PropertiesService.getScriptProperties().setProperty('NEXORA_AI_GRANT_KEY',key);
   assert.equal(call('ai_grant',{...request,secret:bob.secret}).error,'unauthorized');
   assert.equal(call('ai_grant',{...request,body_hash:'other'}).error,'invalid_request');
-  const {token}=call('ai_grant',request);
+  assert.equal(call('ai_grant',request).error,'google_required');
+  const {token}=call('ai_grant',{...request,google_token:googleToken});
   const [aud,sub,id,exp,digest,mac]=token.split('.');
   assert.equal(aud,'nexora-ai-v1');
-  assert.equal(sub,owner);
+  assert.equal(sub,'11111111-1111-1111-1111-111111111111');
   assert.match(id,/^[0-9a-f-]{36}$/);
   assert.equal(Number(exp),now/1000+90);
   assert.equal(digest,body_hash);
   assert.equal(mac,createHmac('sha256',key).update([aud,sub,id,exp,digest].join('.')).digest('hex'));
+  assert.equal(call('authenticate',alice).error,'google_required');
+  assert.equal(call('register',{...bob,google_token:googleToken}).error,'google_already_linked');
 });
 
 test('an interrupted commit can be retried without posting twice', () => {
@@ -211,7 +217,8 @@ test('public goals reveal only selected data and require consent for the specifi
   const photo = change('images', goal, { entity: 'goal', media_id: media });
   const push = changes => call('push', { ...alice, batch: randomUUID(), changes });
   const directory = () => call('players', bob).players.find(player => player.nickname === alice.nickname);
-  const view = () => call('public_goal_image', { ...bob, player: 'Alice', goal, owner });
+  const view = () => call('public_goal_image', { ...bob, player: 'Alice', goal });
+  assert.equal(call('public_goal_image',{...bob,player:'Alice',goal,owner}).error,'unauthorized');
   const first = push([privateGoal, photo]).revision;
   assert.deepEqual(directory().goals, []);
   assert.equal(view().error, 'missing_image');
@@ -242,7 +249,8 @@ test('private rows remain scoped to the authenticated account', () => {
   call('register', bob);
   const change = { entity: 'transactions', id: randomUUID(), base: 0, deleted: false, data: { amount: '500' } };
   assert.equal(call('push', { ...alice, batch: randomUUID(), changes: [change] }).ok, true);
-  assert.equal(call('pull', { ...bob, owner: first.owner, after: 0 }).batches.length, 0);
+  assert.equal(call('pull', { ...bob, owner: first.owner, after: 0 }).error, 'unauthorized');
+  assert.equal(call('pull',{...bob,after:0}).batches.length,0);
   assert.equal(call('pull', { ...alice, after: 0 }).batches[0].changes[0].data.amount, '500');
 });
 
@@ -325,7 +333,14 @@ test('mandatory Google authentication binds the profile and rejects reuse or mis
   assert.ok(call('pull',{...alice,after:0,google_token:token}).ok);
   assert.equal(call('ai_grant',{...alice,owner,body_hash:'b'.repeat(64)}).error,'google_required');
   assert.ok(call('ai_grant',{...alice,owner,body_hash:'b'.repeat(64),google_token:token}).ok);
-  assert.ok(call('delete_account',{...alice,owner,confirm:true}).ok);
+  const recoveredSecret='e'.repeat(64);
+  assert.equal(call('google_recover',{nickname:'google-recovery',secret:recoveredSecret,google_token:other}).error,'google_profile_missing');
+  const recovered=call('google_recover',{nickname:'google-recovery',secret:recoveredSecret,google_token:token});
+  assert.equal(recovered.owner,owner);
+  assert.equal(recovered.nickname,alice.nickname);
+  assert.equal(call('authenticate',{...alice,owner,google_token:token}).error,'unauthorized');
+  assert.ok(call('authenticate',{...alice,owner,secret:recoveredSecret,google_token:token}).ok);
+  assert.ok(call('delete_account',{...alice,owner,secret:recoveredSecret,confirm:true}).ok);
   assert.ok(call('register',{...bob,google_token:token}).ok);
 });
 
@@ -391,6 +406,7 @@ test('published character number is opt-in, scoped to the active server and inde
   assert.equal(call('public_static', { ...alice, server: 'Other', static_id: '4321' }).error, 'invalid_server');
   assert.equal(call('public_static', { ...alice, static_id: '=4321' }).error, 'invalid_static_id');
   assert.equal(call('public_static', { ...alice, static_id: '004321' }).static_id, '004321');
+  assert.equal(call('public_static', {...bob,static_id:'4321'}).error,'static_id_unavailable');
   assert.ok(call('privacy_set', { ...alice, options: { lastSync: true } }).ok);
   assert.deepEqual(call('privacy_get', alice).options, { lastSync: true });
   assert.equal(summary().static_id, '004321');
