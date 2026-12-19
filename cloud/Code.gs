@@ -26,7 +26,7 @@ function initialize() {
   const existing = properties.getProperty('DATABASE_ID');
   if (existing && existing !== sheet.getId()) throw new Error('Уже привязана другая таблица.');
   const schema = {
-    Users: ['nickname_key', 'nickname', 'server', 'owner_id', 'secret_hash','google_subject_hash'],
+    Users: ['nickname_key', 'nickname', 'server', 'owner_id', 'secret_hash','google_subject_hash','last_seen'],
     SyncChanges: ['owner_id', 'batch_id', 'digest', 'changes_json', 'committed_at'],
     SchemaVersions: ['version'], PublicProfiles: ['owner_id', 'options_json'],
     Images: ['owner_id', 'media_id', 'file_id', 'sha256'],
@@ -46,6 +46,10 @@ function initialize() {
       tab.getRange(1,6,1,1).setValue(header[5]);
       actual[5]=header[5];
     }
+    if(name==='Users'&&!actual[6]&&header.slice(0,6).every((value,i)=>value===actual[i])){
+      tab.getRange(1,7,1,1).setValue(header[6]);
+      actual[6]=header[6];
+    }
     if (!header.every((value, index) => value === actual[index])) {
       throw new Error('Несовместимая схема: ' + name);
     }
@@ -58,7 +62,8 @@ function initialize() {
   properties.setProperty('NEXORA_SCHEMA_VERSION','3');
 }
 
-function doGet() {
+function doGet(event) {
+  if(event&&event.parameter&&event.parameter.stats==='1')return response_(publicStatistics_());
   const properties = PropertiesService.getScriptProperties();
   const key = properties.getProperty('NEXORA_AI_GRANT_KEY');
   const initialized = Boolean(properties.getProperty('DATABASE_ID'));
@@ -66,8 +71,24 @@ function doGet() {
     initialized, image_storage_initialized: initialized && Boolean(properties.getProperty('IMAGE_FOLDER_ID')),
     ai_profile_grants: initialized && typeof key === 'string' && SECRET.test(key),
     account_deletion: initialized, shared_goals: properties.getProperty('NEXORA_SCHEMA_VERSION')==='3',
-    google_recovery:true, owner_routing:true,
+    google_recovery:true, owner_routing:true, public_statistics:true,
     google_required: properties.getProperty('NEXORA_GOOGLE_REQUIRED')==='1' });
+}
+
+function publicStatistics_(){
+  const cache=CacheService.getScriptCache();
+  const cached=cache.get('public-statistics-v1');
+  if(cached)return JSON.parse(cached);
+  const id=PropertiesService.getScriptProperties().getProperty('DATABASE_ID');
+  if(!id)return {ok:false,error:'not_initialized'};
+  try{
+    const users=SpreadsheetApp.openById(id).getSheetByName('Users');
+    const profiles=rows_(users,7).filter(row=>typeof row[0]==='string'&&row[0].startsWith('nick:')&&!hiddenQa_(row[0])&&UUID.test(row[3]||''));
+    const now=Math.floor(Date.now()/1000);
+    const stats={ok:true,registered:profiles.length,online:profiles.filter(row=>Number.isSafeInteger(row[6])&&row[6]>=now-300&&row[6]<=now).length,window_seconds:300,checked:now};
+    cache.put('public-statistics-v1',JSON.stringify(stats),30);
+    return stats;
+  }catch(_){return {ok:false,error:'temporarily_unavailable'};}
 }
 
 // Run once from the Apps Script editor when enabling the Google identity bridge.
@@ -118,7 +139,7 @@ function dispatch_(db, request) {
   }
   const nicknameKey = "nick:" + nickname.toLowerCase();
   const users = db.getSheetByName('Users');
-  const allUsers = rows_(users, 6);
+  const allUsers = rows_(users, 7);
   if (request.action === 'google_recover') {
     if (!permit_('google-recovery-attempt',120)) return {ok:false,error:'quota'};
     const linked = googleSubject_(request.google_token);
@@ -153,11 +174,11 @@ function dispatch_(db, request) {
       const linked=googleSubject_(request.google_token);
       if(!linked)return {ok:false,error:'google_required'};
       if(allUsers.some(row=>row[5]===linked))return {ok:false,error:'google_already_linked'};
-      users.appendRow([nicknameKey, JSON.stringify(nickname), JSON.stringify(server), owner, "sha256:" + hash,linked]);
+      users.appendRow([nicknameKey, JSON.stringify(nickname), JSON.stringify(server), owner, "sha256:" + hash,linked,Math.floor(Date.now()/1000)]);
       SpreadsheetApp.flush();
       return {ok:true,owner,nickname,server,rental_sync:true,farm_trip_sync:true};
     }
-    users.appendRow([nicknameKey, JSON.stringify(nickname), JSON.stringify(server), owner, "sha256:" + hash]);
+    users.appendRow([nicknameKey, JSON.stringify(nickname), JSON.stringify(server), owner, "sha256:" + hash,'',Math.floor(Date.now()/1000)]);
     SpreadsheetApp.flush();
     return { ok: true, owner, nickname, server, rental_sync: true, farm_trip_sync:true };
   }
@@ -190,6 +211,8 @@ function dispatch_(db, request) {
   }
   if (sharedAction) return sharedGoal_(db, person, request);
   if (request.action === 'register' || request.action === 'authenticate') {
+    const seen=Math.floor(Date.now()/1000);
+    if(!hiddenQa_(person[0])&&(!Number.isSafeInteger(person[6])||seen-person[6]>=60))users.getRange(personOffset+2,7,1,1).setValue(seen);
     return { ok: true, owner, nickname: JSON.parse(person[1]), server: JSON.parse(person[2]), rental_sync: true, farm_trip_sync:true };
   }
   if (request.action === 'ai_grant') {

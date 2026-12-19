@@ -112,11 +112,29 @@ function fixture(options = {}) {
   call.context = context;
   call.files = files;
   call.properties = properties;
+  call.cache = cache;
   return call;
 }
 
 const alice = { nickname: 'Alice', server: 'Alpha', secret: 'a'.repeat(64) };
 const bob = { nickname: 'Bob', server: 'Alpha', secret: 'b'.repeat(64) };
+
+test('public statistics exclude QA and count authenticated recent profiles without identifiers',()=>{
+  const options={now:1780000000000};
+  const call=fixture(options);
+  assert.ok(call('register',alice).ok);
+  assert.ok(call('register',bob).ok);
+  assert.ok(call('register',{nickname:'NEXORA_QA_stats',server:'Alpha',secret:'c'.repeat(64)}).ok);
+  const stats=()=>JSON.parse(call.context.doGet({parameter:{stats:'1'}}));
+  assert.deepEqual(stats(),{ok:true,registered:2,online:2,window_seconds:300,checked:options.now/1000});
+  options.now+=301000;
+  call.cache.delete('public-statistics-v1');
+  assert.equal(stats().online,0);
+  assert.ok(call('authenticate',alice).ok);
+  assert.equal(call('authenticate',{...bob,secret:'d'.repeat(64)}).error,'unauthorized');
+  call.cache.delete('public-statistics-v1');
+  assert.equal(stats().online,1);
+});
 
 test('authenticated nickname change preserves owner and accepts an old recovery nickname', () => {
   const call = fixture();
