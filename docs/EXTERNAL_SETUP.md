@@ -14,9 +14,9 @@
 
 1. В [списке проектов Google Apps Script](https://script.google.com/home/projects) откройте проект, обслуживающий [текущий адрес NEXORA](https://script.google.com/macros/s/AKfycbwraQO7qSZgKQ3mALYxuSogJxFd8di7mVswyZKH_e9MuaGAmmrALc_19LkA6EcJNvas-Q/exec).
 2. Откройте связанные таблицу и папку фотографий. Сделайте резервную копию перед изменением версии. Сохраните текущие идентификаторы и свойства скрипта.
-3. Обновите [Code.gs](../cloud/Code.gs) и [appsscript.json](../cloud/appsscript.json). Манифест доступен после включения его отображения в настройках проекта. Сохраните проект и проверьте выполнение на отдельной копии таблицы.
+3. Обновите [Code.gs](../cloud/Code.gs) и [appsscript.json](../cloud/appsscript.json). Манифест доступен после включения его отображения в настройках проекта. Сохраните проект. Выполните `initialize` в редакторе, чтобы добавить столбец последней активности без удаления данных. Проверьте выполнение на отдельной копии таблицы.
 4. Выберите **Deploy → Manage deployments**. Откройте существующее рабочее развёртывание на редактирование, выберите **New version** и сохраните. Тот же объект развёртывания сохраняет адрес `/exec`. [Инструкция Google](https://developers.google.com/apps-script/concepts/deployments)
-5. Откройте рабочий `/exec` для проверки доступности. Затем войдите в созданный для проверки профиль, смените ник и проверьте вход с тем же ключом, синхронизацию и отсутствие профиля QA в публичном списке. [Настройка сервера и фотографий](GOOGLE_SETUP.md)
+5. Откройте рабочий `/exec` для проверки доступности. [Проверка агрегированной статистики](https://script.google.com/macros/s/AKfycbwraQO7qSZgKQ3mALYxuSogJxFd8di7mVswyZKH_e9MuaGAmmrALc_19LkA6EcJNvas-Q/exec?stats=1) должна вернуть `ok`, `registered`, `online`, `window_seconds` и `checked`. Затем проверьте тестовый профиль, смену ника, синхронизацию и отсутствие QA в публичном списке. [Настройка сервера и фотографий](GOOGLE_SETUP.md)
 
 ## 2. Вход Google и восстановление доступа с личного Диска
 
@@ -86,7 +86,7 @@
 3. Идентификатор закрытой таблицы находится в её адресе между `/d/` и `/edit`. Рядом с JSON клиента сохраните `admin-config.json` со значением `{"spreadsheet_id":"ИДЕНТИФИКАТОР_ТАБЛИЦЫ"}`.
 4. Установите зависимости по локальному README и откройте **Облачные профили**. Авторизуйтесь аккаунтом владельца. Начните с копии таблицы. Отчёт читает профили, число сохранённых пакетов синхронизации и число фотографий через Google Sheets API. [Метод Google Sheets](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/batchGet)
 
-## 6. Кандидат RC4, обязательный Google-вход и совместные цели
+## 6. Проверка обязательного Google-входа и совместных целей перед стабильным выпуском
 
 1. В отдельной QA-таблице откройте [редактор Apps Script](https://script.google.com/home/projects). Замените Code.gs и appsscript.json актуальными файлами репозитория. Запустите initialize ещё раз. Он добавит столбец Google-идентичности и листы совместных целей без удаления существующей схемы. Если папка фото отсутствует, выполните initializeImageStorage.
 2. В QA-проекте установите NEXORA_AI_GRANT_KEY с тем же приватным значением, которое используется действующим Worker. Запустите authorizeNexoraIdentityService в редакторе и подтвердите разрешение на внешние HTTPS-запросы. [Google UrlFetchApp](https://developers.google.com/apps-script/reference/url-fetch/url-fetch-app)
