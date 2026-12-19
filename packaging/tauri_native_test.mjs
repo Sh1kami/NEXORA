@@ -91,12 +91,18 @@ const testImage=(fill='#9175de')=>page.evaluate((fill)=>{
   const drawing=canvas.getContext('2d');drawing.fillStyle=fill;drawing.fillRect(0,0,48,32);
   return canvas.toDataURL('image/png').split(',')[1];
 },fill);
-async function onboard(nickname){
+async function onboard(nickname,walkGuide=false){
   await page.getByRole('heading',{name:'Добро пожаловать',exact:true}).waitFor();
   await page.getByLabel('Игровой сервер').selectOption('Phoenix');
   await page.getByLabel('Игровой никнейм').fill(nickname);
   await page.getByRole('button',{name:'Продолжить без облака',exact:true}).click();
-  await page.getByRole('button',{name:'Пропустить обучение',exact:true}).click();
+  if(walkGuide){
+    const guide=page.locator('dialog.guide');
+    for(const heading of ['Сегодня','Цели','Перекуп','Фарм','Правовой центр','Виджеты']){
+      await guide.getByRole('heading',{name:heading,exact:true}).waitFor();
+      await guide.getByRole('button',{name:heading==='Виджеты'?'Начать пользоваться':'Продолжить',exact:true}).click();
+    }
+  }else await page.getByRole('button',{name:'Пропустить обучение',exact:true}).click();
   await page.getByRole('heading',{name:'Привет, '+nickname+'!',exact:true}).waitFor();
 }
 async function fillModes(){
@@ -146,6 +152,7 @@ try{
         await page.getByLabel('Ігровий сервер').selectOption('Phoenix');
         await page.getByLabel('Ігровий нікнейм').fill('NEXORA_QA_Locale');
         await page.getByRole('button',{name:'Продовжити без хмари'}).click();
+        await page.getByRole('button',{name:'Пропустити навчання',exact:true}).click();
         await page.getByRole('heading',{name:'Вітаю, NEXORA_QA_Locale!'}).waitFor();
       }else{
         await page.getByRole('button',{name:'Продолжить',exact:true}).click();
@@ -277,7 +284,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await widgetWindow.getByRole('button',{name:'Закрыть окно'}).click();
     await page.waitForFunction(()=>!(document.querySelector('input[role="switch"]')?.checked));
   }else if(mode==='offline-rules'){
-    await onboard('NEXORA_QA_Rules');
+    await onboard('NEXORA_QA_Rules',true);
     await navigate('Фарм');
     await page.getByRole('button',{name:'Начать сессию',exact:true}).click();
     const farmDialog=page.getByRole('dialog').filter({hasText:'Начать фарм'});
@@ -308,6 +315,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('button',{name:'Общие правила (OOC)',exact:true}).click();
     await page.getByRole('button',{name:/^Основные правила проекта\s+\d+$/}).waitFor();
     assert.equal(await page.getByRole('button',{name:/^Уголовный кодекс\s+\d+$/}).count(),0);
+    await action('preference',{key:'game_processes',value:'nexora-qa-never-game.exe'});
     for(const provider of ['local','cloud']){
       const direct=await command('assistant',{name:'ask',data:{provider,consent:true,model:'qwen2.5:1.5b',question:'Может ли госник меня кафать по 2.2 дк если я просто рубил дерево?'}});
       assert.equal(direct.reference,true);
@@ -317,6 +325,22 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
       const civil=await command('assistant',{name:'ask',data:{provider,consent:true,model:'qwen2.5:1.5b',question:'гк 21'}});
       assert.equal(civil.sources[0].section,'ГК · 21');
     }
+    await navigate('NEXORA AI');
+    await page.getByText('Qwen2.5',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Обновить статус'}).waitFor();
+    await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='Обновить статус'&&!button.disabled));
+    const emit=(event,payload)=>command('plugin:event|emit',{event,payload});
+    await emit('nexora-ai-download',{status:'aiDownloadModel',completed:500000000,total:1000000000,transferred:500000000});
+    await page.getByText('50%',{exact:true}).waitFor();
+    await page.waitForTimeout(650);
+    await emit('nexora-ai-download',{status:'aiDownloadModel',completed:550000000,total:1000000000,transferred:550000000});
+    await page.getByText('55%',{exact:true}).waitFor();
+    await page.locator('.ai-download-progress').getByText(/МБ\/с/).waitFor();
+    await screenshot('ai-download-progress');
+    await emit('nexora-ai-calibration',{backend:'Vulkan',trial:2,completed:6,total:12});
+    await page.getByText(/Vulkan · Контрольный запрос 2\/3/).waitFor();
+    await page.locator('.ai-download-progress').getByRole('button',{name:'Отмена',exact:true}).waitFor();
+    await screenshot('ai-calibration-progress');
     console.log('Offline corpus contains separate Phoenix criminal and traffic codes and OOC rules');
   }else if(mode==='backdrop'){
     await onboard('NEXORA_QA_Backdrop');
