@@ -134,7 +134,7 @@ def main():
     root = output / "installation"
     root.mkdir()
     stable, preview = release(args.stable), release(args.preview)
-    assert not stable["prerelease"] and preview["prerelease"]
+    assert preview["prerelease"] and args.stable!=args.preview
     portable_name = f"NEXORA-Portable-{args.stable}.zip"
     if any(item["name"] == portable_name for item in stable["assets"]):
         portable = output / "stable-portable.zip"
@@ -167,6 +167,8 @@ def main():
         baseline = seed_upgrade_state(database)
         values = {"updates_preview": "1", "updates_start": "1", "cloud_disabled": "1",
                   "game_processes": "nexora-live-update-fixture-only.exe", "ui_effects": "minimal"}
+        if stable['prerelease']:
+            values.update(ui_locale='ru',cloud_prompt_dismissed='1')
         with closing(sqlite3.connect(database)) as db, db:
             db.executemany("INSERT OR REPLACE INTO local_settings(key,value) VALUES(?,?)", values.items())
         with desktop.start(exe, environment=environment) as old_process:

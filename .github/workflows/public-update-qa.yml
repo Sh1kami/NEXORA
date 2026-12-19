@@ -1,0 +1,47 @@
+name: Public update QA
+on:
+  workflow_dispatch:
+    inputs:
+      from_version:
+        description: An already published Windows version
+        type: string
+        required: true
+      to_version:
+        description: An already published signed prerelease
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  public-update:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      FROM_VERSION: ${{ inputs.from_version }}
+      TO_VERSION: ${{ inputs.to_version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: npm --prefix ui ci --no-audit --no-fund
+      - name: Verify public signed update in a temporary installation
+        shell: pwsh
+        run: |
+          if ($env:FROM_VERSION -notmatch '^\d+\.\d+\.\d+(?:-rc\.\d+)?$' -or $env:TO_VERSION -notmatch '^\d+\.\d+\.\d+-rc\.\d+$') { throw 'Invalid QA release version.' }
+          python packaging/live_update_windows.py $env:FROM_VERSION $env:TO_VERSION target/public-update-qa --runner-desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-update-qa
+          if-no-files-found: ignore
+          path: |
+            target/public-update-qa/*.png
+            target/public-update-qa/result.json
+            target/public-update-qa/updater.log
