@@ -1,4 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
+import { languages, type Locale } from './i18n';
+import { uiText } from './ui-text';
 
 export type Money = number | string;
 export type Account = { id:string; name:string; balance:Money; available:boolean };
@@ -56,5 +58,9 @@ export const progress=(numerator:Money,denominator:Money)=>{
 export const signed=(value:Money|bigint, locale='ru-RU')=>(BigInt(value)>0n?'+':'')+money(value,locale);
 export const date=(epoch:number|null, locale='ru-RU')=>epoch?new Intl.DateTimeFormat(locale,{dateStyle:'medium'}).format(epoch*1000):'—';
 export const duration=(seconds:number)=>[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
-export const message=(value:unknown)=>value instanceof Error?value.message:String(value);
+export const message=(value:unknown)=>{
+  const text=value instanceof Error?value.message:String(value);
+  const locale=document.documentElement.lang;
+  return Object.hasOwn(languages,locale)?uiText(locale as Locale,text):text;
+};
 export const kinds:Record<number,string>={1:'Начальный баланс',2:'Доход',3:'Расход',4:'Покупка товара',5:'Продажа товара',6:'Перевод',7:'Пополнение вклада',8:'Снятие вклада',9:'Проценты',10:'Корректировка',11:'Покупка цели'};

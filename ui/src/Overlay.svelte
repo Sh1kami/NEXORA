@@ -6,7 +6,10 @@
   import Chart from './Chart.svelte';
   import PhotoPreview from './PhotoPreview.svelte';
   import { backdropStrength } from './appearance';
-  let {view,widget,w,refresh}:{view:string;widget:string;w:Workspace;refresh:()=>Promise<void>}=$props();
+  import { type Locale } from './i18n';
+  import { uiText } from './ui-text';
+  let {view,widget,w,refresh,locale}:{view:string;widget:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale}=$props();
+  const ui=(text:string)=>uiText(locale,text);
   let quick=$state<'income'|'expense'|null>(null);
   let value=$state('');
   let category=$state('');
@@ -69,68 +72,68 @@
 <svelte:window onkeydown={(event)=>{if(event.key==='Escape'){if(quick){quick=null;error=''}else void api.native('close')}}}/>
 <section class="overlay glass" class:widget-overlay={view==='widget'} class:widget-content-only={view==='widget'&&!background} style:--widget-opacity={view==='widget'?opacity:undefined} style:--widget-scale={scale}>
   <header class="overlay-header"><div class="overlay-title" role="presentation" onpointerdown={drag}>
-    {#if view==='notice'}<Gamepad2 size={16}/> NEXORA · Игровой помощник
+    {#if view==='notice'}<Gamepad2 size={16}/> {ui("NEXORA · Игровой помощник")}
     {:else if view==='quick'}NEXORA
-    {:else}{labels[widget]??'NEXORA'}{/if}
-  </div><button class="icon-button" aria-label="Закрыть окно" onclick={()=>api.native('close')}><X size={17}/></button></header>
+    {:else}{ui(labels[widget]??'NEXORA')}{/if}
+  </div><button class="icon-button" aria-label={ui("Закрыть окно")} onclick={()=>api.native('close')}><X size={17}/></button></header>
   {#if view==='notice'}
-    <h2>{w.game?'GTA запущена':'GTA закрыта'}</h2>
-    <p class="muted">{w.game?'Начать игровую сессию?':'Завершите сессию и проверьте баланс.'}</p>
-    <div class="two"><button class="primary" onclick={()=>navigate(w.game?'farm-start':'farm')}>{w.game?'Начать фарм':'Открыть фарм'}</button>
-      <button class="secondary" onclick={()=>api.native('close')}>Позже</button></div>
-    <label class="switch-row"><span>Отобразить виджет фарма</span><input type="checkbox" role="switch" checked={w.farmWidget??false} onchange={(event)=>toggleFarmWidget(event.currentTarget.checked)}/></label>
+    <h2>{w.game?ui("GTA запущена"):ui("GTA закрыта")}</h2>
+    <p class="muted">{w.game?ui("Начать игровую сессию?"):ui("Завершите сессию и проверьте баланс.")}</p>
+    <div class="two"><button class="primary" onclick={()=>navigate(w.game?'farm-start':'farm')}>{w.game?ui("Начать фарм"):ui("Открыть фарм")}</button>
+      <button class="secondary" onclick={()=>api.native('close')}>{ui("Позже")}</button></div>
+    <label class="switch-row"><span>{ui("Отобразить виджет фарма")}</span><input type="checkbox" role="switch" checked={w.farmWidget??false} onchange={(event)=>toggleFarmWidget(event.currentTarget.checked)}/></label>
   {:else if view==='quick'}
     {#if quick}
-      <form class="quick-form" onsubmit={submit}><h2>{quick==='expense'?'Быстрый расход':'Быстрый доход'}</h2>
-        <label for="overlay-amount">Сумма, $</label><input id="overlay-amount" class="quick-amount" inputmode="numeric" bind:value required/>
-        <label for="overlay-category">Категория</label><input id="overlay-category" bind:value={category}/>
-        {#if quick==='expense'}<div class="actions">{#each ['Заправка','Еда','Ремонт'] as item}<button type="button" class={category===item?'primary':'secondary'} onclick={()=>category=item}>{item}</button>{/each}</div>{/if}
-        <p class="muted">{preferredAccount?.name??'Добавьте счёт'} · сегодня</p>
-        <button class="primary full" disabled={busy||!preferredAccount}>Записать {quick==='expense'?'расход':'доход'}</button>
+      <form class="quick-form" onsubmit={submit}><h2>{quick==='expense'?ui("Быстрый расход"):ui("Быстрый доход")}</h2>
+        <label for="overlay-amount">{ui("Сумма, $")}</label><input id="overlay-amount" class="quick-amount" inputmode="numeric" bind:value required/>
+        <label for="overlay-category">{ui("Категория")}</label><input id="overlay-category" bind:value={category}/>
+        {#if quick==='expense'}<div class="actions">{#each ['Заправка','Еда','Ремонт'] as item}<button type="button" class={category===item?'primary':'secondary'} onclick={()=>category=item}>{ui(item)}</button>{/each}</div>{/if}
+        <p class="muted">{preferredAccount?.name??ui("Добавьте счёт")} {ui("· сегодня")}</p>
+        <button class="primary full" disabled={busy||!preferredAccount}>{ui(quick==='expense'?'Записать расход':'Записать доход')}</button>
       </form>
     {:else}
-      <p class="muted">Доступно</p><strong class="overlay-money">{money(w.available)}</strong>
+      <p class="muted">{ui("Доступно")}</p><strong class="overlay-money">{money(w.available)}</strong>
       <div class="quick-menu">
-        <button class="primary" onclick={()=>quick='income'}><ArrowDownLeft size={16}/> Доход</button>
-        <button class="secondary" onclick={()=>quick='expense'}><ArrowUpRight size={16}/> Расход</button>
-        <button class="secondary" onclick={()=>navigate('reconcile')}>Сверка</button><button class="secondary" onclick={()=>navigate('purchase')}>Покупка</button>
-        <button class="secondary" onclick={()=>navigate('sale')}>Продажа</button><button class="secondary" onclick={()=>navigate(farm?'farm':'farm-start')}>Фарм</button>
+        <button class="primary" onclick={()=>quick='income'}><ArrowDownLeft size={16}/> {ui("Доход")}</button>
+        <button class="secondary" onclick={()=>quick='expense'}><ArrowUpRight size={16}/> {ui("Расход")}</button>
+        <button class="secondary" onclick={()=>navigate('reconcile')}>{ui("Сверка")}</button><button class="secondary" onclick={()=>navigate('purchase')}>{ui("Покупка")}</button>
+        <button class="secondary" onclick={()=>navigate('sale')}>{ui("Продажа")}</button><button class="secondary" onclick={()=>navigate(farm?'farm':'farm-start')}>{ui("Фарм")}</button>
       </div>
-      <label class="switch-row"><span>Виджет фарма</span><input type="checkbox" role="switch" checked={w.farmWidget??false} onchange={(event)=>toggleFarmWidget(event.currentTarget.checked)}/></label>
-      <button class="text-button" onclick={()=>navigate('home')}>Открыть приложение <ArrowRight size={16}/></button>
+      <label class="switch-row"><span>{ui("Виджет фарма")}</span><input type="checkbox" role="switch" checked={w.farmWidget??false} onchange={(event)=>toggleFarmWidget(event.currentTarget.checked)}/></label>
+      <button class="text-button" onclick={()=>navigate('home')}>{ui("Открыть приложение")} <ArrowRight size={16}/></button>
     {/if}
   {:else}
     <div class="widget-body">
       {#if widget==='balance'}
         <strong class="overlay-money">{money(w.available)}</strong>
         {#each w.accounts.slice(0,2) as account}<div class="between muted"><span>{account.name}</span><span>{money(account.balance)}</span></div>{/each}
-        {#if w.accounts.length>2}<p class="muted">+{w.accounts.length-2} счетов</p>{/if}
+        {#if w.accounts.length>2}<p class="muted">+{w.accounts.length-2} {ui("счетов")}</p>{/if}
       {:else if widget==='farm'}
         {#if farm}<p class="positive"><Clock3 size={14}/> {farm.title}</p>
           <div class="between"><strong class="overlay-money">{duration(farm.active_seconds)}</strong><strong class="positive">{signed(farm.net)}</strong></div>
-          <div class="two"><button class="secondary" onclick={pause}>{farm.state==='Running'?'Пауза':'Продолжить'}</button><button class="primary" onclick={()=>navigate('farm')}>Завершить</button></div>
-        {:else}<p class="muted">Активной сессии нет</p><button class="primary" onclick={()=>navigate('farm-start')}>Начать фарм</button>{/if}
+          <div class="two"><button class="secondary" onclick={pause}>{farm.state==='Running'?ui("Пауза"):ui("Продолжить")}</button><button class="primary" onclick={()=>navigate('farm')}>{ui("Завершить")}</button></div>
+        {:else}<p class="muted">{ui("Активной сессии нет")}</p><button class="primary" onclick={()=>navigate('farm-start')}>{ui("Начать фарм")}</button>{/if}
       {:else if widget==='goal'||widget==='goals'}
         {#if goal}
           {@const pct=progress(w.available,goal.price)}
-          <div class="between"><h2>{goal.name}</h2><PhotoPreview entity="goal" id={goal.id} category={goal.category}/></div><strong class="overlay-money accent">{pct}%</strong><p class="muted">Осталось {money(amount(goal.price)>amount(w.available)?amount(goal.price)-amount(w.available):0n)}</p>
-          <progress max="100" value={pct} aria-label="Накоплено"></progress>
-        {:else}<p class="muted">Выберите основную цель</p>{/if}
+          <div class="between"><h2>{goal.name}</h2><PhotoPreview entity="goal" id={goal.id} category={goal.category}/></div><strong class="overlay-money accent">{pct}%</strong><p class="muted">{ui("Осталось")} {money(amount(goal.price)>amount(w.available)?amount(goal.price)-amount(w.available):0n)}</p>
+          <progress max="100" value={pct} aria-label={ui("Накоплено")}></progress>
+        {:else}<p class="muted">{ui("Выберите основную цель")}</p>{/if}
       {:else if widget==='trade'}
-        <div class="between"><span>На складе</span><strong>{money(w.trade.in_stock)}</strong></div>
-        <div class="between"><span>Выручка</span><strong>{money(w.trade.revenue)}</strong></div>
-        <div class="between"><span>Прибыль</span><strong class={Number(w.trade.profit)<0?'negative':'positive'}>{money(w.trade.profit)}</strong></div>
+        <div class="between"><span>{ui("На складе")}</span><strong>{money(w.trade.in_stock)}</strong></div>
+        <div class="between"><span>{ui("Выручка")}</span><strong>{money(w.trade.revenue)}</strong></div>
+        <div class="between"><span>{ui("Прибыль")}</span><strong class={Number(w.trade.profit)<0?'negative':'positive'}>{money(w.trade.profit)}</strong></div>
       {:else if widget==='flows'}
-        <div class="between"><span>Доходы</span><strong>{money(w.days.at(-1)?.income)}</strong></div>
-        <div class="between"><span>Расходы</span><strong>{money(w.days.at(-1)?.expense)}</strong></div>
-        <div class="between"><span>Результат</span><strong>{signed(net(w.days.at(-1)))}</strong></div>
+        <div class="between"><span>{ui("Доходы")}</span><strong>{money(w.days.at(-1)?.income)}</strong></div>
+        <div class="between"><span>{ui("Расходы")}</span><strong>{money(w.days.at(-1)?.expense)}</strong></div>
+        <div class="between"><span>{ui("Результат")}</span><strong>{signed(net(w.days.at(-1)))}</strong></div>
       {:else if widget==='hourly'}
-        {#each w.farm.filter(item=>item.hourly!==null).slice(0,3) as item}<div class="between"><span>{item.title}</span><strong>{money(item.hourly)}/ч</strong></div>{:else}<p class="muted">Данных пока нет</p>{/each}
+        {#each w.farm.filter(item=>item.hourly!==null).slice(0,3) as item}<div class="between"><span>{item.title}</span><strong>{money(item.hourly)}{ui("/ч")}</strong></div>{:else}<p class="muted">{ui("Данных пока нет")}</p>{/each}
       {:else if widget==='chart'}
-        <Chart days={w.days} metric="capital"/>
+        <Chart days={w.days} metric="capital" {locale}/>
       {:else}
         {#each players.slice(0,3) as item}<div class="between"><span>{item.nickname}</span><strong>{item.stats.capital?money(item.stats.capital):''}</strong></div>
-        {:else}<p class="muted">{w.cloudActive?'Данных пока нет':'Подключите облачный профиль'}</p>{/each}
+        {:else}<p class="muted">{w.cloudActive?ui("Данных пока нет"):ui("Подключите облачный профиль")}</p>{/each}
       {/if}
     </div>
   {/if}

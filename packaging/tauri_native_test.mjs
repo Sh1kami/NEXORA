@@ -133,7 +133,7 @@ with sqlite3.connect(sys.argv[1]) as db:
   await action('farm-edit',{id:session,title:'Контракты Los Santos'});
 }
 try{
-  if(mode!=='updater'){
+  if(!mode.startsWith('updater')){
     const choice=page.locator('#startup-language');
     await choice.or(page.locator('.shell')).or(page.locator('#server-select')).waitFor();
     if(await choice.count()){
@@ -169,13 +169,13 @@ try{
 import sqlite3, sys
 from pathlib import Path
 with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db:
-    db.execute("INSERT INTO documents(id,server,title,section,source,text) VALUES (1,'Phoenix','Fixture parking rule','QA','https://forum.majestic-rp.ru/','For this test scenario, all visitors must park at Blue Lot.')")
-    db.execute("INSERT INTO documents(id,server,title,section,source,text) VALUES (2,'Denver','Fixture parking rule','QA','https://forum.majestic-rp.ru/','For this test scenario, all visitors must park at Orange Lot.')")
+    db.execute("INSERT INTO documents(id,server,title,section,source,text) VALUES (9000001,'Phoenix','Fixture parking rule','QA','https://forum.majestic-rp.ru/','For this test scenario, all visitors must park at Blue Lot.')")
+    db.execute("INSERT INTO documents(id,server,title,section,source,text) VALUES (9000002,'Denver','Fixture parking rule','QA','https://forum.majestic-rp.ru/','For this test scenario, all visitors must park at Orange Lot.')")
 `,database],{windowsHide:true});
     await action('locale',{locale:'en'});
     const answer=await invokeAssistant('ask',{provider:'local',model,question:'Where must visitors park in this test?'});
     assert.match(answer.answer??'',/Blue Lot/i);
-    assert.deepEqual(answer.sources.map(source=>source.id),[1]);
+    assert.deepEqual(answer.sources.map(source=>source.id),[9000001]);
     assert.equal((await invokeAssistant('ask',{provider:'local',model,question:'Saxophone frequency'})).answer,null);
     await action('preference',{key:'game_processes',value:'ollama.exe'});
     const gameDeadline=Date.now()+12000;
@@ -222,6 +222,29 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('heading',{name:/^NEXORA \d+\.\d+\.\d+/}).waitFor();
     await page.getByRole('button',{name:'Shikami',exact:true}).waitFor();
     console.log('Native locale, profile rename, rules history, AI and About passed');
+  }else if(mode==='locale-overlays'){
+    await onboard('NEXORA_QA_Languages');
+    await action('preference',{key:'cloud_prompt_dismissed',value:'1'});
+    await action('goal-add',{title:'QA goal localization',amount:1500,enabled:true});
+    const variants={ru:['Цели','Фото ·','Выберите фото или перетащите сюда','Доход','Закрыть окно','Быстрый доход'],
+      uk:['Цілі','Фото ·','Виберіть фото або перетягніть сюди','Дохід','Закрити вікно','Швидкий дохід'],
+      en:['Goals','Photo ·','Choose or drop a photo here','Income','Close window','Quick income'],
+      kk:['Мақсаттар','Фото ·','Фотосуретті таңдаңыз немесе осында сүйреңіз','Кіріс','Терезені жабу','Жылдам кіріс']};
+    for(const [locale,labels] of Object.entries(variants)){
+      await action('locale',{locale});await page.reload();
+      await page.locator('.shell').waitFor();
+      assert.equal(await page.evaluate(()=>document.documentElement.lang),locale);
+      await page.locator('.bottom-nav').getByRole('button',{name:labels[0],exact:true}).click();
+      await page.getByRole('button',{name:labels[1]+' QA goal localization'}).click();
+      await page.getByText(labels[2],{exact:true}).waitFor();await screenshot('locale-photo-'+locale);
+      await page.keyboard.press('Escape');
+      const popup=context.waitForEvent('page');await command('native',{name:'quick',data:{}});const quick=await popup;
+      await quick.getByRole('button',{name:labels[3],exact:true}).click();
+      await quick.getByRole('heading',{name:labels[5],exact:true}).waitFor();
+      await quick.screenshot({path:resolve(output,'locale-quick-'+locale+'.png')});
+      await quick.getByRole('button',{name:labels[4],exact:true}).click();
+    }
+    console.log('Native photo dialog and quick forms localized in RU, UK, EN and KK');
   }else if(mode==='appearance'){
     await page.getByRole('heading',{name:'Добро пожаловать'}).waitFor();
     assert.equal(await page.getByLabel('Игровой сервер').inputValue(),'');
@@ -313,9 +336,12 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await quick.getByRole('button',{name:'Расход',exact:true}).click();
     await quick.getByRole('heading',{name:'Быстрый расход'}).waitFor();
     await capture(quick,'window-expense');
-  }else if(mode==='updater'){
-    await page.getByRole('heading',{name:/Обновление|Обновлятор/}).waitFor();
-    await page.screenshot({path:resolve(output,'window-updater.png'),animations:'disabled',omitBackground:true});
+  }else if(mode.startsWith('updater')){
+    const locale=mode==='updater'?'ru':mode.split('-')[1];
+    const headings={ru:'Обновление NEXORA',uk:'Оновлення NEXORA',en:'NEXORA update',kk:'NEXORA жаңартуы'};
+    await page.getByRole('heading',{name:headings[locale],exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>document.documentElement.lang),locale);
+    await page.screenshot({path:resolve(output,'window-updater-'+locale+'.png'),animations:'disabled',omitBackground:true});
   }else if(mode==='offline'){
     assert.equal((await command('bootstrap')).cloudAvailable,true);
     await onboard('NEXORA_QA_Offline');

@@ -8,14 +8,14 @@ use std::{
     os::windows::{io::AsRawHandle, process::CommandExt},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::atomic::Ordering,
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE},
     System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     },
 };
@@ -30,6 +30,7 @@ pub fn installed() -> Option<PathBuf> {
 struct Job(HANDLE);
 // A Windows job handle is process-wide and may be closed from another thread.
 unsafe impl Send for Job {}
+unsafe impl Sync for Job {}
 impl Drop for Job {
     fn drop(&mut self) {
         unsafe {
@@ -40,7 +41,9 @@ impl Drop for Job {
 
 pub struct Runtime {
     child: Child,
-    _job: Job,
+    _job: Arc<Job>,
+    stop_watch: Arc<AtomicBool>,
+    watch: Option<std::thread::JoinHandle<()>>,
     pub endpoint: String,
 }
 
@@ -71,8 +74,10 @@ pub fn stop(){
 
 impl Drop for Runtime {
     fn drop(&mut self) {
+        self.stop_watch.store(true, Ordering::Release);
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(watch)=self.watch.take(){let _=watch.join();}
     }
 }
 
@@ -88,7 +93,7 @@ impl Runtime {
         if job.is_null() {
             return Err(err(std::io::Error::last_os_error()));
         }
-        let job = Job(job);
+        let job = Arc::new(Job(job));
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         if unsafe {
@@ -126,6 +131,8 @@ impl Runtime {
         let mut runtime = Self {
             child,
             _job: job,
+            stop_watch: Arc::new(AtomicBool::new(false)),
+            watch: None,
             endpoint,
         };
         if unsafe { AssignProcessToJobObject(runtime._job.0, runtime.child.as_raw_handle().cast()) }
@@ -133,6 +140,18 @@ impl Runtime {
         {
             return Err(err(std::io::Error::last_os_error()));
         }
+        let job=runtime._job.clone();
+        let game=state.game.clone();
+        let stop=runtime.stop_watch.clone();
+        runtime.watch=Some(std::thread::spawn(move||{
+            while !stop.load(Ordering::Acquire) {
+                if game.load(Ordering::Relaxed) {
+                    unsafe {TerminateJobObject(job.0,1);}
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }));
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(10) {
             if state.game.load(Ordering::Relaxed) {
@@ -166,23 +185,32 @@ pub fn benchmark(
         if state.game.load(Ordering::Relaxed) {
             return Err("GTA запущена. Локальный тест остановлен".into());
         }
-        let trial = (|| -> Result<(u128, u128)> {
+        let trial = (|| -> Result<(u128, u128, u128, u64)> {
+            let start = Instant::now();
             let runtime = Runtime::start(path, backend, client, state)?;
-            let mut times = [0; 2];
+            let runtime_ms = start.elapsed().as_millis();
+            let sources = [
+                json!({"id":1,"text":"Article 12.1. On weekdays, drivers must park vehicles in the blue lot. The public lot may only be used by service staff. Overnight parking requires a permit."}),
+                json!({"id":2,"text":"Article 12.2. On Saturdays and Sundays visitors may use the green lot. Drivers must display a weekend pass. The entrance is located next to the main gate."}),
+                json!({"id":3,"text":"Article 13.1. Emergency vehicles may wait in marked areas when attending an incident. Entry to the depot is restricted to authorized personnel."}),
+                json!({"id":4,"text":"Article 14.1. The transport office issues parking permits during normal working hours. Applicants must provide their vehicle registration details."}),
+            ];
+            let input = json!({"question":"Where must a driver park on Tuesday?","language":"en","sources":sources});
+            let format = super::assistant::selection_format(&sources);
+            let mut times = [0; 3];
             for time in &mut times {
                 if state.game.load(Ordering::Relaxed) {
                     return Err("Локальный ИИ приостановлен на время GTA".into());
                 }
                 let start = Instant::now();
-                let reply:Value=probe.post(format!("{}/api/generate",runtime.endpoint)).json(&json!({
-                    "model":model,"prompt":"Reply with the exact word NEXORA","stream":false,"keep_alive":"20s",
-                    "options":{"temperature":0,"num_ctx":512,"num_predict":16,"num_thread":4,"num_gpu":if backend=="CPU"{0}else{-1}}
+                let reply:Value=probe.post(format!("{}/api/chat",runtime.endpoint)).json(&json!({
+                    "model":model,"stream":false,"keep_alive":"90s","format":format,
+                    "messages":[{"role":"system","content":super::assistant::EXTRACTIVE_PROMPT},{"role":"user","content":input.to_string()}],
+                    "options":{"temperature":0,"num_ctx":4096,"num_predict":160,"num_thread":2,"num_gpu":if backend=="CPU"{0}else{-1}}
                 })).send().and_then(|r|r.error_for_status()).and_then(|r|r.json()).map_err(err)?;
-                if reply["done"] != true
-                    || !reply["response"]
-                        .as_str()
-                        .is_some_and(|text| text.contains("NEXORA"))
-                {
+                let decoded:Value=serde_json::from_str(reply["message"]["content"].as_str().unwrap_or("")).map_err(err)?;
+                if reply["done"] != true || !super::assistant::verified_extract(&decoded,&sources,"Where must a driver park on Tuesday?")
+                    .is_some_and(|(quote,id)|id==1&&quote.contains("blue lot")) {
                     return Err("Модель не прошла контрольный запрос".into());
                 }
                 *time = start.elapsed().as_millis();
@@ -201,10 +229,10 @@ pub fn benchmark(
             if (backend == "CPU") != (vram == 0) {
                 return Err("Выбранный режим не подтверждён использованием VRAM".into());
             }
-            Ok((times[0], times[1]))
+            Ok((runtime_ms, times[0], (times[1]+times[2])/2, vram))
         })();
-        if let Ok((cold, warm)) = trial {
-            scores.push((backend, cold, warm));
+        if let Ok((runtime, cold, warm, vram)) = trial {
+            scores.push((backend, runtime, cold, warm, vram));
         }
     }
     if state.game.load(Ordering::Relaxed) {
@@ -212,14 +240,14 @@ pub fn benchmark(
     }
     let best = scores
         .iter()
-        .min_by_key(|(_, cold, warm)| cold + warm)
-        .map(|(backend, _, _)| *backend)
-        .ok_or("Ни один backend не завершил оба контрольных запроса")?;
+        .min_by_key(|(_, runtime, cold, warm, _)| runtime + cold + warm * 2)
+        .map(|(backend, _, _, _, _)| *backend)
+        .ok_or("Ни один backend не прошёл контрольные запросы")?;
     Ok((
         best,
         scores
             .into_iter()
-            .map(|(backend, cold, warm)| json!({"backend":backend,"coldMs":cold,"warmMs":warm}))
+            .map(|(backend, runtime, cold, warm, vram)| json!({"backend":backend,"runtimeMs":runtime,"coldMs":cold,"warmMs":warm,"vramBytes":vram}))
             .collect(),
     ))
 }

@@ -18,6 +18,7 @@
   import { applyAppearance, backdropStrength } from './appearance';
   import { moreGroups, routeGroups, routes, simpleRoutes } from './routes';
   import { languages, tr, type Locale } from './i18n';
+  import { uiText } from './ui-text';
   import LegalCenter from './LegalCenter.svelte';
   import AssistantCenter from './AssistantCenter.svelte';
   import ProfileCenter from './ProfileCenter.svelte';
@@ -27,6 +28,7 @@
   let boot=$state<Boot|null>(null);
   let locale=$state<Locale>('ru');
   const t=(key:string)=>tr(locale,key);
+  const ui=(text:string)=>uiText(locale,text);
   let w=$state<Workspace|null>(null);
   let page=$state('home');
   let form=$state<FormSpec|null>(null);
@@ -83,6 +85,7 @@
     selectedMode=undefined;
     boot=await api.boot();
     locale=boot.locale??'ru';
+    document.documentElement.lang=locale;
     if(boot.server&&!boot.recovery)await refresh();
   }
   async function saveLocale(next:Locale){
@@ -149,7 +152,7 @@
     return()=>{disposed=true;teardown.forEach(fn=>fn());clearInterval(ticker);if(sharedTicker)clearInterval(sharedTicker);if(autoClose)clearTimeout(autoClose);clearTimeout(toastTimer)};
   });
   function notify(text:string){
-    clearTimeout(toastTimer);toast=text;toastTimer=setTimeout(()=>toast='',2800);
+    clearTimeout(toastTimer);toast=ui(text);toastTimer=setTimeout(()=>toast='',2800);
   }
   function offerCloud(){
     if(view==='main'&&boot?.server&&boot.locale&&boot.cloudAvailable&&!boot.cloudActive&&!boot.recovery&&!boot.cloudPromptDismissed&&!cloudPrompt?.open){
@@ -242,13 +245,13 @@
 {/if}
 
 {#if view!=='main'}
-  {#if w}<Overlay {view} {widget} {w} {refresh}/>{:else}<section class="overlay glass"><Logo size={33}/><p>{error||'Загрузка…'}</p><button class="secondary" onclick={()=>api.native('close')}>Закрыть</button></section>{/if}
+  {#if w}<Overlay {view} {widget} {w} {refresh} {locale}/>{:else}<section class="overlay glass"><Logo size={33}/><p>{error||ui("Загрузка…")}</p><button class="secondary" onclick={()=>api.native('close')}>{ui("Закрыть")}</button></section>{/if}
 {:else}
   <header class="titlebar">
     <div class="title-drag" role="presentation" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}
       ondblclick={()=>api.native('maximize')}><Logo size={21}/><span>NEXORA</span></div>
     {#if w&&!boot?.recovery}
-      <div class="segment mode-switch" class:glass-toggle={page==='home'} role="group" aria-label="Режим интерфейса">
+      <div class="segment mode-switch" class:glass-toggle={page==='home'} role="group" aria-label={ui("Режим интерфейса")}>
         <button class:active={!w.advanced} aria-pressed={!w.advanced} onclick={()=>void changeMode(false)}>{t('simple')}</button>
         <button class:active={w.advanced} aria-pressed={w.advanced} onclick={()=>void changeMode(true)}>{t('advanced')}</button>
       </div>
@@ -261,15 +264,15 @@
   </header>
   {#if boot?.recovery}
     <main class="welcome"><section class="welcome-shell recovery-screen">
-      <Logo/><h1>Восстановление данных</h1><p class="muted">{boot.recovery}</p>
-      <div class="glass card"><h2>Выберите резервную копию</h2>
+      <Logo/><h1>{ui("Восстановление данных")}</h1><p class="muted">{boot.recovery}</p>
+      <div class="glass card"><h2>{ui("Выберите резервную копию")}</h2>
         {#each boot.backups??[] as backup}
           <button class="secondary" disabled={!confirmed||!boot.recoveryWritable} onclick={()=>recover('restore',backup)}>{backup.split(/[\\/]/).at(-1)}</button>
-        {:else}<p class="muted">В папке приложения копий пока нет.</p>{/each}
-        <label class="check"><input type="checkbox" bind:checked={confirmed}/> Подтверждаю замену рабочей базы. Исходный файл будет сохранён.</label>
-        <div class="actions"><button class="primary" disabled={!confirmed||!boot.recoveryWritable} onclick={()=>recover('restore')}>Выбрать файл</button>
-          <button class="secondary" disabled={!confirmed||!boot.recoveryWritable} onclick={()=>recover('reset')}>Создать новую базу</button>
-          <button class="text-button" onclick={()=>api.storage('folder')}>Открыть папку данных</button></div>
+        {:else}<p class="muted">{ui("В папке приложения копий пока нет.")}</p>{/each}
+        <label class="check"><input type="checkbox" bind:checked={confirmed}/> {ui("Подтверждаю замену рабочей базы. Исходный файл будет сохранён.")}</label>
+        <div class="actions"><button class="primary" disabled={!confirmed||!boot.recoveryWritable} onclick={()=>recover('restore')}>{ui("Выбрать файл")}</button>
+          <button class="secondary" disabled={!confirmed||!boot.recoveryWritable} onclick={()=>recover('reset')}>{ui("Создать новую базу")}</button>
+          <button class="text-button" onclick={()=>api.storage('folder')}>{ui("Открыть папку данных")}</button></div>
       </div>
       {#if error}<p class="notice error" role="alert">{error}</p>{/if}
     </section></main>
@@ -292,10 +295,10 @@
       {#if w.advanced}
       <aside class="sidebar glass">
         <div class="sidebar-brand"><Logo size={32}/><div><strong>NEXORA</strong><small>{t('finance')}</small></div></div>
-        <button class="icon-button collapse-sidebar" title={sidebarCollapsed?'Развернуть панель':'Свернуть панель'}
-          aria-label={sidebarCollapsed?'Развернуть панель':'Свернуть панель'} aria-expanded={!sidebarCollapsed}
+        <button class="icon-button collapse-sidebar" title={sidebarCollapsed?ui("Развернуть панель"):ui("Свернуть панель")}
+          aria-label={sidebarCollapsed?ui("Развернуть панель"):ui("Свернуть панель")} aria-expanded={!sidebarCollapsed}
           onclick={()=>void toggleSidebar()}>{#if sidebarCollapsed}<PanelLeftOpen size={17}/>{:else}<PanelLeftClose size={17}/>{/if}</button>
-        <nav aria-label="Разделы NEXORA">
+        <nav aria-label={ui("Разделы NEXORA")}>
           {#each routeGroups as group (group.title)}
             <div class="nav-group" role="group" aria-label={group.title}>
               <small>{t(group.id)}</small>
@@ -329,7 +332,7 @@
                 </section>
               {/each}
             </div>
-            <button class="text-button dashboard-shortcut" onclick={()=>api.native('quick')}><kbd>Alt + N</kbd> Быстрое меню поверх игры</button>
+            <button class="text-button dashboard-shortcut" onclick={()=>api.native('quick')}><kbd>Alt + N</kbd> {ui("Быстрое меню поверх игры")}</button>
           {:else if page==='legal'}{#key w.server}<div class="page-enter"><LegalCenter {locale} server={w.server}/></div>{/key}
           {:else if page==='assistant'}<div class="page-enter"><AssistantCenter {locale} game={w.game}/></div>
           {:else if page==='profile'||page==='about'}{#key page}<div class="page-enter"><ProfileCenter {page} {w} {locale} {saveLocale} {refresh} openSettings={()=>go('settings')}/></div>{/key}
@@ -340,7 +343,7 @@
         </div>
       </main>
       {#if !w.advanced}
-        <nav class="bottom-nav glass" aria-label="Разделы NEXORA" style:--tab={Math.max(0,simpleRoutes.findIndex(item=>item.id===page||item.id==='more'&&!simpleRoutes.some(route=>route.id===page)))}>
+        <nav class="bottom-nav glass" aria-label={ui("Разделы NEXORA")} style:--tab={Math.max(0,simpleRoutes.findIndex(item=>item.id===page||item.id==='more'&&!simpleRoutes.some(route=>route.id===page)))}>
           {#each simpleRoutes as route (route.id)}
             {@const selected=route.id===page||(route.id==='more'&&!simpleRoutes.some(item=>item.id===page))}
             <button class:active={selected} aria-current={route.id===page?'page':undefined} onclick={()=>go(route.id)}>
@@ -354,8 +357,8 @@
       onMulti={()=>{form=null;multiReconcile=true}}/>{/if}
     {#if multiReconcile}<Reconcile {w} {locale} close={()=>multiReconcile=false} {saved}/>{/if}
   {:else}
-    <main class="welcome"><section class="welcome-shell loading"><Logo/><h1>NEXORA</h1><p>{error||'Загружаем рабочее пространство…'}</p>
-      {#if error}<button class="secondary" onclick={()=>void initialize()}>Повторить</button>{/if}
+    <main class="welcome"><section class="welcome-shell loading"><Logo/><h1>NEXORA</h1><p>{error||ui("Загружаем рабочее пространство…")}</p>
+      {#if error}<button class="secondary" onclick={()=>void initialize()}>{ui("Повторить")}</button>{/if}
     </section></main>
   {/if}
 {/if}
@@ -369,8 +372,8 @@
   </aside>
 {/if}
 {#if w&&boot?.locale&&!boot.recovery}
-  {#if error}<div class="toast glass error" role="alert"><CircleAlert size={17}/><span>{error}</span><button class="icon-button" aria-label="Закрыть предупреждение" onclick={()=>error=''}><X size={18}/></button></div>
-  {:else if toast}<div class="toast glass" role="status"><Check size={17}/><span>{toast}</span><button class="icon-button" aria-label="Закрыть уведомление" onclick={()=>toast=''}><X size={17}/></button></div>{/if}
+  {#if error}<div class="toast glass error" role="alert"><CircleAlert size={17}/><span>{error}</span><button class="icon-button" aria-label={ui("Закрыть предупреждение")} onclick={()=>error=''}><X size={18}/></button></div>
+  {:else if toast}<div class="toast glass" role="status"><Check size={17}/><span>{toast}</span><button class="icon-button" aria-label={ui("Закрыть уведомление")} onclick={()=>toast=''}><X size={17}/></button></div>{/if}
 {/if}
 {#if successOffer?.version}
   <aside class="update-banner liquid-surface glass" aria-label={t('updateInstalled')}>
@@ -384,7 +387,7 @@
   <aside class="update-banner liquid-surface glass" aria-label={t('updateAvailableTitle')}>
     <header class="update-banner-header">
       <div class="update-summary"><Logo size={33}/><div><h2>{t('updateAvailableTitle')}</h2><p class="muted">{offer.current_version} → {offer.latest_version}
-        {offer.download_size?' · '+(offer.download_size/1048576).toFixed(1)+' МБ':''}{offer.release_date?' · '+offer.release_date.slice(0,10):''}</p></div></div>
+        {offer.download_size?' · '+(offer.download_size/1048576).toFixed(1)+(" "+ui("МБ")):''}{offer.release_date?' · '+offer.release_date.slice(0,10):''}</p></div></div>
       <button class="icon-button update-dismiss" aria-label={t('close')} onclick={()=>dismissOffer()}><X size={17}/></button>
     </header>
     {#if showReleaseNotes}<p class="update-notes">{offer.release_notes||t('noReleaseNotes')}</p>{/if}

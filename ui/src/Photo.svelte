@@ -3,7 +3,10 @@
   import { onMount } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
   import { api, message } from './api';
-  let { entity,id,title }: {entity:string;id:string;title:string}=$props();
+  import { type Locale } from './i18n';
+  import { uiText } from './ui-text';
+  let { entity,id,title,locale }: {entity:string;id:string;title:string;locale:Locale}=$props();
+  const ui=(text:string)=>uiText(locale,text);
   let preview=$state<string|null>(null);
   let full=$state<string|null>(null);
   let enlarged=$state(false);
@@ -38,21 +41,21 @@
     reader.readAsDataURL(file);
   }
 </script>
-<button type="button" class="thumb" aria-label={'Фото · '+title} title={'Фото · '+title} onclick={show}>
+<button type="button" class="thumb" aria-label={(ui("Фото ·")+" ")+title} title={(ui("Фото ·")+" ")+title} onclick={show}>
   {#if preview}<img src={preview} alt={title}/>{:else}<Image size={20}/>{/if}
 </button>
 <dialog bind:this={modal} class="dialog glass photo-dialog" class:photo-enlarged={enlarged} onpaste={(event)=>{if(event.clipboardData?.files.length)upload(event.clipboardData.files[0]);else void update('paste')}}>
-  <header class="dialog-header"><h2>Фото · {title}</h2><button class="icon-button" aria-label="Закрыть" onclick={()=>modal.close()}><X size={19}/></button></header>
+  <header class="dialog-header"><h2>{ui("Фото ·")} {title}</h2><button class="icon-button" aria-label={ui("Закрыть")} onclick={()=>modal.close()}><X size={19}/></button></header>
   <label class="photo-drop" ondragover={(e)=>e.preventDefault()} ondrop={(e)=>{e.preventDefault();upload(e.dataTransfer?.files[0])}}>
     <input type="file" accept="image/png,image/jpeg,image/webp" bind:this={chooser} onchange={()=>upload(chooser.files?.[0])}/>
-    {#if full||preview}<img src={full??preview??''} alt={title}/>{:else}<ImagePlus size={26}/><span>Выберите фото или перетащите сюда</span>{/if}
+    {#if full||preview}<img src={full??preview??''} alt={title}/>{:else}<ImagePlus size={26}/><span>{ui("Выберите фото или перетащите сюда")}</span>{/if}
   </label>
-  <p class="muted">PNG, JPEG или WebP · до 16 МБ</p>
+  <p class="muted">{ui("PNG, JPEG или WebP · до 16 МБ")}</p>
   {#if error}<p class="notice error" role="alert">{error}</p>{/if}
   <footer class="dialog-actions">
     {#if preview}<button class="secondary" onclick={()=>enlarged=!enlarged}>
-      {#if enlarged}<Minimize2 size={16}/> Уменьшить{:else}<Maximize2 size={16}/> Крупнее{/if}</button>{/if}
-    <button class="secondary" disabled={busy} onclick={()=>update('paste')}>Вставить из буфера</button>
-    {#if preview}<button class="secondary" disabled={busy} onclick={()=>update('remove')}><Trash2 size={16}/> Удалить</button>{/if}
+      {#if enlarged}<Minimize2 size={16}/> {ui("Уменьшить")}{:else}<Maximize2 size={16}/> {ui("Крупнее")}{/if}</button>{/if}
+    <button class="secondary" disabled={busy} onclick={()=>update('paste')}>{ui("Вставить из буфера")}</button>
+    {#if preview}<button class="secondary" disabled={busy} onclick={()=>update('remove')}><Trash2 size={16}/> {ui("Удалить")}</button>{/if}
   </footer>
 </dialog>

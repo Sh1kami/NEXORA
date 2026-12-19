@@ -568,7 +568,7 @@ fn search_scoped(db:&Connection,server:&str,query:&str,favorites:bool,limit:usiz
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)
 }
 
-fn document(db: &Connection, server: &str, id: i64) -> Result<Match> {
+pub(super) fn document(db: &Connection, server: &str, id: i64) -> Result<Match> {
     db.query_row(
         "SELECT id,server,title,section,source,text,favorite FROM documents WHERE id=?1 AND (server='' OR server=?2)",
         params![id,server],

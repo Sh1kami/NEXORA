@@ -128,7 +128,7 @@
     {#each w.goals.filter(goal=>goal.archived===archive) as goal (goal.id)}
       {@const percent=goal.completed?100:progress(w.available,goal.price)}
       <article class="glass goal-item">
-        <Photo entity="goal" id={goal.id} title={goal.name}/>
+        <Photo {locale} entity="goal" id={goal.id} title={goal.name}/>
         <div class="item-body"><div class="between"><h2>{goal.name}</h2>{#if goal.main}<span class="pill accent">{ui("Главная")}</span>{/if}</div>
           <p class="muted">{money(goal.price)}{goal.desired_date?' · '+goal.desired_date:''}
             {#if !goal.completed&&goal.forecast&&goal.forecast>0} {ui("· прогноз")} {goal.forecast} {ui("дн.")}{/if}</p>
@@ -172,7 +172,7 @@
     <div class="stack">
       {#each products as item (item.id)}
         <article class="glass list-row tall">
-          <Photo entity="trade" id={item.id} title={item.name}/>
+          <Photo {locale} entity="trade" id={item.id} title={item.name}/>
           <div class="item-body"><h3>{item.name}</h3><p class="muted">{item.units} {ui("шт. ·")} {money(item.cost)}</p></div>
           <span class:positive={item.units>0} class="pill">{item.units>0?ui("В наличии"):ui("Продано")}</span>
           <div class="row-actions"><button class="secondary" onclick={()=>open(forms.stock(w,false,item))}>{ui("Пополнить")}</button>
@@ -188,7 +188,7 @@
     <div class="actions"><button class="secondary" onclick={()=>open(forms.legacyTrade(w,'add'))}><Plus size={17}/> {ui("Индивидуальная покупка")}</button></div>
     {#each w.trades as item (item.id)}
       <article class="glass list-row tall">
-        <Photo entity="trade" id={item.id} title={item.title}/>
+        <Photo {locale} entity="trade" id={item.id} title={item.title}/>
         <div class="item-body"><h3>{item.title}</h3><p class="muted">{ui("Закупка")} {money(item.purchase)} {ui("· Расходы")} {money(item.expenses)}</p></div>
         <strong class:positive={Number(item.profit)>0} class:negative={Number(item.profit)<0}>{item.removed?ui("В архиве"):item.sale===null?ui("В продаже"):money(item.profit)}</strong>
         <div class="row-actions">
@@ -313,7 +313,7 @@
   <div class="actions page-actions"><button class="primary" onclick={()=>open(forms.rentalAsset())}><Plus size={17}/> {ui("Имущество")}</button></div>
   {#each w.assets as {asset,rentals} (asset.id)}
     <section class="glass card">
-      <div class="list-row bare"><Photo entity="rental" id={asset.id} title={asset.title}/>
+      <div class="list-row bare"><Photo {locale} entity="rental" id={asset.id} title={asset.title}/>
         <div class="item-body"><h2>{asset.title}</h2><p class="muted">{asset.category} · {money(asset.value)}</p></div>
         <button class="primary" disabled={rentals.some(item=>!item.ended)} onclick={()=>open(forms.rentalStart(asset.id))}>{ui("Сдать в аренду")}</button></div>
       {#each rentals as item (item.id)}
@@ -385,7 +385,7 @@
   </dialog>
   <dialog class="dialog glass" bind:this={photoDialog}><header class="dialog-header"><h2>{t('goalPhoto')}</h2><button class="secondary" onclick={()=>photoDialog?.close()}>{t('close')}</button></header>{#if publicPhoto}<img class="public-photo" src={publicPhoto} alt={t('goalPhoto')}/>{/if}</dialog>
 {/if}
-{#if listing}<Listing card={listing.card} title={listing.title} nickname={w.nickname??''} onClose={()=>listing=null}/>{/if}
+{#if listing}<Listing {locale} card={listing.card} title={listing.title} nickname={w.nickname??''} onClose={()=>listing=null}/>{/if}
 {#if error}<p class="notice error" role="alert">{error}</p>{/if}
 
 {#snippet heading(title:string,subtitle:string)}<header class="page-heading"><h1>{title}</h1><p>{subtitle}</p></header>{/snippet}

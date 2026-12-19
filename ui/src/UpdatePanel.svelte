@@ -4,8 +4,10 @@
   import { api, message } from './api';
   import { update, messages, type UpdateResult } from './update';
   import { tr, type Locale } from './i18n';
+  import { uiText } from './ui-text';
   let {locale}: {locale:Locale}=$props();
   const t=(label:string)=>tr(locale,label);
+  const ui=(text:string)=>uiText(locale,text);
   const controls=[
     ['updates_start','updatesStartup',true],['updates_background','updatesPeriodic',true],
     ['updates_notifications','updatesNotify',true],['updates_quiet_game','updatesGameQuiet',true],
@@ -22,7 +24,7 @@
   let manuallyChecked=false;
   let statusText=$derived(result?.status==='up_to_date'?t((result.channel?result.channel==='preview':prefs.updates_preview==='1')
     ?'previewCurrent':'stableCurrent'):result?.status==='update_available'?t('updateReady')
-    :locale==='ru'?messages[result?.status??'']??messages.error:t('updateFailed'));
+    :ui(messages[result?.status??'']??messages.error));
   const timestamp=(seconds:number)=>new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'}).format(seconds*1000);
   onMount(()=>{
     void api.preferences().then(value=>prefs=value).catch(()=>{});
@@ -66,12 +68,12 @@
     {#if checking}<p role="status">{t('checkingUpdates')}</p>
     {:else if result}<p role="status">{statusText}{result.status==='update_available'&&result.latest_version?' '+result.latest_version:''}
       {#if result.message&&result.message!==messages[result.status]}<br/><small>{result.message}</small>{/if}
-      {result.download_size?' · '+(result.download_size/1048576).toFixed(1)+' МБ':''}</p>{/if}
+      {result.download_size?' · '+(result.download_size/1048576).toFixed(1)+(" "+ui("МБ")):''}</p>{/if}
   </div>
   {#if error}<p class="notice error" role="alert">{error}</p>{/if}
   {#if result?.release_notes}<details class="disclosure"><summary>{t('whatsNew')}</summary><p class="update-notes">{result.release_notes}</p></details>{/if}
   <details class="disclosure"><summary><History size={16}/> {t('updateHistory')}</summary>
-    {#each history as item}<p>{timestamp(item.at)} · {item.from??''}{item.to?' → '+item.to:''} · {({updated:'Обновлено',repaired:'Восстановлено',rollback:'Выполнен откат'} as Record<string,string>)[item.result]??item.result}</p>
+    {#each history as item}<p>{timestamp(item.at)} · {item.from??''}{item.to?' → '+item.to:''} · {({updated:ui("Обновлено"),repaired:ui("Восстановлено"),rollback:ui("Выполнен откат")} as Record<string,string>)[item.result]??item.result}</p>
     {:else}<p class="muted">{t('updateHistoryEmpty')}</p>{/each}
   </details>
 </section>

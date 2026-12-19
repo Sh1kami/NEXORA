@@ -3,7 +3,7 @@
   import { listen } from '@tauri-apps/api/event';
   import { api, message } from './api';
   import { tr, type Locale } from './i18n';
-  type Setup={ram:number;threads:number;running:boolean;cloud:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;managedBackend:boolean;backends:Record<string,string>;models:{id:string;gb:number;min:number;installed:boolean}[]};
+  type Setup={ram:number;vram?:number;threads:number;running:boolean;cloud:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;managedBackend:boolean;backends:Record<string,string>;models:{id:string;gb:number;min:number;installed:boolean}[]};
   type Quota={limit:number;remaining:number;reserved:number;used?:number;cost:number;resetsAt:string;available?:boolean};
   type Answer={answer:string|null;sources:{id:number;title:string;section:string;source:string}[]};
   type ModelTest={ok:boolean;loadMs:number|null;contextMs:number|null;firstTokenMs:number|null;elapsedMs:number;tokensPerSecond:number|null};
@@ -19,6 +19,8 @@
   let model=$state('');
   let answer=$state<Answer|null>(null);
   let busy=$state(false);
+  let calibrating=$state(false);
+  const attemptedCalibration=new Set<string>();
   let error=$state('');
   let progress=$state<{status:string;total?:number;completed?:number}|null>(null);
   let modelTest=$state<ModelTest|null>(null);
@@ -45,6 +47,11 @@
         await api.assistant(name,{model,...options});
       }
       await refresh();
+      if(model&&!game&&setup?.managedBackend&&!setup.cpuOnly&&setup.models.some(entry=>entry.id===model&&entry.installed)&&!setup.backends?.[model]&&!attemptedCalibration.has(model)){
+        attemptedCalibration.add(model);
+        calibrating=true;
+        try{await api.assistant('calibrate',{model});await refresh();}finally{calibrating=false;}
+      }
     }catch(cause){error=message(cause)}finally{busy=false;progress=null}
   }
   onMount(()=>{
@@ -59,7 +66,7 @@
   <section class="glass card" bind:this={localSection} tabindex="-1">
     <h2>{t('local')} · Ollama</h2>
     {#if setup}
-      <p class="muted">RAM {setup.ram} GiB · CPU {setup.threads}{#if setup.freeGiB!==null} · {t('freeDisk')} {setup.freeGiB} GiB{/if}</p>
+      <p class="muted">RAM {setup.ram} GiB · VRAM {setup.vram??'—'} GiB · CPU {setup.threads}{#if setup.freeGiB!==null} · {t('freeDisk')} {setup.freeGiB} GiB{/if}</p>
       {#if !setup.running}<button class="secondary" disabled={busy} onclick={()=>command('install_runtime')}>{t('runtime')}</button>{/if}
       <label>Qwen2.5
         <select bind:value={model} disabled={busy} onchange={()=>{modelTest=null;void command('select_model')}}>
@@ -72,6 +79,8 @@
       <label class="check"><input type="checkbox" checked={setup.lowGame} disabled={busy} onchange={event=>command('load_options',{lowGame:event.currentTarget.checked})}/> {t('gameLow')}</label>
       {#if game&&!gameAllowsAnswer}<p class="muted">{t('pause')}</p>{/if}
       {#if setup.managedBackend&&!setup.cpuOnly&&setup.backends?.[model]}<p class="muted">{t('backendSelected')} · {setup.backends[model]}</p>{/if}
+      {#if calibrating}<p role="status">{t('backendCalibrating')}</p><progress aria-label={t('backendCalibrating')}></progress>{/if}
+      {#if model==='qwen2.5:1.5b'}<p class="muted">{t('extractiveModel')}</p>{/if}
       <div class="actions">
         <button class="secondary" disabled={busy} onclick={()=>command('refresh')}>{t('refresh')}</button>
         <button class="primary" disabled={busy||game||!setup.running||!selected||selected.installed||(setup.freeGiB!==null&&setup.freeGiB<selected.gb)} onclick={()=>command('pull')}>{t('download')}</button>

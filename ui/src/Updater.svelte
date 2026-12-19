@@ -7,11 +7,15 @@
   import LiquidOptics from './LiquidOptics.svelte';
   import { messages, type UpdateResult } from './update';
   import { applyAppearance, backdropStrength, type Preferences } from './appearance';
+  import { languages, type Locale } from './i18n';
+  import { uiText } from './ui-text';
 
   type Info={current_version:string;preview:boolean;automatic:boolean;repair:boolean;classic:boolean;reduced:boolean;effects:string;appearance?:Preferences};
+  let locale=$state<Locale>('ru');
+  const ui=(text:string)=>uiText(locale,text);
   type Progress={stage:string;file?:string;bytes?:number;total?:number;bytes_per_second?:number};
   const stages={checking:'Проверка релиза и подписи',download:'Загрузка файлов',waiting:'Ожидание закрытия NEXORA',backup:'Резервное копирование',installing:'Замена и проверка файлов',validating:'Проверка запуска и базы'};
-  const size=(value:number)=>new Intl.NumberFormat('ru',{maximumFractionDigits:1}).format(value/1048576)+' МБ';
+  const size=(value:number)=>new Intl.NumberFormat(locale,{maximumFractionDigits:1}).format(value/1048576)+' '+ui('МБ');
   let info=$state<Info>();
   let result=$state<UpdateResult>();
   let progress=$state<Progress>();
@@ -46,6 +50,9 @@
       info=await invoke('updater_info');
       if(!info)return;
       const appearance=info.appearance??{};
+      const savedLanguage=appearance.ui_locale;
+      if(typeof savedLanguage==='string'&&Object.hasOwn(languages,savedLanguage))locale=savedLanguage as Locale;
+      document.documentElement.lang=locale;
       applyAppearance(appearance);
       document.documentElement.dataset.liquid=info.classic||appearance.ui_experimental_glass==='0'?'off':'on';
       document.documentElement.dataset.effects=info.effects;
@@ -63,39 +70,39 @@
     <div role="presentation" onpointerdown={(event)=>{if(event.button===0)void invoke('updater_drag');}}>
       <Logo size={31}/><span>NEXORA Updater</span>
     </div>
-    <button class="icon-button" aria-label="Закрыть" disabled={critical} onclick={()=>busy?invoke('updater_cancel'):close()}><X size={19}/></button>
+    <button class="icon-button" aria-label={ui("Закрыть")} disabled={critical} onclick={()=>busy?invoke('updater_cancel'):close()}><X size={19}/></button>
   </header>
   <section class="updater-introduction">
     <p class="accent">Every step counts</p>
-    <h1>{completed?'Обновление завершено':error||result?.status==='rolled_back'?'Не удалось обновить NEXORA':'Обновление NEXORA'}</h1>
+    <h1>{completed?ui("Обновление завершено"):error||result?.status==='rolled_back'?ui("Не удалось обновить NEXORA"):ui("Обновление NEXORA")}</h1>
     <p class="muted">{info?.current_version??'…'}{result?.latest_version?' → '+result.latest_version:''}</p>
   </section>
   <section class="updater-progress glass liquid-surface" aria-live="polite">
     {#if busy&&progress}
-      <h2>{stages[progress.stage as keyof typeof stages]}</h2>
-      <progress max="100" value={percentage??undefined} aria-label="Прогресс обновления"></progress>
-      {#if progress.total}<p>{size(progress.bytes??0)} из {size(progress.total)}{rate?' · '+size(rate)+'/с':''}</p>{/if}
+      <h2>{ui(stages[progress.stage as keyof typeof stages]??progress.stage)}</h2>
+      <progress max="100" value={percentage??undefined} aria-label={ui("Прогресс обновления")}></progress>
+      {#if progress.total}<p>{size(progress.bytes??0)} {ui("из")} {size(progress.total)}{rate?' · '+size(rate)+ui("/с"):''}</p>{/if}
       <ul>
         {#each Object.entries(stages) as [stage,label],index}
-          <li class:accent={stage===progress.stage} class:positive={index<passed}>{#if index<passed}<Check size={14}/>{/if}{label}</li>
+          <li class:accent={stage===progress.stage} class:positive={index<passed}>{#if index<passed}<Check size={14}/>{/if}{ui(label)}</li>
         {/each}
       </ul>
     {:else}
-      <p>{error||result?.message||messages[result?.status??'']||(busy?'Проверяем GitHub Releases…':'Доступные обновления проверяются по подписанному манифесту.')}</p>
-      {#if result?.release_notes}<details><summary>Что нового</summary><p class="update-notes">{result.release_notes}</p></details>{/if}
+      <p>{error||ui(result?.message||messages[result?.status??'']||(busy?'Проверяем GitHub Releases…':'Доступные обновления проверяются по подписанному манифесту.'))}</p>
+      {#if result?.release_notes}<details><summary>{ui("Что нового")}</summary><p class="update-notes">{result.release_notes}</p></details>{/if}
     {/if}
   </section>
   <footer class="actions">
-    {#if busy}<button class="secondary" disabled={critical} onclick={()=>invoke('updater_cancel')}>Отмена</button>
-    {:else if completed}<button class="primary" onclick={close}><Check size={17}/> Закрыть</button>
+    {#if busy}<button class="secondary" disabled={critical} onclick={()=>invoke('updater_cancel')}>{ui("Отмена")}</button>
+    {:else if completed}<button class="primary" onclick={close}><Check size={17}/> {ui("Закрыть")}</button>
     {:else}
-      <button class="secondary" onclick={check}>Проверить</button>
-      <button class="secondary" onclick={()=>install(true)}><ShieldCheck size={16}/> Восстановить</button>
+      <button class="secondary" onclick={check}>{ui("Проверить")}</button>
+      <button class="secondary" onclick={()=>install(true)}><ShieldCheck size={16}/> {ui("Восстановить")}</button>
       {#if result?.status==='update_available'||error||result?.status==='rolled_back'}
-        <button class="primary" onclick={()=>install(repairMode)}><ArrowDownToLine size={16}/> {result?.status==='update_available'?'Установить':'Повторить'}</button>
+        <button class="primary" onclick={()=>install(repairMode)}><ArrowDownToLine size={16}/> {result?.status==='update_available'?ui("Установить"):ui("Повторить")}</button>
       {/if}
     {/if}
   </footer>
-  {#if error||result?.status==='rolled_back'}<span class="negative updater-error"><CircleAlert size={16}/> Проверьте сообщение перед повтором.</span>{/if}
-  {#if appearanceWarning}<p class="muted">Размытие Windows недоступно · {appearanceWarning}</p>{/if}
+  {#if error||result?.status==='rolled_back'}<span class="negative updater-error"><CircleAlert size={16}/> {ui("Проверьте сообщение перед повтором.")}</span>{/if}
+  {#if appearanceWarning}<p class="muted">{ui("Размытие Windows недоступно ·")} {appearanceWarning}</p>{/if}
 </main>

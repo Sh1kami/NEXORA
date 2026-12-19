@@ -17,7 +17,13 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
         for name in ('update.exe','update-recovery.exe'):
             component=exe_source.with_name(name)
             if component.exists(): shutil.copy2(component,work/name)
-        if mode=='updater': exe=work/'update.exe'
+        if mode.startswith('updater'):
+            exe=work/'update.exe'
+            if mode!='updater':
+                db=work/'nexora-data'/'ledger.sqlite3';db.parent.mkdir()
+                with closing(sqlite3.connect(db)) as conn,conn:
+                    conn.execute('CREATE TABLE local_settings(key TEXT PRIMARY KEY,value TEXT)')
+                    conn.execute('INSERT INTO local_settings VALUES(?,?)',('ui_locale',mode.split('-',1)[1]))
         if mode=='upgrade':
             db=work/'nexora-data'/'ledger.sqlite3';db.parent.mkdir()
             identifier=str(uuid.uuid4())
@@ -58,7 +64,7 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
                 while 'NEXORA · Быстрое меню' in process.windows() and time.monotonic()<deadline:
                     time.sleep(.05)
                 smoke.verify_backdrops(desktop,windows['NEXORA · Баланс'])
-            if mode=='updater':
+            if mode.startswith('updater'):
                 smoke.assert_auxiliary(windows['NEXORA Updater'])
                 smoke.verify_backdrops(desktop,windows['NEXORA Updater'])
                 smoke.check(smoke.post_message(windows['NEXORA Updater'],0x0010,0,0))

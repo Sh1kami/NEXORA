@@ -1,6 +1,6 @@
 [package]
 name = "nexora"
-version = "0.6.0-rc.5"
+version = "0.6.0-rc.6"
 edition = "2021"
 default-run = "nexora"
 
@@ -34,7 +34,7 @@ time = { version = "0.3.55", features = ["formatting", "parsing", "macros"] }
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.15", default-features = false }
 winreg = "0.56"
-windows = { version = "0.62", features = ["Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem", "Graphics_Effects", "UI_Composition_Desktop", "System", "Win32_Graphics_Dwm", "Win32_System_WinRT_Composition", "Win32_System_WinRT_Graphics_Direct2D", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Globalization"] }
+windows = { version = "0.62", features = ["Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem", "Graphics_Effects", "UI_Composition_Desktop", "System", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_System_WinRT_Composition", "Win32_System_WinRT_Graphics_Direct2D", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Globalization"] }
 windows-core = "0.62"
 windows-collections = "0.3"
 windows-numerics = "0.3"
