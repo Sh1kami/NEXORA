@@ -1,22 +1,47 @@
 name: Windows x64
 on:
   push:
-    paths-ignore:
-      - 'cloud/**'
-      - 'GOOGLE_SETUP.md'
-      - 'PROGRESS.md'
-      - '.github/workflows/cloud.yml'
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'ui/**'
+      - 'assets/**'
+      - 'capabilities/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+      - 'tauri.conf.json'
+      - 'cloud/endpoint.txt'
+      - 'packaging/build.ps1'
+      - 'packaging/prepare-legal-corpus.py'
+      - 'packaging/nexora.iss'
+      - 'packaging/*.ico'
+      - 'packaging/wizard*.png'
       - '.github/workflows/windows.yml'
-      - '.gitignore'
   pull_request:
-    paths-ignore:
-      - 'cloud/**'
-      - 'GOOGLE_SETUP.md'
-      - 'PROGRESS.md'
-      - '.github/workflows/cloud.yml'
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'ui/**'
+      - 'assets/**'
+      - 'capabilities/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+      - 'tauri.conf.json'
+      - 'cloud/endpoint.txt'
+      - 'packaging/build.ps1'
+      - 'packaging/prepare-legal-corpus.py'
+      - 'packaging/nexora.iss'
+      - 'packaging/*.ico'
+      - 'packaging/wizard*.png'
       - '.github/workflows/windows.yml'
-      - '.gitignore'
   workflow_dispatch:
+
+concurrency:
+  group: windows-qa-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   windows:
