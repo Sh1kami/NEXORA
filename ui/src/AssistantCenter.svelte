@@ -3,6 +3,7 @@
   import { listen } from '@tauri-apps/api/event';
   import { api, message } from './api';
   import { tr, type Locale } from './i18n';
+  import { uiText } from './ui-text';
   type Setup={ram:number;vram?:number;threads:number;running:boolean;cloud:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;managedBackend:boolean;backends:Record<string,string>;models:{id:string;gb:number;min:number;installed:boolean}[]};
   type Quota={limit:number;remaining:number;reserved:number;used?:number;cost:number;resetsAt:string;available?:boolean};
   type Answer={answer:string|null;sources:{id:number;title:string;section:string;source:string}[]};
@@ -67,7 +68,7 @@
     <h2>{t('local')} · Ollama</h2>
     {#if setup}
       <p class="muted">RAM {setup.ram} GiB · VRAM {setup.vram??'—'} GiB · CPU {setup.threads}{#if setup.freeGiB!==null} · {t('freeDisk')} {setup.freeGiB} GiB{/if}</p>
-      {#if !setup.running}<button class="secondary" disabled={busy} onclick={()=>command('install_runtime')}>{t('runtime')}</button>{/if}
+      {#if !setup.running}<p class="muted">{t('runtimeSize')}</p><button class="secondary" disabled={busy||game} onclick={()=>command('install_runtime')}>{t('runtime')}</button>{/if}
       <label>Qwen2.5
         <select bind:value={model} disabled={busy} onchange={()=>{modelTest=null;void command('select_model')}}>
           {#each setup.models as item (item.id)}
@@ -98,7 +99,7 @@
         </ul>
       {/if}
       {#if progress}
-        <p role="status">{progress.status}</p>
+        <p role="status">{uiText(locale,progress.status)}</p>
         {#if progress.total&&progress.completed!==undefined}<progress max={progress.total} value={progress.completed}></progress>{:else}<progress></progress>{/if}
       {/if}
     {/if}

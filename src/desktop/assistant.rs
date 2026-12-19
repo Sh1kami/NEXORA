@@ -107,16 +107,15 @@ fn recommended_model(ram:u64,vram:u64,cpu_only:bool) -> Option<&'static str> {
 }
 
 fn model_disk_free_gib() -> Option<u64> {
+    let folder=std::env::var_os("OLLAMA_MODELS").map(std::path::PathBuf::from).or_else(||std::env::var_os("USERPROFILE").map(|base|std::path::PathBuf::from(base).join(".ollama/models")))?;
+    disk_free_gib(&folder)
+}
+
+pub(super) fn disk_free_gib(folder:&std::path::Path) -> Option<u64> {
     #[cfg(windows)]
     {
-        use std::{os::windows::ffi::OsStrExt, path::PathBuf};
+        use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-        let folder = std::env::var_os("OLLAMA_MODELS")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("USERPROFILE")
-                    .map(|base| PathBuf::from(base).join(".ollama").join("models"))
-            })?;
         let ancestor = folder.ancestors().find(|part| part.is_dir())?;
         let wide: Vec<_> = ancestor.as_os_str().encode_wide().chain([0]).collect();
         let mut free = 0;
@@ -209,10 +208,11 @@ pub async fn assistant(
                     setting(&ledger,&format!("ai_backend_v2/{model}")).ok().flatten().map(|backend|(*model,backend))
                 }).collect::<std::collections::BTreeMap<_,_>>();
                 Ok(json!({"ram":ram,"vram":vram,"threads":std::thread::available_parallelism().map_or(1,usize::from),
-                    "running":models.is_ok(),"game":game,"cloud":cloud().is_some(),"recommended":recommended,"saved":saved,
+                    "running":models.is_ok()||managed,"game":game,"cloud":cloud().is_some(),"recommended":recommended,"saved":saved,
                     "freeGiB":model_disk_free_gib(),"cpuOnly":cpu_only,"lowGame":low_game,"managedBackend":managed,"backends":backends,
                     "models":MODELS.iter().map(|(id,gb,min)|json!({"id":id,"gb":gb,"min":min,
-                      "installed":installed.is_some_and(|list|list.iter().any(|entry|entry["name"]==*id))})).collect::<Vec<_>>()}))
+                      "installed":installed.is_some_and(|list|list.iter().any(|entry|entry["name"]==*id))
+                        ||{#[cfg(windows)]{managed&&super::ollama_backend::model_present(id)}#[cfg(not(windows))]{false}}})).collect::<Vec<_>>()}))
             }
             "load_options" => {
                 let ledger = open(&state.path)?;
@@ -232,7 +232,11 @@ pub async fn assistant(
                 Ok(Value::Null)
             }
             "install_runtime" => {
-                open_browser("https://ollama.com/download/windows")?;
+                let _job=LOCAL_JOB.try_lock().map_err(|_|"Локальный ИИ уже занят")?;
+                #[cfg(windows)]
+                super::ollama_backend::install(&app,&state)?;
+                #[cfg(not(windows))]
+                open_browser("https://ollama.com/download")?;
                 Ok(Value::Null)
             }
             #[cfg(windows)]
@@ -260,7 +264,11 @@ pub async fn assistant(
                 if model_disk_free_gib().is_some_and(|free|free < *size) {
                     return Err("На диске недостаточно места для модели".into());
                 }
-                let response = client(7200,true)?.post(format!("{OLLAMA}/api/pull"))
+                #[cfg(windows)]
+                let endpoint=if let Some(path)=super::ollama_backend::installed(){super::ollama_backend::endpoint(&path,"CPU",model,&client(2,true)?,&state,false)?}else{OLLAMA.to_string()};
+                #[cfg(not(windows))]
+                let endpoint=OLLAMA.to_string();
+                let response = client(7200,true)?.post(format!("{endpoint}/api/pull"))
                     .json(&json!({"model":model,"stream":true})).send().map_err(err)?.error_for_status().map_err(err)?;
                 for line in BufReader::new(response).lines() {
                     if state.game.load(Ordering::Relaxed) { return Err("Загрузка прервана после запуска игры".into()); }
@@ -283,9 +291,9 @@ pub async fn assistant(
                 let ledger=open(&state.path)?;
                 let cpu_only=setting(&ledger,"ai_compute")?.as_deref()==Some("cpu");
                 #[cfg(windows)]
-                let managed=if cpu_only {None} else if let Some(path)=super::ollama_backend::installed(){
-                    setting(&ledger,&format!("ai_backend_v2/{model}"))?.filter(|backend|super::ollama_backend::BACKENDS.contains(&backend.as_str()))
-                        .map(|backend|super::ollama_backend::endpoint(&path,&backend,model,&client(2,true)?,&state).map(|endpoint|(endpoint,backend))).transpose()?
+                let managed=if let Some(path)=super::ollama_backend::installed(){
+                    let backend=if cpu_only {"CPU".to_string()}else{setting(&ledger,&format!("ai_backend_v2/{model}"))?.filter(|backend|super::ollama_backend::BACKENDS.contains(&backend.as_str())).unwrap_or_else(||"CPU".to_string())};
+                    Some((super::ollama_backend::endpoint(&path,&backend,model,&client(2,true)?,&state,false)?,backend))
                 } else {None};
                 #[cfg(windows)]
                 let (endpoint,calibrated_cpu)=managed.as_ref().map_or((OLLAMA,false),|(endpoint,backend)|(endpoint.as_str(),backend=="CPU"));
@@ -375,15 +383,15 @@ pub async fn assistant(
                         return Err("Выберите установленную подходящую модель".into());
                     }
                     #[cfg(windows)]
-                    let managed=if game||cpu_only {super::ollama_backend::stop();None}else if let Some(path)=super::ollama_backend::installed(){
-                        let backend=if let Some(value)=selected_backend.as_deref().filter(|backend|super::ollama_backend::BACKENDS.contains(backend)){value.to_owned()}
+                    let managed=if let Some(path)=super::ollama_backend::installed(){
+                        let backend=if game||cpu_only {"CPU".to_owned()}else if let Some(value)=selected_backend.as_deref().filter(|backend|super::ollama_backend::BACKENDS.contains(backend)){value.to_owned()}
                             else{
                                 super::ollama_backend::stop();
                                 let (backend,_)=super::ollama_backend::benchmark(&path,&state,model,&client(2,true)?,&client(45,true)?)?;
                                 open(&state.path)?.set_local_setting(&format!("ai_backend_v2/{model}"),backend).map_err(err)?;
                                 backend.to_owned()
                             };
-                        Some((super::ollama_backend::endpoint(&path,&backend,model,&client(2,true)?,&state)?,backend))
+                        Some((super::ollama_backend::endpoint(&path,&backend,model,&client(2,true)?,&state,game&&low_game)?,backend))
                     }else{None
                     };
                     #[cfg(windows)]

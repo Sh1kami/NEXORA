@@ -32,8 +32,8 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
 :root[data-theme=forest]{--canvas:14 29 27;--material:29 62 51;--glow:73 185 140;--accent:#a6e2c8;--violet:#72d0a6;--field:#182f28;--line:#a6e2c83c}
 :root[data-theme=ember]{--canvas:34 22 25;--material:66 42 46;--glow:221 128 91;--accent:#f3c4a7;--violet:#ee9d79;--field:#352327;--line:#f3c4a73c}
 :root.main-window body{background-color:rgb(var(--canvas) / var(--window-alpha));background-image:
-  radial-gradient(ellipse at 58% 0%,rgb(var(--glow) / .23),transparent 58%),
-  radial-gradient(ellipse at 16% 78%,rgb(var(--material) / .31),transparent 70%)}
+  radial-gradient(ellipse at 58% 0%,rgb(var(--glow) / calc(.23 * var(--window-alpha))),transparent 58%),
+  radial-gradient(ellipse at 16% 78%,rgb(var(--material) / calc(.31 * var(--window-alpha))),transparent 70%)}
 :root.main-window[data-background=solid] body{background-image:none}
 :root[data-theme]:not([data-theme=violet]) :is(.primary,.bottom-nav button.active){border-color:var(--line)}
 :root[data-theme]:not([data-theme=violet]) .primary:hover:not(:disabled){background:color-mix(in srgb,var(--accent),white 20%)}
@@ -64,7 +64,7 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
 :root[data-theme=oled]{--canvas:0 0 0;--material:14 14 18;--glow:128 105 185;--accent:#d4c5fa;--violet:#b7a1e8;--field:#101014;--line:#b5a6de35}
 :root[data-theme=graphite]{--canvas:23 24 28;--material:45 47 53;--glow:150 157 175;--accent:#e2e5f0;--violet:#a5a9bf;--field:#222329;--line:#c5c9d336}
 :root[data-theme=custom]{--canvas:var(--custom-from);--material:var(--custom-surface);--accent:var(--custom-accent);--violet:var(--custom-accent);--field:rgb(var(--custom-surface));--line:color-mix(in srgb,var(--custom-accent) 26%,transparent)}
-:root.main-window[data-theme=custom][data-background=gradient] body{background-image:linear-gradient(140deg,rgb(var(--custom-from) / var(--window-alpha)),rgb(var(--custom-to) / var(--window-alpha)))}
+:root.main-window[data-theme=custom][data-background=gradient] body{background-color:transparent;background-image:linear-gradient(140deg,rgb(var(--custom-from) / var(--window-alpha)),rgb(var(--custom-to) / var(--window-alpha)))}
 :root.child-window .overlay{--widget-opacity:var(--window-alpha,.73)}
 :root.child-window[data-liquid=on] .overlay.glass:not(.lg-host):not(.widget-content-only),
 :root.child-window[data-liquid=on] .updater-window:not(.lg-host){background:linear-gradient(145deg,rgb(var(--material) / var(--widget-opacity)),rgb(var(--canvas) / var(--widget-opacity)))}
@@ -89,6 +89,8 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
 }
 :root[data-glass-idle="1"] :is(.simple-balance,.overlay,.updater-window,.dialog[open],.finance-chart,.settings-card)::after,
 :root[data-glass-adaptive="1"][data-glass-game="1"] :is(.simple-balance,.overlay,.updater-window,.dialog[open],.finance-chart,.settings-card)::after{animation-play-state:paused}
+/* Keep the real optical panes and native backdrop. Avoid an additional filter for every inner card in the adaptive game mode. */
+:root.main-window[data-liquid=on][data-glass-adaptive="1"][data-glass-game="1"] .shell .glass:not(.lg-host):not(.dialog):not(.toast){backdrop-filter:none}
 @keyframes neon-contour{to{--neon-angle:360deg}}
 @media(prefers-reduced-motion:reduce){:root[data-neon=on] :is(.simple-balance,.overlay,.updater-window,.dialog[open]){animation:none}}
 input[type=color]{width:46px;height:34px;padding:3px;border-radius:9px;cursor:pointer}

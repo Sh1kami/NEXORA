@@ -211,6 +211,7 @@ const strings = {
   select:['Выберите','Виберіть','Select','Таңдаңыз'],
   backendTest:['Подобрать backend','Підібрати backend','Choose the fastest backend','Ең жылдам backend таңдау'],
   backendCalibrating:['Сравниваем CUDA, Vulkan и CPU на контрольном вопросе…','Порівнюємо CUDA, Vulkan і CPU на контрольному запитанні…','Comparing CUDA, Vulkan and CPU on a verification question…','CUDA, Vulkan және CPU бақылау сұрағында салыстырылуда…'],
+  runtimeSize:['Среда Ollama: загрузка 1,77 ГБ, потребуется не менее 6 ГБ свободного места.','Середовище Ollama: завантаження 1,77 ГБ, потрібно щонайменше 6 ГБ вільного місця.','Ollama runtime: 1.77 GB download, at least 6 GB of free space required.','Ollama ортасы: 1,77 ГБ жүктеу, кемінде 6 ГБ бос орын қажет.'],
   extractiveModel:['Модель 1.5B подбирает точные цитаты правил. При отсутствии подтверждённого ответа показывает источники через правовой центр.','Модель 1.5B добирає точні цитати правил. Якщо відповідь не підтверджена, відкрийте джерела у правовому центрі.','The 1.5B model selects exact rule quotations. If an answer is unverified, consult the rules library.','1.5B моделі ережелерден дәл үзінділерді таңдайды. Жауап расталмаса, ережелер кітапханасын пайдаланыңыз.'],
   testPassed:['Модель отвечает','Модель відповідає','Model responded','Модель жауап берді'],
   testFailed:['Ответ не прошёл проверку','Відповідь не пройшла перевірку','Model response failed the check','Модель жауабы тексеруден өтпеді'],

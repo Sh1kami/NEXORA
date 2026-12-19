@@ -15,15 +15,16 @@ def frames(path):
     swaps = defaultdict(list)
     with path.open(newline='', encoding='utf-8-sig') as source:
         reader = csv.DictReader(source)
-        if not {'ProcessID', 'SwapChainAddress', 'MsBetweenPresents'}.issubset(reader.fieldnames or []):
+        columns={name.casefold():name for name in (reader.fieldnames or [])}
+        if not {'processid', 'swapchainaddress', 'msbetweenpresents'}.issubset(columns):
             raise ValueError(f'{path.name}: expected PresentMon v1 CSV')
         for row in reader:
             try:
-                duration = float(row['MsBetweenPresents'])
+                duration = float(row[columns['msbetweenpresents']])
             except (ValueError, TypeError):
                 continue
             if math.isfinite(duration) and duration > 0:
-                swaps[(row['ProcessID'], row['SwapChainAddress'])].append(duration)
+                swaps[(row[columns['processid']], row[columns['swapchainaddress']])].append(duration)
     samples = sorted(max(swaps.values(), key=len, default=[]))
     if len(samples) < 60:
         raise ValueError(f'{path.name}: fewer than 60 frames on the dominant swap chain')

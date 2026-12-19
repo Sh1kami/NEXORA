@@ -1,12 +1,25 @@
-name: Publish verified 0.6.0 preview
+name: Publish verified NEXORA preview
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: Candidate version (for example 0.6.0-rc.6)
+        required: true
+        type: string
+      run_id:
+        description: Successful Signed Windows release run ID
+        required: true
+        type: string
+      source_sha:
+        description: Exact commit SHA of the signed run
+        required: true
+        type: string
 
 permissions:
   actions: read
   contents: write
 
-concurrency: nexora-preview-060rc4
+concurrency: nexora-preview-publish
 
 jobs:
   preview:
@@ -15,6 +28,9 @@ jobs:
     env:
       NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
       GH_TOKEN: ${{ github.token }}
+      PREVIEW_VERSION: ${{ inputs.version }}
+      PREVIEW_RUN_ID: ${{ inputs.run_id }}
+      PREVIEW_SOURCE_SHA: ${{ inputs.source_sha }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,23 +41,26 @@ jobs:
       - name: Check the source of the signed package
         shell: pwsh
         run: |
-          $data=gh api repos/Sh1kami/NEXORA/actions/runs/50315942530 | ConvertFrom-Json
+          if ($env:PREVIEW_VERSION -notmatch '^\d+\.\d+\.\d+-rc\.\d+$' -or $env:PREVIEW_RUN_ID -notmatch '^\d+$' -or $env:PREVIEW_SOURCE_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid candidate input.' }
+          $data=gh api "repos/Sh1kami/NEXORA/actions/runs/$env:PREVIEW_RUN_ID" | ConvertFrom-Json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ($data.conclusion -ne 'success' -or $data.head_sha -ne '92f198d9a1ec43f24f5504627a7fdc4f442b42c1' -or $data.path -ne '.github/workflows/release.yml') { throw 'Unexpected candidate workflow.' }
+          if ($data.conclusion -ne 'success' -or $data.head_sha -ne $env:PREVIEW_SOURCE_SHA -or $data.path -ne '.github/workflows/release.yml' -or $data.head_branch -ne 'main' -or $data.event -ne 'workflow_dispatch') { throw 'Unexpected candidate workflow.' }
       - uses: actions/download-artifact@v4
         with:
           name: signed-release-candidate
           repository: Sh1kami/NEXORA
-          run-id: 50315942530
+          run-id: ${{ inputs.run_id }}
           github-token: ${{ github.token }}
           path: candidate
       - name: Verify the package and publish only the preview
         shell: pwsh
         run: |
-          node packaging/verify-release.mjs candidate --version 0.6.0-rc.4 --runtime
+          node packaging/verify-release.mjs candidate --version $env:PREVIEW_VERSION --runtime
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $tag='v0.6.0-rc.4'
-          $commit='92f198d9a1ec43f24f5504627a7fdc4f442b42c1'
+          $tag="v$env:PREVIEW_VERSION"
+          $commit=$env:PREVIEW_SOURCE_SHA
+          $stableBefore=gh api repos/Sh1kami/NEXORA/releases/latest --jq .tag_name
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $current=gh api "repos/Sh1kami/NEXORA/git/ref/tags/$tag" --jq .object.sha 2>$null
           if ($LASTEXITCODE) {
             gh api repos/Sh1kami/NEXORA/git/refs -f "ref=refs/tags/$tag" -f "sha=$commit" --jq .ref
@@ -50,4 +69,4 @@ jobs:
           node packaging/publish-release.mjs $tag candidate
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $stable=gh api repos/Sh1kami/NEXORA/releases/latest --jq .tag_name
-          if ($LASTEXITCODE -or $stable -ne 'v0.5.3') { throw 'The stable release changed unexpectedly.' }
+          if ($LASTEXITCODE -or $stable -ne $stableBefore) { throw 'The stable release changed unexpectedly.' }

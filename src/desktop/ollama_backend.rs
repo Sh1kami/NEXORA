@@ -3,9 +3,12 @@
 use super::{err, Result, State};
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
+use sha2::{Digest,Sha256};
 use std::{
+    fs,
+    io::{Read,Write},
     net::TcpListener,
-    os::windows::{io::AsRawHandle, process::CommandExt},
+    os::windows::{fs::MetadataExt, io::AsRawHandle, process::CommandExt},
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{Arc, atomic::{AtomicBool, Ordering}},
@@ -19,12 +22,110 @@ use windows_sys::Win32::{
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     },
 };
+use tauri::Emitter;
 
 pub const BACKENDS: [&str; 3] = ["CUDA", "Vulkan", "CPU"];
+const RUNTIME_VERSION: &str = "0.40.22";
+const RUNTIME_SIZE: u64 = 1_770_695_005;
+const RUNTIME_SHA256: &str = "8c07d3b7cdc20d8d5a5e129b44f2001e1bd55a06623c448ddcfa91673103f0a8";
+
+fn trusted_runtime_url(url:&reqwest::Url)->bool {
+    url.scheme()=="https"&&matches!(url.host_str(),Some("github.com"|"release-assets.githubusercontent.com"|"objects.githubusercontent.com"))
+        &&url.port().is_none()&&url.username().is_empty()&&url.password().is_none()
+}
+
+fn runtime_directory() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Nexora/ai-runtime").join(RUNTIME_VERSION))
+}
+
+pub fn model_present(model:&str)->bool {
+    let Some((family,tag))=model.split_once(':') else{return false};
+    if family!="qwen2.5"||!matches!(tag,"1.5b"|"3b"|"7b"|"14b"){return false;}
+    let folder=std::env::var_os("OLLAMA_MODELS").map(PathBuf::from).or_else(||std::env::var_os("USERPROFILE").map(|path|PathBuf::from(path).join(".ollama/models")));
+    folder.is_some_and(|folder|folder.join("manifests/registry.ollama.ai/library").join(family).join(tag).is_file())
+}
 
 pub fn installed() -> Option<PathBuf> {
+    if let Some(path)=runtime_directory().map(|dir|dir.join("ollama.exe")).filter(|path|path.is_file()){return Some(path);}
     let path = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs/Ollama/ollama.exe");
     path.is_file().then_some(path)
+}
+
+pub fn install(app:&tauri::AppHandle,state:&State)->Result<()> {
+    if installed().is_some(){return Ok(());}
+    if state.game.load(Ordering::Relaxed){return Err("Закройте GTA перед скачиванием модели".into());}
+    let destination=runtime_directory().ok_or("Не удалось определить папку среды Ollama")?;
+    let parent=destination.parent().ok_or("Не удалось определить папку среды Ollama")?;
+    fs::create_dir_all(parent).map_err(err)?;
+    let lock=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(parent.join("install.lock")).map_err(err)?;
+    fs2::FileExt::try_lock_exclusive(&lock).map_err(|_|"Установка среды Ollama уже выполняется")?;
+    if installed().is_some(){return Ok(());}
+    for entry in fs::read_dir(parent).map_err(err)? {
+        let entry=entry.map_err(err)?;
+        let name=entry.file_name();
+        if name.to_str().and_then(|name|name.strip_prefix("install-")).is_some_and(|id|uuid::Uuid::parse_str(id).is_ok()) {
+            let metadata=fs::symlink_metadata(entry.path()).map_err(err)?;
+            if metadata.is_dir()&&metadata.file_attributes()&0x400==0 {fs::remove_dir_all(entry.path()).map_err(err)?;}
+        }
+    }
+    if super::assistant::disk_free_gib(parent).is_some_and(|free|free<6){return Err("Для установки Ollama нужно не менее 6 ГБ свободного места".into());}
+    let stage=parent.join(format!("install-{}",uuid::Uuid::new_v4()));
+    fs::create_dir(&stage).map_err(err)?;
+    let result=(||->Result<()> {
+        let archive=stage.join("runtime.zip");
+        let output=stage.join("runtime");
+        fs::create_dir(&output).map_err(err)?;
+        let client=Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(7200))
+            .redirect(reqwest::redirect::Policy::custom(|attempt|{
+                let url=attempt.url();
+                if attempt.previous().len()<6&&trusted_runtime_url(url){attempt.follow()}else{attempt.error("Untrusted Ollama download redirect")}
+            })).build().map_err(err)?;
+        let url=format!("https://github.com/ollama/ollama/releases/download/v{RUNTIME_VERSION}/ollama-windows-amd64.zip");
+        let mut response=client.get(url).send().and_then(|reply|reply.error_for_status()).map_err(err)?;
+        if response.content_length().is_some_and(|length|length!=RUNTIME_SIZE){return Err("Размер архива Ollama не совпадает с проверенным выпуском".into());}
+        let mut file=fs::File::create(&archive).map_err(err)?;
+        let mut hash=Sha256::new();let mut completed=0_u64;let mut last=Instant::now();let mut buffer=vec![0;256*1024];
+        loop {
+            if state.game.load(Ordering::Relaxed){return Err("Загрузка прервана после запуска игры".into());}
+            let count=response.read(&mut buffer).map_err(err)?;
+            if count==0{break;}
+            completed+=count as u64;
+            if completed>RUNTIME_SIZE{return Err("Размер архива Ollama не совпадает с проверенным выпуском".into());}
+            file.write_all(&buffer[..count]).map_err(err)?;hash.update(&buffer[..count]);
+            if last.elapsed()>=Duration::from_millis(250){app.emit("nexora-ai-download",json!({"status":"Загрузка среды Ollama","completed":completed,"total":RUNTIME_SIZE})).map_err(err)?;last=Instant::now();}
+        }
+        file.sync_all().map_err(err)?;drop(file);
+        if completed!=RUNTIME_SIZE||format!("{:x}",hash.finalize())!=RUNTIME_SHA256{return Err("Архив Ollama не прошёл проверку SHA-256".into());}
+        app.emit("nexora-ai-download",json!({"status":"Проверка и распаковка Ollama"})).map_err(err)?;
+        // The archive matches the pinned official digest. Extract only into the new staging directory.
+        let tar=PathBuf::from(std::env::var_os("SystemRoot").ok_or("Не найдена системная папка Windows")?).join("System32/tar.exe");
+        let mut child=Command::new(tar).arg("-xf").arg(&archive).arg("-C").arg(&output).creation_flags(0x08000000)
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(err)?;
+        loop {
+            if state.game.load(Ordering::Relaxed){let _=child.kill();let _=child.wait();return Err("Загрузка прервана после запуска игры".into());}
+            if let Some(status)=child.try_wait().map_err(err)?{if !status.success(){return Err("Не удалось распаковать среду Ollama".into());}break;}
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if !output.join("ollama.exe").is_file(){return Err("В архиве отсутствует среда Ollama".into());}
+        fs::rename(&output,&destination).map_err(err)?;
+        Ok(())
+    })();
+    let _=fs::remove_dir_all(&stage);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn runtime_download_redirects_require_trusted_https_hosts() {
+        for address in ["https://github.com/ollama/ollama/releases/download/v0.40.22/ollama-windows-amd64.zip","https://release-assets.githubusercontent.com/object"] {
+            assert!(trusted_runtime_url(&address.parse().unwrap()));
+        }
+        for address in ["http://github.com/ollama/ollama","https://github.com.evil.test/file","https://user@github.com/file","https://github.com:8443/file"] {
+            assert!(!trusted_runtime_url(&address.parse().unwrap()));
+        }
+    }
 }
 
 struct Job(HANDLE);
@@ -51,20 +152,21 @@ struct ManagedRuntime {
     backend:String,
     model:String,
     runtime:Runtime,
+    allow_game:bool,
 }
 static ACTIVE_RUNTIME:std::sync::Mutex<Option<ManagedRuntime>>=std::sync::Mutex::new(None);
 
-pub fn endpoint(path:&PathBuf,backend:&str,model:&str,client:&Client,state:&State)->Result<String>{
+pub fn endpoint(path:&PathBuf,backend:&str,model:&str,client:&Client,state:&State,allow_game:bool)->Result<String>{
     let mut active=ACTIVE_RUNTIME.lock().map_err(err)?;
     if let Some(runtime)=active.as_mut(){
-        if runtime.backend==backend&&runtime.model==model&&runtime.runtime.child.try_wait().map_err(err)?.is_none(){
+        if runtime.backend==backend&&runtime.model==model&&runtime.allow_game==allow_game&&runtime.runtime.child.try_wait().map_err(err)?.is_none(){
             return Ok(runtime.runtime.endpoint.clone());
         }
     }
     *active=None;
-    let runtime=Runtime::start(path,backend,client,state)?;
+    let runtime=Runtime::start(path,backend,client,state,allow_game)?;
     let endpoint=runtime.endpoint.clone();
-    *active=Some(ManagedRuntime{backend:backend.to_owned(),model:model.to_owned(),runtime});
+    *active=Some(ManagedRuntime{backend:backend.to_owned(),model:model.to_owned(),runtime,allow_game});
     Ok(endpoint)
 }
 
@@ -82,8 +184,8 @@ impl Drop for Runtime {
 }
 
 impl Runtime {
-    pub fn start(path: &PathBuf, backend: &str, client: &Client, state: &State) -> Result<Self> {
-        if state.game.load(Ordering::Relaxed) {
+    pub fn start(path: &PathBuf, backend: &str, client: &Client, state: &State, allow_game:bool) -> Result<Self> {
+        if state.game.load(Ordering::Relaxed)&&(!allow_game||backend!="CPU") {
             return Err("Локальный тест приостановлен на время GTA".into());
         }
         let socket = TcpListener::bind(("127.0.0.1", 0)).map_err(err)?;
@@ -145,7 +247,7 @@ impl Runtime {
         let stop=runtime.stop_watch.clone();
         runtime.watch=Some(std::thread::spawn(move||{
             while !stop.load(Ordering::Acquire) {
-                if game.load(Ordering::Relaxed) {
+                if game.load(Ordering::Relaxed)&&!allow_game {
                     unsafe {TerminateJobObject(job.0,1);}
                     break;
                 }
@@ -154,7 +256,7 @@ impl Runtime {
         }));
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(10) {
-            if state.game.load(Ordering::Relaxed) {
+            if state.game.load(Ordering::Relaxed)&&!allow_game {
                 return Err("GTA запущена. Локальный тест остановлен".into());
             }
             if runtime.child.try_wait().map_err(err)?.is_some() {
@@ -187,7 +289,7 @@ pub fn benchmark(
         }
         let trial = (|| -> Result<(u128, u128, u128, u64)> {
             let start = Instant::now();
-            let runtime = Runtime::start(path, backend, client, state)?;
+            let runtime = Runtime::start(path, backend, client, state,false)?;
             let runtime_ms = start.elapsed().as_millis();
             let sources = [
                 json!({"id":1,"text":"Article 12.1. On weekdays, drivers must park vehicles in the blue lot. The public lot may only be used by service staff. Overnight parking requires a permit."}),
