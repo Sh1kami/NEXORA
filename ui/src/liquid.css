@@ -27,7 +27,7 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
   border-color:#c8b7ed46;
   box-shadow:inset 0 1px #f3eaff39,inset 1px 0 #b9b0ed1b,inset 0 -2px #11132165,0 10px 28px #080c1670,0 0 0 1px #0d122464;
 }
-:root{--window-alpha:.73;--canvas:19 23 34;--material:46 51 74;--glow:145 111 199}
+:root{--window-alpha:1;--canvas:19 23 34;--material:46 51 74;--glow:145 111 199}
 :root[data-theme=ocean]{--canvas:12 26 40;--material:29 59 79;--glow:60 174 220;--accent:#a5dffa;--violet:#6cc4f4;--field:#152b3a;--line:#a5dffa3c}
 :root[data-theme=forest]{--canvas:14 29 27;--material:29 62 51;--glow:73 185 140;--accent:#a6e2c8;--violet:#72d0a6;--field:#182f28;--line:#a6e2c83c}
 :root[data-theme=ember]{--canvas:34 22 25;--material:66 42 46;--glow:221 128 91;--accent:#f3c4a7;--violet:#ee9d79;--field:#352327;--line:#f3c4a73c}
@@ -35,7 +35,6 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
   radial-gradient(ellipse at 58% 0%,rgb(var(--glow) / .23),transparent 58%),
   radial-gradient(ellipse at 16% 78%,rgb(var(--material) / .31),transparent 70%)}
 :root.main-window[data-background=solid] body{background-image:none}
-:root.main-window[data-liquid=off] body{--window-alpha:1}
 :root[data-theme]:not([data-theme=violet]) :is(.primary,.bottom-nav button.active){border-color:var(--line)}
 :root[data-theme]:not([data-theme=violet]) .primary:hover:not(:disabled){background:color-mix(in srgb,var(--accent),white 20%)}
 :root[data-liquid=on] .titlebar{background:#23253b36}
@@ -80,7 +79,16 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
   outline-offset:-2px;
   box-shadow:inset 0 0 12px color-mix(in srgb,var(--neon-color,#bd9df5) 22%,transparent),0 0 10px color-mix(in srgb,var(--neon-color,#bd9df5) 14%,transparent);
 }
-:root[data-neon=on][data-neon-animation=on]:not([data-glass-idle="1"]):not([data-glass-adaptive="1"][data-glass-game="1"]):not(.reduce-motion) :is(.simple-balance,.overlay,.updater-window,.dialog[open]):not(.widget-content-only){animation:neon-contour 3.2s ease-in-out infinite alternate}
-@keyframes neon-contour{from{outline-color:color-mix(in srgb,var(--neon-color) 40%,transparent)}to{outline-color:var(--neon-color)}}
+@property --neon-angle{syntax:'<angle>';inherits:false;initial-value:0deg}
+:root[data-neon=on][data-neon-animation=on]:not(.reduce-motion) :is(.simple-balance,.overlay,.updater-window,.finance-chart,.settings-card):not(.widget-content-only){position:relative}
+:root[data-neon=on][data-neon-animation=on]:not(.reduce-motion) :is(.simple-balance,.overlay,.updater-window,.dialog[open],.finance-chart,.settings-card):not(.widget-content-only)::after{
+  content:'';position:absolute;inset:0;border-radius:inherit;padding:2px;pointer-events:none;z-index:2;
+  background:conic-gradient(from var(--neon-angle),transparent 0deg,color-mix(in srgb,var(--neon-color) 25%,transparent) 40deg,var(--neon-color) 78deg,#fff 91deg,var(--neon-color) 106deg,transparent 155deg);
+  mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:exclude;
+  animation:neon-contour 4s linear infinite;
+}
+:root[data-glass-idle="1"] :is(.simple-balance,.overlay,.updater-window,.dialog[open],.finance-chart,.settings-card)::after,
+:root[data-glass-adaptive="1"][data-glass-game="1"] :is(.simple-balance,.overlay,.updater-window,.dialog[open],.finance-chart,.settings-card)::after{animation-play-state:paused}
+@keyframes neon-contour{to{--neon-angle:360deg}}
 @media(prefers-reduced-motion:reduce){:root[data-neon=on] :is(.simple-balance,.overlay,.updater-window,.dialog[open]){animation:none}}
 input[type=color]{width:46px;height:34px;padding:3px;border-radius:9px;cursor:pointer}

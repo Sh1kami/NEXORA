@@ -177,7 +177,7 @@ impl Backdrop {
         }
         self.brush.Properties()?.InsertScalar(
             &HSTRING::from("Blur.BlurAmount"),
-            f32::from(strength) * 0.24,
+            f32::from(strength) * 0.60,
         )?;
         self.visual.SetIsVisible(true)
     }

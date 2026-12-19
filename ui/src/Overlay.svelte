@@ -29,7 +29,7 @@
     const row=(JSON.parse(String(prefs.widgets_layout??'[]')) as {opacity?:number;zoom?:number;background?:boolean;blur?:number|null}[])[index];
     opacity=(row?.opacity??244)/255;scale=row?.zoom??1;
     background=row?.background!==false;
-    const strength=!background||prefs.ui_experimental_glass==='0'?0:row?.blur??backdropStrength(prefs);
+    const strength=!background?0:row?.blur??backdropStrength(prefs);
     await api.native('backdrop-radius',{strength});
   }
   onMount(()=>{

@@ -5,11 +5,13 @@
   import { api, message, money, servers, type Workspace } from './api';
   import UpdatePanel from './UpdatePanel.svelte';
   import { tr, type Locale } from './i18n';
+  import { uiText } from './ui-text';
   import { applyAppearance, backdropStrength, customColors, palettes } from './appearance';
 
   type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null;background:boolean;blur:number|null};
   type CloudInfo={available:boolean;enabled:boolean;connected:boolean;staged:boolean;endpoint:string|null;status:{pending:number;conflicts:number};conflicts:{entity:string;id:string;local:string;remote:string}[];stockRejections:[string,string,number][]};
   let { page,w,refresh,locale }: {page:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale}=$props();
+  const ui=(text:string)=>uiText(locale,text);
   const widgetTitles=['Баланс','Выбранная цель','Фарм','Перекуп','Цель','Доходы и расходы','Заработок в час','Игроки','Рейтинги','График капитала'];
   const defaults=():Widget=>({enabled:false,pinned:true,passthrough:false,framed:false,opacity:244,zoom:1,size:[340,174],position:null,background:true,blur:null});
   let widgets=$state<Widget[]>(widgetTitles.map(defaults));
@@ -59,7 +61,7 @@
   });
   async function run(job:()=>Promise<unknown>,caption='Настройки сохранены'){
     error='';status='';busy=true;
-    try {const value=await job();status=typeof value==='string'?value:caption;}catch(cause){error=message(cause)}finally{busy=false}
+    try {const value=await job();status=ui(typeof value==='string'?value:caption);}catch(cause){error=message(cause)}finally{busy=false}
   }
   async function set(key:string,value:string|boolean){
     prefs[key]=value;
@@ -67,6 +69,14 @@
   }
   function appearance(key:string,value:string){
     applyAppearance({...prefs,[key]:value});
+    if(key==='ui_window_opacity'&&Number(value)<100&&prefs.ui_glass_system_blur==null){
+      prefs.ui_glass_system_blur='1';prefs.ui_backdrop_strength='45';applyBackdrop();
+      void run(async()=>{
+        await api.action('preference',{key:'ui_window_opacity',value});
+        await api.action('preference',{key:'ui_backdrop_strength',value:'45'});
+        await api.action('preference',{key:'ui_glass_system_blur',value:'1'});
+      });return;
+    }
     void set(key,value);
   }
   function previewAppearance(key:string,value:string){
@@ -147,160 +157,160 @@
 </script>
 
 {#if page==='widgets'}
-  <header class="page-heading"><h1>Виджеты</h1><p>Оставь важные цифры рядом с игрой.</p></header>
+  <header class="page-heading"><h1>{ui("Виджеты")}</h1><p>{ui("Оставь важные цифры рядом с игрой.")}</p></header>
   <div class="actions page-actions">
-    <button class="secondary" onclick={()=>run(()=>api.native('widgets',{show:true}),'Виджеты показаны')}>Показать</button>
-    <button class="secondary" onclick={()=>run(()=>api.native('widgets',{show:false}),'Виджеты скрыты')}>Скрыть</button>
-    <button class="secondary" onclick={()=>{widgets.forEach(item=>item.passthrough=false);void saveWidgets()}}>Включить щелчки во всех</button>
+    <button class="secondary" onclick={()=>run(()=>api.native('widgets',{show:true}),ui("Виджеты показаны"))}>{ui("Показать")}</button>
+    <button class="secondary" onclick={()=>run(()=>api.native('widgets',{show:false}),ui("Виджеты скрыты"))}>{ui("Скрыть")}</button>
+    <button class="secondary" onclick={()=>{widgets.forEach(item=>item.passthrough=false);void saveWidgets()}}>{ui("Включить щелчки во всех")}</button>
   </div>
-  <div class="field-line"><label for="widget-goal">Цель для отдельного виджета</label>
+  <div class="field-line"><label for="widget-goal">{ui("Цель для отдельного виджета")}</label>
     <select id="widget-goal" value={String(prefs.widget_goal??'')} onchange={(event)=>{void set('widget_goal',event.currentTarget.value)}}>
-      <option value="">Главная цель</option>{#each w.goals.filter(goal=>!goal.archived&&!goal.completed) as goal}<option value={goal.id}>{goal.name}</option>{/each}
+      <option value="">{ui("Главная цель")}</option>{#each w.goals.filter(goal=>!goal.archived&&!goal.completed) as goal}<option value={goal.id}>{goal.name}</option>{/each}
     </select></div>
   <div class="stack">
     {#each widgets as widget,index}
       <article class="glass card widget-setting">
-        <label class="switch-row"><span><LayoutGrid size={17}/> {widgetTitles[index]}</span><input type="checkbox" role="switch" bind:checked={widget.enabled} onchange={saveWidgets} disabled={busy}/></label>
+        <label class="switch-row"><span><LayoutGrid size={17}/> {ui(widgetTitles[index])}</span><input type="checkbox" role="switch" bind:checked={widget.enabled} onchange={saveWidgets} disabled={busy}/></label>
         {#if widget.enabled}
           <div class="widget-controls">
-            <label class="check"><input type="checkbox" bind:checked={widget.pinned} onchange={saveWidgets}/> Поверх окон</label>
-            <label class="check"><input type="checkbox" bind:checked={widget.passthrough} onchange={saveWidgets}/> Пропускать щелчки</label>
-            <label class="check"><input type="checkbox" bind:checked={widget.background} onchange={saveWidgets}/> Фон виджета</label>
-            <label>Непрозрачность <input type="range" min="0" max="255" bind:value={widget.opacity} onchange={saveWidgets} disabled={!widget.background}/></label>
-            <label class="check"><input type="checkbox" checked={widget.blur===null} onchange={(event)=>{widget.blur=event.currentTarget.checked?null:Number(prefs.ui_backdrop_strength??40);void saveWidgets();}} disabled={!widget.background}/> Общее размытие</label>
-            {#if widget.blur!==null}<label>Размытие {widget.blur}% <input type="range" min="0" max="100" bind:value={widget.blur} onchange={saveWidgets} disabled={!widget.background}/></label>{/if}
-            <label>Масштаб <input type="range" min=".8" max="1.6" step=".05" bind:value={widget.zoom} onchange={saveWidgets}/></label>
+            <label class="check"><input type="checkbox" bind:checked={widget.pinned} onchange={saveWidgets}/> {ui("Поверх окон")}</label>
+            <label class="check"><input type="checkbox" bind:checked={widget.passthrough} onchange={saveWidgets}/> {ui("Пропускать щелчки")}</label>
+            <label class="check"><input type="checkbox" bind:checked={widget.background} onchange={saveWidgets}/> {ui("Фон виджета")}</label>
+            <label>{ui("Непрозрачность")} <input type="range" min="0" max="255" bind:value={widget.opacity} onchange={saveWidgets} disabled={!widget.background}/></label>
+            <label class="check"><input type="checkbox" checked={widget.blur===null} onchange={(event)=>{widget.blur=event.currentTarget.checked?null:Number(prefs.ui_backdrop_strength??40);void saveWidgets();}} disabled={!widget.background}/> {ui("Общее размытие")}</label>
+            {#if widget.blur!==null}<label>{ui("Размытие")} {widget.blur}% <input type="range" min="0" max="100" bind:value={widget.blur} onchange={saveWidgets} disabled={!widget.background}/></label>{/if}
+            <label>{ui("Масштаб")} <input type="range" min=".8" max="1.6" step=".05" bind:value={widget.zoom} onchange={saveWidgets}/></label>
           </div>
         {/if}
       </article>
     {/each}
   </div>
 {:else}
-  <header class="page-heading"><h1>Настройки</h1><p>Профиль, приложение и данные.</p></header>
+  <header class="page-heading"><h1>{ui("Настройки")}</h1><p>{ui("Профиль, приложение и данные.")}</p></header>
   <section class="glass card settings-card">
-    <h2><Settings2 size={19}/> Профиль и приложение</h2>
-    <div class="field-line"><label for="settings-server">Игровой сервер</label><select id="settings-server" bind:value={server}>
+    <h2><Settings2 size={19}/> {ui("Профиль и приложение")}</h2>
+    <div class="field-line"><label for="settings-server">{ui("Игровой сервер")}</label><select id="settings-server" bind:value={server}>
       {#if !servers.includes(w.server)}<option value={w.server}>{w.server}</option>{/if}
       {#each servers as option}<option value={option}>{option}</option>{/each}</select>
-      <button class="secondary" disabled={server===w.server||busy} onclick={()=>run(async()=>{await api.action('server',{server});await refresh()})}>Переключить</button></div>
-    <form class="field-line" onsubmit={(event)=>{event.preventDefault();void run(async()=>{await api.cloud('rename',{nickname});await refresh();},'Никнейм сохранён');}}>
-      <label for="settings-nickname">Игровой никнейм</label><input id="settings-nickname" bind:value={nickname} minlength="3" maxlength="32" required autocomplete="nickname"/>
-      <button class="secondary" type="submit" disabled={busy||nickname.trim()===w.nickname}>Сохранить никнейм</button>
+      <button class="secondary" disabled={server===w.server||busy} onclick={()=>run(async()=>{await api.action('server',{server});await refresh()})}>{ui("Переключить")}</button></div>
+    <form class="field-line" onsubmit={(event)=>{event.preventDefault();void run(async()=>{await api.cloud('rename',{nickname});await refresh();},ui("Никнейм сохранён"));}}>
+      <label for="settings-nickname">{ui("Игровой никнейм")}</label><input id="settings-nickname" bind:value={nickname} minlength="3" maxlength="32" required autocomplete="nickname"/>
+      <button class="secondary" type="submit" disabled={busy||nickname.trim()===w.nickname}>{ui("Сохранить никнейм")}</button>
     </form>
-    <label class="switch-row"><span>Сворачивать в трей при закрытии</span><input type="checkbox" role="switch" checked={prefs.close_to_tray!=='0'} onchange={(event)=>set('close_to_tray',event.currentTarget.checked)}/></label>
-    <div class="actions"><button class="secondary" onclick={()=>helper?.showModal()}><Gamepad2 size={17}/> Игровой помощник</button>
-      <button class="secondary" disabled={busy} onclick={()=>run(()=>api.native('start-menu'),'Ярлык открыт. Нажмите его правой кнопкой и выберите закрепление в «Пуске».')}>Ярлык в меню «Пуск» <ExternalLink size={15}/></button></div>
+    <label class="switch-row"><span>{ui("Сворачивать в трей при закрытии")}</span><input type="checkbox" role="switch" checked={prefs.close_to_tray!=='0'} onchange={(event)=>set('close_to_tray',event.currentTarget.checked)}/></label>
+    <div class="actions"><button class="secondary" onclick={()=>helper?.showModal()}><Gamepad2 size={17}/> {ui("Игровой помощник")}</button>
+      <button class="secondary" disabled={busy} onclick={()=>run(()=>api.native('start-menu'),ui("Ярлык открыт. Нажмите его правой кнопкой и выберите закрепление в «Пуске»."))}>{ui("Ярлык в меню «Пуск»")} <ExternalLink size={15}/></button></div>
   </section>
   <section class="glass card settings-card">
-    <h2><LayoutGrid size={19}/> Внешний вид</h2>
-    <div class="field-line"><label for="theme">Цветовая гамма</label><select id="theme" value={String(prefs.ui_theme??'violet')} onchange={(event)=>appearance('ui_theme',event.currentTarget.value)}>
-      {#each Object.entries(palettes) as [id,label]}<option value={id}>{label}</option>{/each}</select></div>
-    <div class="field-line"><label for="background">Фон окна</label><select id="background" value={String(prefs.ui_background??'gradient')} onchange={(event)=>appearance('ui_background',event.currentTarget.value)}>
-      <option value="gradient">Градиент</option><option value="solid">Однотонный</option></select></div>
+    <h2><LayoutGrid size={19}/> {ui("Внешний вид")}</h2>
+    <div class="field-line"><label for="theme">{ui("Цветовая гамма")}</label><select id="theme" value={String(prefs.ui_theme??'violet')} onchange={(event)=>appearance('ui_theme',event.currentTarget.value)}>
+      {#each Object.entries(palettes) as [id,label]}<option value={id}>{ui(label)}</option>{/each}</select></div>
+    <div class="field-line"><label for="background">{ui("Фон окна")}</label><select id="background" value={String(prefs.ui_background??'gradient')} onchange={(event)=>appearance('ui_background',event.currentTarget.value)}>
+      <option value="gradient">{ui("Градиент")}</option><option value="solid">{ui("Однотонный")}</option></select></div>
     {#if prefs.ui_theme==='custom'}
-      {#each Object.entries({ui_custom_from:'Фон',ui_custom_to:'Конец градиента',ui_custom_surface:'Поверхности',ui_custom_accent:'Акцент'}) as [key,label]}
+      {#each Object.entries({ui_custom_from:ui("Фон"),ui_custom_to:ui("Конец градиента"),ui_custom_surface:ui("Поверхности"),ui_custom_accent:ui("Акцент")}) as [key,label]}
         {#if key!=='ui_custom_to'||prefs.ui_background!=='solid'}<div class="field-line">
           <label for={key}>{label}</label><input id={key} type="color" value={String(prefs[key]??customColors[key as keyof typeof customColors])}
             oninput={(event)=>previewAppearance(key,event.currentTarget.value)} onchange={(event)=>appearance(key,event.currentTarget.value)}/>
         </div>{/if}
       {/each}
     {/if}
-    <label class="switch-row"><span>Неоновый контур</span><input type="checkbox" role="switch" checked={prefs.ui_neon==='1'} onchange={(event)=>appearance('ui_neon',event.currentTarget.checked?'1':'0')}/></label>
-    {#if prefs.ui_neon==='1'}<div class="field-line"><label for="neon-color">Цвет свечения</label>
+    <label class="switch-row"><span>{ui("Неоновый контур")}</span><input type="checkbox" role="switch" checked={prefs.ui_neon==='1'} onchange={(event)=>appearance('ui_neon',event.currentTarget.checked?'1':'0')}/></label>
+    {#if prefs.ui_neon==='1'}<div class="field-line"><label for="neon-color">{ui("Цвет свечения")}</label>
       <input id="neon-color" type="color" value={String(prefs.ui_glow_color??customColors.ui_glow_color)} oninput={(event)=>previewAppearance('ui_glow_color',event.currentTarget.value)} onchange={(event)=>appearance('ui_glow_color',event.currentTarget.value)}/></div>
-      <label class="switch-row"><span>Анимированное свечение</span><input type="checkbox" role="switch" checked={prefs.ui_neon_animation==='1'} onchange={(event)=>appearance('ui_neon_animation',event.currentTarget.checked?'1':'0')}/></label>
+      <label class="switch-row"><span>{ui("Анимированное свечение")}</span><input type="checkbox" role="switch" checked={prefs.ui_neon_animation==='1'} onchange={(event)=>appearance('ui_neon_animation',event.currentTarget.checked?'1':'0')}/></label>
     {/if}
-    <div class="field-line"><label for="window-opacity">Прозрачность фона окна</label><input id="window-opacity" type="range" min="0" max="100" step="1" value={100-Number(prefs.ui_window_opacity??73)}
+    <div class="field-line"><label for="window-opacity">{ui("Прозрачность фона окна")}</label><input id="window-opacity" type="range" min="0" max="100" step="1" value={100-Number(prefs.ui_window_opacity??100)}
       oninput={(event)=>previewAppearance('ui_window_opacity',String(100-event.currentTarget.valueAsNumber))}
       onchange={(event)=>appearance('ui_window_opacity',String(100-event.currentTarget.valueAsNumber))}/>
-      <output for="window-opacity">{100-Number(prefs.ui_window_opacity??73)}%</output></div>
-    <label class="switch-row"><span>Уменьшить анимацию</span><input type="checkbox" role="switch" checked={prefs.ui_reduced_motion==='1'} onchange={(event)=>{document.documentElement.classList.toggle('reduce-motion',event.currentTarget.checked);void set('ui_reduced_motion',event.currentTarget.checked)}}/></label>
-    <label class="switch-row"><span>Экспериментальный Liquid Glass</span><input type="checkbox" role="switch" checked={prefs.ui_experimental_glass!=='0'}
+      <output for="window-opacity">{100-Number(prefs.ui_window_opacity??100)}%</output></div>
+    <label class="switch-row"><span>{ui("Уменьшить анимацию")}</span><input type="checkbox" role="switch" checked={prefs.ui_reduced_motion==='1'} onchange={(event)=>{document.documentElement.classList.toggle('reduce-motion',event.currentTarget.checked);void set('ui_reduced_motion',event.currentTarget.checked)}}/></label>
+    <label class="switch-row"><span>{ui("Экспериментальный Liquid Glass")}</span><input type="checkbox" role="switch" checked={prefs.ui_experimental_glass!=='0'}
       onchange={(event)=>changeGlass('ui_experimental_glass',event.currentTarget.checked)}/></label>
-    <label class="switch-row"><span>Размытие рабочего стола и окон Windows</span><input type="checkbox" role="switch" checked={prefs.ui_glass_system_blur==='1'} disabled={prefs.ui_experimental_glass==='0'}
+    <label class="switch-row"><span>{ui("Размытие рабочего стола и окон Windows")}</span><input type="checkbox" role="switch" checked={prefs.ui_glass_system_blur==='1'}
       onchange={(event)=>changeGlass('ui_glass_system_blur',event.currentTarget.checked)}/></label>
-    <div class="field-line"><label for="backdrop-strength">Сила размытия за окном</label><input id="backdrop-strength" type="range" min="0" max="100" value={Number(prefs.ui_backdrop_strength??40)} disabled={prefs.ui_experimental_glass==='0'||prefs.ui_glass_system_blur!=='1'}
+    <div class="field-line"><label for="backdrop-strength">{ui("Сила размытия за окном")}</label><input id="backdrop-strength" type="range" min="0" max="100" value={Number(prefs.ui_backdrop_strength??45)} disabled={prefs.ui_glass_system_blur!=='1'}
       oninput={(event)=>previewBackdrop(event.currentTarget.value)} onchange={(event)=>{previewBackdrop(event.currentTarget.value);void set('ui_backdrop_strength',event.currentTarget.value)}}/>
-      <output for="backdrop-strength">{prefs.ui_backdrop_strength??'40'}%</output></div>
-    <div class="field-line"><label for="liquid-blur">Размытие поверхностей интерфейса</label><input id="liquid-blur" type="range" min="0" max="100" value={Number(prefs.ui_glass_blur??65)} disabled={prefs.ui_experimental_glass==='0'}
+      <output for="backdrop-strength">{prefs.ui_backdrop_strength??'45'}%</output></div>
+    <div class="field-line"><label for="liquid-blur">{ui("Размытие поверхностей интерфейса")}</label><input id="liquid-blur" type="range" min="0" max="100" value={Number(prefs.ui_glass_blur??65)} disabled={prefs.ui_experimental_glass==='0'}
       oninput={(event)=>previewAppearance('ui_glass_blur',event.currentTarget.value)} onchange={(event)=>appearance('ui_glass_blur',event.currentTarget.value)}/>
       <output for="liquid-blur">{prefs.ui_glass_blur??'65'}%</output></div>
-    <label class="switch-row"><span>Снижать нагрузку стекла при запущенной GTA</span><input type="checkbox" role="switch" checked={prefs.ui_glass_adaptive==='1'}
+    <label class="switch-row"><span>{ui("Снижать нагрузку стекла при запущенной GTA")}</span><input type="checkbox" role="switch" checked={prefs.ui_glass_adaptive==='1'}
       onchange={(event)=>{document.documentElement.dataset.glassAdaptive=event.currentTarget.checked?'1':'0';void set('ui_glass_adaptive',event.currentTarget.checked)}}/></label>
-    <div class="field-line"><label for="effects-quality">Качество эффектов</label><select id="effects-quality" value={String(prefs.ui_effects??'balanced')}
+    <div class="field-line"><label for="effects-quality">{ui("Качество эффектов")}</label><select id="effects-quality" value={String(prefs.ui_effects??'balanced')}
       onchange={(event)=>{document.documentElement.dataset.effects=event.currentTarget.value;void set('ui_effects',event.currentTarget.value)}}>
-      <option value="high">Высокое</option><option value="balanced">Сбалансированное</option><option value="minimal">Минимальное</option>
+      <option value="high">{ui("Высокое")}</option><option value="balanced">{ui("Сбалансированное")}</option><option value="minimal">{ui("Минимальное")}</option>
     </select></div>
-    <div class="field-line"><label for="scale">Масштаб интерфейса</label><select id="scale" value={String(prefs.ui_zoom??'1')} onchange={(event)=>{document.documentElement.style.setProperty('--ui-scale',event.currentTarget.value);void set('ui_zoom',event.currentTarget.value)}}>
+    <div class="field-line"><label for="scale">{ui("Масштаб интерфейса")}</label><select id="scale" value={String(prefs.ui_zoom??'1')} onchange={(event)=>{document.documentElement.style.setProperty('--ui-scale',event.currentTarget.value);void set('ui_zoom',event.currentTarget.value)}}>
       {#each ['0.85','1','1.15','1.3','1.5'] as scale}<option value={scale}>{Number(scale)*100}%</option>{/each}</select></div>
   </section>
   <UpdatePanel {locale}/>
   <section class="glass card settings-card">
-    <h2><Cloud size={19}/> Облачный профиль</h2>
-    <p class="muted">{info?.connected&&info.enabled?'Профиль подключён':info?.staged&&info.enabled?'Ожидает синхронизации':info?.available?'Можно синхронизировать данные между компьютерами':'Данные сохраняются локально'}</p>
-    {#if info?.enabled&&info.staged}<p class="muted">Синхронизация выполняется при запуске, затем раз в минуту.</p>{/if}
+    <h2><Cloud size={19}/> {ui("Облачный профиль")}</h2>
+    <p class="muted">{info?.connected&&info.enabled?ui("Профиль подключён"):info?.staged&&info.enabled?ui("Ожидает синхронизации"):info?.available?ui("Можно синхронизировать данные между компьютерами"):ui("Данные сохраняются локально")}</p>
+    {#if info?.enabled&&info.staged}<p class="muted">{ui("Синхронизация выполняется при запуске, затем раз в минуту.")}</p>{/if}
     <div class="actions">
-      {#if info?.staged&&info.enabled}<button class="primary" disabled={busy} onclick={()=>cloudTask('sync')}>Синхронизировать</button><button class="secondary" disabled={busy} onclick={()=>cloudTask('disable')}>Локальный режим</button>
-      {:else if info?.available}<button class="primary" disabled={busy} onclick={()=>cloudTask('enable')}>Подключить облако</button>{/if}
-      {#if !info?.connected}<button class="secondary" disabled={busy} onclick={()=>restore?.showModal()}>Восстановить профиль</button>{/if}
-      {#if info?.connected}<button class="secondary" disabled={busy} onclick={()=>cloudTask('recovery-export')}><KeyRound size={16}/> Файл восстановления</button>{/if}
+      {#if info?.staged&&info.enabled}<button class="primary" disabled={busy} onclick={()=>cloudTask('sync')}>{ui("Синхронизировать")}</button><button class="secondary" disabled={busy} onclick={()=>cloudTask('disable')}>{ui("Локальный режим")}</button>
+      {:else if info?.available}<button class="primary" disabled={busy} onclick={()=>cloudTask('enable')}>{ui("Подключить облако")}</button>{/if}
+      {#if !info?.connected}<button class="secondary" disabled={busy} onclick={()=>restore?.showModal()}>{ui("Восстановить профиль")}</button>{/if}
+      {#if info?.connected}<button class="secondary" disabled={busy} onclick={()=>cloudTask('recovery-export')}><KeyRound size={16}/> {ui("Файл восстановления")}</button>{/if}
     </div>
-    {#if exported}<div class="quote"><p>Сохраните код отдельно от файла профиля.</p><code>{exported}</code><button class="text-button" onclick={()=>exported=''}>Скрыть код</button></div>{/if}
+    {#if exported}<div class="quote"><p>{ui("Сохраните код отдельно от файла профиля.")}</p><code>{exported}</code><button class="text-button" onclick={()=>exported=''}>{ui("Скрыть код")}</button></div>{/if}
     {#if google?.available}
-      <h3>Копия профиля в Google Диске</h3>
-      <p class="muted">Вход в Google сохраняет копию доступа к подключённому профилю NEXORA. Её можно использовать на другом компьютере.</p>
+      <h3>{ui("Копия профиля в Google Диске")}</h3>
+      <p class="muted">{ui("Вход в Google сохраняет копию доступа к подключённому профилю NEXORA. Её можно использовать на другом компьютере.")}</p>
       <div class="actions">
         {#if google.connected}
-          <button class="secondary" disabled={busy||!info?.connected} onclick={()=>drive('backup','Копия профиля сохранена в Google Диске')}>Сохранить копию профиля</button>
+          <button class="secondary" disabled={busy||!info?.connected} onclick={()=>drive('backup',ui("Копия профиля сохранена в Google Диске"))}>{ui("Сохранить копию профиля")}</button>
           <button class="secondary" disabled={busy||!info?.connected} onclick={()=>drive('publish-finances',tr(locale,'drivePublished'))}>{tr(locale,'drivePublish')}</button>
           <button class="secondary" disabled={busy||!info?.connected} onclick={()=>drive('pull-finances',tr(locale,'driveApplied'))}>{tr(locale,'drivePull')}</button>
-          <button class="text-button" disabled={busy} onclick={()=>drive('disconnect','Аккаунт Google отключён на этом компьютере')}>Отключить Google</button>
-          <button class="text-button" disabled={busy} onclick={()=>drive('connect','Аккаунт Google подключён')}>Войти в Google повторно</button>
-          <button class="text-button" disabled={busy} onclick={()=>confirmRevoke=true}>Отозвать доступ Google</button>
+          <button class="text-button" disabled={busy} onclick={()=>drive('disconnect',ui("Аккаунт Google отключён на этом компьютере"))}>{ui("Отключить Google")}</button>
+          <button class="text-button" disabled={busy} onclick={()=>drive('connect',ui("Аккаунт Google подключён"))}>{ui("Войти в Google повторно")}</button>
+          <button class="text-button" disabled={busy} onclick={()=>confirmRevoke=true}>{ui("Отозвать доступ Google")}</button>
         {:else}
-          <button class="secondary" disabled={busy} onclick={()=>drive('connect','Аккаунт Google подключён')}>Войти в Google для восстановления</button>
+          <button class="secondary" disabled={busy} onclick={()=>drive('connect',ui("Аккаунт Google подключён"))}>{ui("Войти в Google для восстановления")}</button>
         {/if}
       </div>
       {#if google.connected&&confirmRevoke}
-        <p class="muted">Для подключения после отзыва потребуется снова войти в Google. Копия профиля остаётся на Диске.</p>
+        <p class="muted">{ui("Для подключения после отзыва потребуется снова войти в Google. Копия профиля остаётся на Диске.")}</p>
         <div class="actions">
-          <button class="secondary" disabled={busy} onclick={()=>drive('revoke','Разрешение Google отозвано')}>Подтвердить отзыв</button>
-          <button class="text-button" disabled={busy} onclick={()=>confirmRevoke=false}>Отмена</button>
+          <button class="secondary" disabled={busy} onclick={()=>drive('revoke',ui("Разрешение Google отозвано"))}>{ui("Подтвердить отзыв")}</button>
+          <button class="text-button" disabled={busy} onclick={()=>confirmRevoke=false}>{ui("Отмена")}</button>
         </div>
       {/if}
     {/if}
-    {#if info?.connected&&info.enabled}<details class="disclosure"><summary>Видимость профиля</summary>
-      <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(loadVisibility,'Видимость загружена')}>Обновить настройки</button></div>
-      {#each Object.entries(privacyOptions) as [key,label]}<label class="check"><input type="checkbox" bind:checked={visibility[key]}/>{label}</label>{/each}
-      <button class="secondary" disabled={busy} onclick={()=>cloudTask('privacy',{options:visibility})}>Сохранить видимость</button>
+    {#if info?.connected&&info.enabled}<details class="disclosure"><summary>{ui("Видимость профиля")}</summary>
+      <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(loadVisibility,ui("Видимость загружена"))}>{ui("Обновить настройки")}</button></div>
+      <div class="profile-privacy-grid">{#each Object.entries(privacyOptions) as [key,label]}<label class="privacy-option switch-row"><span>{ui(label)}</span><input type="checkbox" role="switch" bind:checked={visibility[key]}/></label>{/each}</div>
+      <button class="primary privacy-save" disabled={busy} onclick={()=>cloudTask('privacy',{options:visibility})}>{ui("Сохранить видимость")}</button>
       {#if staticAvailable}
         <form class="field-line" onsubmit={(event)=>{event.preventDefault();void cloudTask('public-static',{staticId:staticId.trim()||null})}}>
-          <label for="public-static">Публичный статик · {w.server}</label>
-          <input id="public-static" inputmode="numeric" pattern={'[0-9]{1,12}'} maxlength="12" placeholder="Например, 12345" bind:value={staticId}/>
-          <button class="secondary" type="submit" disabled={busy}>Сохранить статик</button>
+          <label for="public-static">{ui("Публичный статик ·")} {w.server}</label>
+          <input id="public-static" inputmode="numeric" pattern={'[0-9]{1,12}'} maxlength="12" placeholder={ui("Например, 12345")} bind:value={staticId}/>
+          <button class="secondary" type="submit" disabled={busy}>{ui("Сохранить статик")}</button>
         </form>
-        <p class="muted">Статик будет виден рядом с ником. Чтобы скрыть его, очистите поле и сохраните.</p>
+        <p class="muted">{ui("Статик будет виден рядом с ником. Чтобы скрыть его, очистите поле и сохраните.")}</p>
       {/if}
     </details>{/if}
   </section>
   <section class="glass card settings-card">
-    <h2><Database size={19}/> Данные и резервные копии</h2>
-    <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('backup'))}>Сохранить копию</button>
-      <button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('csv'))}>Экспорт CSV</button>
-      <button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('folder'),'Папка открыта')}>Папка данных <ExternalLink size={15}/></button></div>
-    <details class="disclosure"><summary>Расширенные технические настройки</summary>
-      <label for="endpoint">Адрес облачного API</label><div class="field-line"><input id="endpoint" type="url" bind:value={endpoint} placeholder="Автоматическая настройка сборки"/>
-        <button class="secondary" disabled={busy} onclick={()=>cloudTask('endpoint',{endpoint})}>Сохранить адрес</button></div>
-      {#if info}<p class="muted">Очередь · {info.status.pending} · Конфликты · {info.status.conflicts}</p>
-        {#each info.stockRejections as [id,description,value]}<div class="row-detail"><p>{description} · {money(value)}</p><button class="secondary" onclick={()=>cloudTask('dismiss-stock',{id})}>Отметить обработанной</button></div>{/each}
+    <h2><Database size={19}/> {ui("Данные и резервные копии")}</h2>
+    <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('backup'))}>{ui("Сохранить копию")}</button>
+      <button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('csv'))}>{ui("Экспорт CSV")}</button>
+      <button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('folder'),ui("Папка открыта"))}>{ui("Папка данных")} <ExternalLink size={15}/></button></div>
+    <details class="disclosure"><summary>{ui("Расширенные технические настройки")}</summary>
+      <label for="endpoint">{ui("Адрес облачного API")}</label><div class="field-line"><input id="endpoint" type="url" bind:value={endpoint} placeholder={ui("Автоматическая настройка сборки")}/>
+        <button class="secondary" disabled={busy} onclick={()=>cloudTask('endpoint',{endpoint})}>{ui("Сохранить адрес")}</button></div>
+      {#if info}<p class="muted">{ui("Очередь ·")} {info.status.pending} {ui("· Конфликты ·")} {info.status.conflicts}</p>
+        {#each info.stockRejections as [id,description,value]}<div class="row-detail"><p>{description} · {money(value)}</p><button class="secondary" onclick={()=>cloudTask('dismiss-stock',{id})}>{ui("Отметить обработанной")}</button></div>{/each}
         {#each info.conflicts as conflict}<div class="row-detail"><p>{conflict.entity} · {conflict.id}</p>
-          <details><summary>Версии</summary><pre>{conflict.local}</pre><pre>{conflict.remote}</pre></details>
-          <button class="secondary" onclick={()=>cloudTask('resolve',{entity:conflict.entity,id:conflict.id,local:true})}>Принять локальную</button>
-          <button class="secondary" onclick={()=>cloudTask('resolve',{entity:conflict.entity,id:conflict.id,local:false})}>Принять облачную</button></div>{/each}
+          <details><summary>{ui("Версии")}</summary><pre>{conflict.local}</pre><pre>{conflict.remote}</pre></details>
+          <button class="secondary" onclick={()=>cloudTask('resolve',{entity:conflict.entity,id:conflict.id,local:true})}>{ui("Принять локальную")}</button>
+          <button class="secondary" onclick={()=>cloudTask('resolve',{entity:conflict.entity,id:conflict.id,local:false})}>{ui("Принять облачную")}</button></div>{/each}
       {/if}
-      <div class="field-line"><label for="reconcile-threshold">Порог сверки, $</label><input id="reconcile-threshold" inputmode="numeric" value={String(prefs.reconciliation_threshold??'200')} onchange={(event)=>set('reconciliation_threshold',event.currentTarget.value)}/></div>
-      <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('check'))}>Проверить SQLite</button>
-        {#if info?.connected}<button class="secondary" disabled={busy} onclick={()=>cloudTask('rotate')}>Сменить ключ</button>{/if}</div>
+      <div class="field-line"><label for="reconcile-threshold">{ui("Порог сверки, $")}</label><input id="reconcile-threshold" inputmode="numeric" value={String(prefs.reconciliation_threshold??'200')} onchange={(event)=>set('reconciliation_threshold',event.currentTarget.value)}/></div>
+      <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('check'))}>{ui("Проверить SQLite")}</button>
+        {#if info?.connected}<button class="secondary" disabled={busy} onclick={()=>cloudTask('rotate')}>{ui("Сменить ключ")}</button>{/if}</div>
     </details>
   </section>
   <section class="glass card settings-card">
@@ -328,18 +338,18 @@
     </form>
   </dialog>
   <dialog class="dialog glass" bind:this={helper}>
-    <header class="dialog-header"><h2>Игровой помощник</h2><button class="icon-button" aria-label="Закрыть" onclick={()=>helper?.close()}><X size={20}/></button></header>
-    <label class="switch-row"><span>Запускать вместе с Windows</span><input type="checkbox" role="switch" checked={Boolean(prefs.autostart)} onchange={(event)=>{const enabled=event.currentTarget.checked;void run(async()=>{await api.native('autostart',{enabled});await preferences()})}}/></label>
-    <label class="switch-row"><span>Показывать виджеты при запуске GTA</span><input type="checkbox" role="switch" checked={prefs.game_widgets==='1'} onchange={(event)=>set('game_widgets',event.currentTarget.checked)}/></label>
-    <label for="hotkey">Комбинация Alt +</label><input id="hotkey" maxlength="1" value={String(prefs.game_hotkey??'N')} onchange={(event)=>set('game_hotkey',event.currentTarget.value.toUpperCase())}/>
-    <label for="processes">Игровые процессы</label><input id="processes" value={String(prefs.game_processes??'GTA5.exe, GTA5_Enhanced.exe')} onchange={(event)=>set('game_processes',event.currentTarget.value)}/>
-    <div class="actions"><button class="secondary" onclick={()=>api.native('quick')}>Быстрое меню</button><button class="primary" onclick={()=>helper?.close()}>Готово</button></div>
+    <header class="dialog-header"><h2>{ui("Игровой помощник")}</h2><button class="icon-button" aria-label={ui("Закрыть")} onclick={()=>helper?.close()}><X size={20}/></button></header>
+    <label class="switch-row"><span>{ui("Запускать вместе с Windows")}</span><input type="checkbox" role="switch" checked={Boolean(prefs.autostart)} onchange={(event)=>{const enabled=event.currentTarget.checked;void run(async()=>{await api.native('autostart',{enabled});await preferences()})}}/></label>
+    <label class="switch-row"><span>{ui("Показывать виджеты при запуске GTA")}</span><input type="checkbox" role="switch" checked={prefs.game_widgets==='1'} onchange={(event)=>set('game_widgets',event.currentTarget.checked)}/></label>
+    <label for="hotkey">{ui("Комбинация Alt +")}</label><input id="hotkey" maxlength="1" value={String(prefs.game_hotkey??'N')} onchange={(event)=>set('game_hotkey',event.currentTarget.value.toUpperCase())}/>
+    <label for="processes">{ui("Игровые процессы")}</label><input id="processes" value={String(prefs.game_processes??'GTA5.exe, GTA5_Enhanced.exe')} onchange={(event)=>set('game_processes',event.currentTarget.value)}/>
+    <div class="actions"><button class="secondary" onclick={()=>api.native('quick')}>{ui("Быстрое меню")}</button><button class="primary" onclick={()=>helper?.close()}>{ui("Готово")}</button></div>
   </dialog>
   <dialog class="dialog glass" bind:this={restore}><form onsubmit={(event)=>{event.preventDefault();void cloudTask('restore',{code:recoveryCode})}}>
-    <header class="dialog-header"><h2>Восстановить профиль</h2><button class="icon-button" type="button" aria-label="Закрыть" onclick={()=>restore?.close()}><X size={20}/></button></header>
-    <label for="restore-settings-code">Код восстановления</label><input id="restore-settings-code" type="password" bind:value={recoveryCode} required/>
+    <header class="dialog-header"><h2>{ui("Восстановить профиль")}</h2><button class="icon-button" type="button" aria-label={ui("Закрыть")} onclick={()=>restore?.close()}><X size={20}/></button></header>
+    <label for="restore-settings-code">{ui("Код восстановления")}</label><input id="restore-settings-code" type="password" bind:value={recoveryCode} required/>
     {#if error}<p class="notice error" role="alert">{error}</p>{/if}
-    <button class="primary full" disabled={busy}>Выбрать файл и восстановить</button>
+    <button class="primary full" disabled={busy}>{ui("Выбрать файл и восстановить")}</button>
   </form></dialog>
 {/if}
 {#if error}<p class="notice error" role="alert">{error}</p>{/if}

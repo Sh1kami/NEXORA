@@ -313,7 +313,7 @@
       <main class="workspace" aria-label={page==='assistant'?'NEXORA AI':t(page)}>
         <div class="workspace-content" class:finance-home={w.advanced&&page==='home'} class:simple-home={!w.advanced&&page==='home'}>
           {#if page==='home'}
-            {#if w.advanced}<FinanceDashboard {w} open={(spec)=>form=spec} {go}/>
+            {#if w.advanced}<FinanceDashboard {w} {locale} open={(spec)=>form=spec} {go}/>
             {:else}<Dashboard {w} {locale} open={(spec)=>form=spec} {go} {run}/>{/if}
           {:else if page==='more'}
             <header class="page-heading"><h1>{t('more')}</h1><p>{w.server} · {t(w.cloudActive?'cloud':'local')}</p></header>
@@ -350,9 +350,9 @@
         </nav>
       {/if}
     </div>
-    {#if form}<Operation spec={form} workspace={w} onClose={()=>form=null} onSaved={saved}
+    {#if form}<Operation spec={form} workspace={w} {locale} onClose={()=>form=null} onSaved={saved}
       onMulti={()=>{form=null;multiReconcile=true}}/>{/if}
-    {#if multiReconcile}<Reconcile {w} close={()=>multiReconcile=false} {saved}/>{/if}
+    {#if multiReconcile}<Reconcile {w} {locale} close={()=>multiReconcile=false} {saved}/>{/if}
   {:else}
     <main class="welcome"><section class="welcome-shell loading"><Logo/><h1>NEXORA</h1><p>{error||'Загружаем рабочее пространство…'}</p>
       {#if error}<button class="secondary" onclick={()=>void initialize()}>Повторить</button>{/if}

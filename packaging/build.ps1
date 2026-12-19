@@ -1,6 +1,7 @@
 param(
     [string]$Iscc,
     [string]$CloudEndpoint,
+    [string]$LegalArchive,
     [string]$Output = 'dist',
     [switch]$SkipInstall,
     [ValidateSet('x86_64-pc-windows-msvc', 'x86_64-pc-windows-gnu')]
@@ -21,6 +22,19 @@ try {
         npm --prefix ui ci --no-audit --no-fund
         if ($LASTEXITCODE -ne 0) { throw 'Установка зависимостей интерфейса завершилась ошибкой.' }
     }
+    if (-not $LegalArchive) {
+        $legalDirectory = (New-Item -ItemType Directory -Force target).FullName
+        $LegalArchive = Join-Path $legalDirectory 'protocol-data-5318f7d.zip'
+        if (-not (Test-Path -LiteralPath $LegalArchive)) {
+            Invoke-WebRequest -Uri 'https://codeload.github.com/Fox-Cod/Protocol-Data/zip/5318f7dbef9119c68d93fc3151ef7c1c21121a5b' -OutFile $LegalArchive
+        }
+        if ((Get-FileHash -LiteralPath $LegalArchive -Algorithm SHA256).Hash -ne '8E672E40929B4CEFFA6BB3EA2797AFBC90CA755D7ADE8E28CEDC6C9A80A22373') {
+            throw 'Архив каталога правил не прошёл проверку SHA-256.'
+        }
+    }
+    $env:NEXORA_LEGAL_CORPUS=Join-Path (New-Item -ItemType Directory -Force target).FullName 'legal-corpus-build.json'
+    python packaging/prepare-legal-corpus.py $LegalArchive $env:NEXORA_LEGAL_CORPUS
+    if ($LASTEXITCODE -ne 0) { throw 'Подготовка каталога правил завершилась ошибкой.' }
     $env:NEXORA_BUILT_AT = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
     $env:NEXORA_BUILD_REVISION = (git rev-parse --short=12 HEAD)
     if ($LASTEXITCODE -ne 0) { $env:NEXORA_BUILD_REVISION = '' }

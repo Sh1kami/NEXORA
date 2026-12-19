@@ -172,7 +172,7 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
         if requested {
             let endpoint = endpoint(ledger)?.ok_or("Облачный сервис недоступен")?;
             ledger
-                .stage_cloud_profile(&endpoint, nickname, server)
+                .register_cloud_profile(&endpoint, nickname, server)
                 .map_err(err)?;
         }
         ledger.select_server(server).map_err(err)?;

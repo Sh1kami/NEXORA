@@ -17,7 +17,7 @@ pub enum CloudError {
     RequiresLogin,
     #[error("Некорректный ответ API")]
     InvalidResponse,
-    #[error("Ник уже занят. Если это ваш профиль, откройте его на прежнем компьютере или восстановите из файла и кода.")]
+    #[error("Ник уже занят. Восстановите свой профиль через Google или воспользуйтесь файлом восстановления.")]
     NicknameUnavailable,
     #[error("Секрет профиля не принят")]
     Unauthorized,
@@ -27,6 +27,10 @@ pub enum CloudError {
     GoogleAlreadyLinked,
     #[error("Войдите в Google-аккаунт, связанный с этим профилем NEXORA")]
     GoogleMismatch,
+    #[error("К этому Google-аккаунту ещё не привязан облачный профиль NEXORA")]
+    GoogleProfileMissing,
+    #[error("Этот Static ID уже указан у другого профиля на выбранном сервере")]
+    StaticIdUnavailable,
     #[error("Сервер занят или достигнута квота")]
     Busy,
     #[error("Квота облака исчерпана. Локальные изменения сохранены")]
@@ -107,6 +111,7 @@ pub struct Api {
     client: Client,
     endpoint: Url,
     google_token: Option<Zeroizing<String>>,
+    owner: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -197,12 +202,21 @@ impl Api {
             .https_only(true)
             .build()
             .map_err(|_| CloudError::Network)?;
-        Ok(Self { client, endpoint, google_token:None })
+        Ok(Self { client, endpoint, google_token:None, owner:None })
     }
 
     pub(crate) fn with_google_token(mut self, token: Option<Zeroizing<String>>) -> Self {
         self.google_token=token;
         self
+    }
+
+    pub(crate) fn with_owner(mut self, owner:Option<Uuid>)->Self {
+        self.owner=owner;
+        self
+    }
+
+    pub(crate) fn recover_google(&self, secret:&Secret)->Result<Identity> {
+        parse_ok(self.post("google_recover","google-recovery",secret,serde_json::json!({}))?)
     }
 
     pub fn health(&self) -> Result<()> {
@@ -385,6 +399,10 @@ impl Api {
         secret: &Secret,
         parameters: T,
     ) -> Result<serde_json::Value> {
+        let mut parameters=serde_json::to_value(parameters).map_err(|_|CloudError::InvalidResponse)?;
+        if let (Some(owner),Some(fields))=(self.owner,parameters.as_object_mut()) {
+            fields.entry("owner").or_insert_with(||serde_json::json!(owner));
+        }
         let envelope = RequestEnvelope {
             version: 1,
             action,
@@ -461,6 +479,8 @@ fn parse_ok<T: DeserializeOwned>(value: serde_json::Value) -> Result<T> {
             Some("unauthorized") => CloudError::Unauthorized,
             Some("google_required") => CloudError::GoogleRequired,
             Some("google_already_linked") => CloudError::GoogleAlreadyLinked,
+            Some("google_profile_missing") => CloudError::GoogleProfileMissing,
+            Some("static_id_unavailable") => CloudError::StaticIdUnavailable,
             Some("google_mismatch") => CloudError::GoogleMismatch,
             Some("busy" | "temporarily_unavailable") => CloudError::Busy,
             Some("quota") => CloudError::Quota,

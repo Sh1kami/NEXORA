@@ -48,6 +48,11 @@ try {
     await page.locator('.simple-balance.lg-host .lg-view').waitFor();
     const refraction=await page.locator('.simple-balance.lg-host .lg-view').evaluate(node=>getComputedStyle(node).backdropFilter);
     assert.match(refraction,/url\(/,'The Liquid Glass library must install its displacement filter');
+    await page.evaluate(()=>{document.documentElement.dataset.neon='on';document.documentElement.dataset.neonAnimation='on';document.documentElement.dataset.glassIdle='0'});
+    const contour=await page.locator('.simple-balance').evaluate(node=>getComputedStyle(node,'::after').animationName);
+    assert.match(contour,/neon-contour/);
+    assert.equal(await page.locator('.workspace').evaluate(node=>getComputedStyle(node).scrollbarWidth),'none');
+    await page.evaluate(()=>{document.documentElement.dataset.neon='off';document.documentElement.dataset.neonAnimation='off'});
     await page.evaluate(()=>document.documentElement.dataset.liquid='off');
     await page.locator('.simple-balance.lg-host').waitFor({state:'detached'});
     await page.evaluate(()=>document.documentElement.dataset.liquid='on');
@@ -77,19 +82,25 @@ try {
         const style = getComputedStyle(node);
         return [node.matches(':focus-visible'), style.outlineWidth, style.outlineOffset];
     }), [true, '2px', '-2px']);
-    for (const [locale, more, settings, close, check, current] of [
-        ['uk', 'Ще', 'Налаштування', 'Закрити', 'Перевірити оновлення', 'Встановлено актуальну версію стабільного каналу.'],
-        ['en', 'More', 'Settings', 'Close', 'Check for updates', 'The latest stable release is installed.'],
-        ['kk', 'Қосымша', 'Баптаулар', 'Жабу', 'Жаңартуларды тексеру', 'Тұрақты арнаның соңғы нұсқасы орнатылған.'],
+    for (const [locale, more, settings, close, check, current, income, incomeTitle, amount, save] of [
+        ['uk', 'Ще', 'Налаштування', 'Закрити', 'Перевірити оновлення', 'Встановлено актуальну версію стабільного каналу.', 'Дохід','Новий дохід','Сума, $','Записати'],
+        ['en', 'More', 'Settings', 'Close', 'Check for updates', 'The latest stable release is installed.', 'Income','New income','Amount, $','Record'],
+        ['kk', 'Қосымша', 'Баптаулар', 'Жабу', 'Жаңартуларды тексеру', 'Тұрақты арнаның соңғы нұсқасы орнатылған.', 'Кіріс','Жаңа кіріс','Сома, $','Жазу'],
     ]) {
         await page.goto(`http://127.0.0.1:${server.address().port}?testLocale=${locale}`);
         await page.locator('.update-banner').getByRole('button', { name: close, exact: true }).click();
+        await page.getByRole('button',{name:income,exact:true}).click();
+        const form=page.getByRole('dialog');
+        await form.getByRole('heading',{name:incomeTitle,exact:true}).waitFor();
+        await form.getByLabel(amount,{exact:true}).waitFor();
+        await form.getByRole('button',{name:save,exact:true}).waitFor();
+        await form.getByRole('button',{name:close,exact:true}).click();
         await page.getByRole('button', { name: more, exact: true }).click();
         await page.getByRole('button', { name: settings, exact: true }).click();
         await page.getByRole('button', { name: check, exact: true }).click();
         await page.getByRole('status').filter({ hasText: current }).waitFor();
     }
-    console.log('PASS notification spacing, server selector focus and localized stable update results');
+    console.log('PASS notification spacing, server selector focus, localized finance forms and stable update results');
 } finally {
     await browser?.close();
     server.close();

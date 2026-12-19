@@ -1,8 +1,11 @@
 <script lang="ts">
   import { amount, money, net, type Day } from './api';
   import { chartDate, type ChartMetric } from './chart';
+  import { localeTag, type Locale } from './i18n';
+  import { uiText } from './ui-text';
 
-  let { days, metric, interactive = false }: { days:Day[]; metric:ChartMetric; interactive?:boolean } = $props();
+  let { days, metric, locale='ru', interactive = false }: { days:Day[]; metric:ChartMetric; locale?:Locale; interactive?:boolean } = $props();
+  const t=(text:string)=>uiText(locale,text);
   const gradient = $props.id();
   const width=800, height=168, left=10, right=790, top=9, bottom=158;
   let focus=$state<number|null>(null);
@@ -50,7 +53,7 @@
   let active=$derived(focus===null?null:Math.min(focus,values.length-1));
   let current=$derived(active===null?values.at(-1):values[active]);
   let anchors=$derived([...new Set([0,Math.round((days.length-1)/2),days.length-1])]);
-  const compact = new Intl.NumberFormat('ru-RU',{notation:'compact',maximumFractionDigits:1});
+  let compact = $derived(new Intl.NumberFormat(localeTag[locale],{notation:'compact',maximumFractionDigits:1}));
   function axis(value:bigint){
     return value<0n?'−$'+compact.format(-value):'$'+compact.format(value);
   }
@@ -77,8 +80,8 @@
     {#if interactive}
       <div class="chart-axis" aria-hidden="true">{#each labels as label}<span>{axis(label)}</span>{/each}</div>
     {/if}
-    <div class="chart-plot" role="group" aria-label="Область графика" onpointermove={pointer} onpointerdown={pointer} onpointerleave={()=>focus=null}>
-      <svg class="chart" viewBox="0 0 {width} {height}" preserveAspectRatio="none" role="img" aria-label={'График · последнее значение '+money(values.at(-1))}>
+    <div class="chart-plot" role="group" aria-label={t("Область графика")} onpointermove={pointer} onpointerdown={pointer} onpointerleave={()=>focus=null}>
+      <svg class="chart" viewBox="0 0 {width} {height}" preserveAspectRatio="none" role="img" aria-label={t('График · последнее значение')+' '+money(values.at(-1))}>
         <defs>
           <linearGradient id={gradient} x1="0" x2="0" y1="0" y2="1">
             <stop stop-color="#a88af6" stop-opacity=".34"/><stop offset="1" stop-color="#8d6ee6" stop-opacity=".04"/>
@@ -103,23 +106,23 @@
         <span class="chart-point" style:left={x(active)/width*100+'%'} style:top={y(current)/height*100+'%'}></span>
         <div class="chart-tooltip glass" class:near-right={active>=(values.length-1)*.65}
           style:left={x(active)/width*100+'%'} aria-hidden="true">
-          <span>{chartDate(days[active].unix_day, true)}</span><strong>{money(current)}</strong>
+          <span>{chartDate(days[active].unix_day, true, locale)}</span><strong>{money(current)}</strong>
         </div>
       {/if}
       {#if interactive}
-        <button type="button" class="chart-keyboard" aria-label="Изучить значения графика стрелками"
+        <button type="button" class="chart-keyboard" aria-label={t("Изучить значения графика стрелками")}
           onfocus={()=>focus=values.length-1} onblur={()=>focus=null} onkeydown={keyboard}
           onclick={()=>focus=active??values.length-1}>
-          {chartDate(days[active??values.length-1].unix_day,true)} · {money(current)}
+          {chartDate(days[active??values.length-1].unix_day,true,locale)} · {money(current)}
         </button>
       {/if}
     </div>
     {#if interactive}
       <div class="chart-timeline" aria-hidden="true">
-        {#each anchors as index (index)}<span>{chartDate(days[index].unix_day)}</span>{/each}
+        {#each anchors as index (index)}<span>{chartDate(days[index].unix_day,false,locale)}</span>{/each}
       </div>
     {/if}
   </div>
 {:else}
-  <p class="chart-empty muted">За этот период ещё нет данных.</p>
+  <p class="chart-empty muted">{t("За этот период ещё нет данных.")}</p>
 {/if}

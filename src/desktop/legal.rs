@@ -1,9 +1,10 @@
 use super::{blocking, err, now, open, Result, State};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     io::Read,
+    collections::{BTreeMap,HashSet},
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
@@ -13,6 +14,12 @@ use tauri::Emitter;
 const DAILY: i64 = 86_400;
 const MAX_THREAD_BYTES: u64 = 2_500_000;
 static REFRESH: Mutex<()> = Mutex::new(());
+static LIBRARY_OPEN:Mutex<()>=Mutex::new(());
+static CORPUS_IMPORT: Mutex<()> = Mutex::new(());
+static CATALOG_REFRESH:Mutex<()>=Mutex::new(());
+const CORPUS_LIMIT:u64=64_000_000;
+const BUILTIN_CORPUS:&[u8]=include_bytes!(concat!(env!("OUT_DIR"),"/legal-corpus.json"));
+static CORPUS_ID:std::sync::OnceLock<String>=std::sync::OnceLock::new();
 
 const SOURCES: &[(&str, &str, &str)] = &[
     (
@@ -52,6 +59,19 @@ struct Document {
     text: String,
 }
 
+#[derive(Deserialize)]
+struct Corpus {updated:String,packs:Vec<CorpusPack>}
+#[derive(Deserialize)]
+struct CorpusPack {server:String,date:String,#[serde(default)] sha:String,documents:Vec<Document>}
+
+const CORPUS_SERVERS:&[&str]=&["","Atlanta","Boston","Chicago","Dallas","Denver","Detroit","Houston","Las Vegas","Los Angeles","Memphis","Miami","New York","Orlando","Phoenix","Portland","San Diego","San Francisco","Seattle","Washington"];
+const PROTOCOL_BASE:&str="https://raw.githubusercontent.com/Fox-Cod/Protocol-Data/main/";
+const FORUM_ROOT:&str="https://forum.majestic-rp.ru/";
+#[derive(Deserialize)]
+struct ProtocolManifest {servers:BTreeMap<String,ProtocolEntry>}
+#[derive(Deserialize)]
+struct ProtocolEntry {file:String,sha:String,date:String}
+
 #[derive(Serialize)]
 pub struct Match {
     pub id: i64,
@@ -77,8 +97,9 @@ fn official(input: &str) -> bool {
 }
 
 pub fn connect(path: &Path) -> Result<Connection> {
-    let db = Connection::open(path.with_file_name("legal-library.sqlite3")).map_err(err)?;
-    db.busy_timeout(std::time::Duration::from_secs(4))
+    let _open=LIBRARY_OPEN.lock().map_err(err)?;
+    let mut db = Connection::open(path.with_file_name("legal-library.sqlite3")).map_err(err)?;
+    db.busy_timeout(std::time::Duration::from_secs(20))
         .map_err(err)?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS documents (
@@ -87,6 +108,9 @@ pub fn connect(path: &Path) -> Result<Connection> {
             UNIQUE(server,source,section));
          CREATE TABLE IF NOT EXISTS revisions (document INTEGER, text TEXT NOT NULL, title TEXT NOT NULL, saved INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS history (query TEXT PRIMARY KEY, searched INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS catalog_snapshot (server TEXT PRIMARY KEY, date TEXT NOT NULL, articles INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS catalog_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS catalog_entries (server TEXT NOT NULL, source TEXT NOT NULL, section TEXT NOT NULL, PRIMARY KEY(server,source,section));
          CREATE TABLE IF NOT EXISTS watched_rules (
             source TEXT PRIMARY KEY, server TEXT NOT NULL, checked INTEGER NOT NULL DEFAULT 0,
             etag TEXT, modified TEXT, available INTEGER
@@ -99,12 +123,148 @@ pub fn connect(path: &Path) -> Result<Connection> {
            INSERT INTO legal_fts(legal_fts,rowid,title,section,text) VALUES('delete',old.id,old.title,old.section,old.text);
            INSERT INTO legal_fts(rowid,title,section,text) VALUES(new.id,new.title,new.section,new.text); END;"
     ).map_err(err)?;
+    let retired:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('documents') WHERE name='retired')",[],|r|r.get(0)).map_err(err)?;
+    if !retired {db.execute("ALTER TABLE documents ADD COLUMN retired INTEGER NOT NULL DEFAULT 0",[]).map_err(err)?;}
     db.execute(
         "INSERT OR IGNORE INTO watched_rules(source,server) VALUES(?1,'')",
         [SOURCES[0].2],
     )
     .map_err(err)?;
+    if let Some(seed)=std::env::current_exe().ok().and_then(|exe|exe.parent().map(|dir|dir.join("legal-corpus.json"))).filter(|p|p.is_file()) {
+        import_corpus_file(&mut db,&seed)?;
+    } else if path.with_file_name("legal-corpus.json").is_file() {
+        import_corpus_file(&mut db,&path.with_file_name("legal-corpus.json"))?;
+    } else if !BUILTIN_CORPUS.is_empty(){
+        use sha2::{Digest,Sha256};
+        let stamp=CORPUS_ID.get_or_init(||format!("builtin:{:x}",Sha256::digest(BUILTIN_CORPUS)));
+        import_corpus_bytes(&mut db,BUILTIN_CORPUS,stamp)?;
+    }
     Ok(db)
+}
+
+fn import_corpus_file(db:&mut Connection,path:&Path)->Result<usize> {
+    let metadata=std::fs::metadata(path).map_err(err)?;
+    if metadata.len()>CORPUS_LIMIT{return Err("Пакет правил слишком велик".into());}
+    let stamp=format!("{}:{:?}",metadata.len(),metadata.modified().map_err(err)?);
+    if corpus_loaded(db,&stamp)?{return Ok(0);}
+    let mut bytes=Vec::new();
+    std::fs::File::open(path).map_err(err)?.take(CORPUS_LIMIT+1).read_to_end(&mut bytes).map_err(err)?;
+    if bytes.len() as u64>CORPUS_LIMIT{return Err("Пакет правил слишком велик".into());}
+    import_corpus_bytes(db,&bytes,&stamp)
+}
+
+fn corpus_loaded(db:&Connection,stamp:&str)->Result<bool>{
+    Ok(db.query_row("SELECT value FROM catalog_metadata WHERE key='file'",[],|r|r.get::<_,String>(0)).optional().map_err(err)?.as_deref()==Some(stamp))
+}
+
+fn import_corpus_bytes(db:&mut Connection,bytes:&[u8],stamp:&str)->Result<usize>{
+    let _guard=CORPUS_IMPORT.lock().map_err(err)?;
+    if corpus_loaded(db,stamp)?{return Ok(0);}
+    let corpus:Corpus=serde_json::from_slice(bytes).map_err(err)?;
+    if corpus.packs.len()>20||corpus.updated.len()>40{return Err("Некорректный каталог правил".into());}
+    let mut total=0;
+    for pack in corpus.packs {
+        total+=import_catalog_pack(db,pack)?;
+    }
+    db.execute("INSERT INTO catalog_metadata(key,value) VALUES('file',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[stamp]).map_err(err)?;
+    Ok(total)
+}
+
+fn import_catalog_pack(db:&mut Connection,pack:CorpusPack)->Result<usize>{
+    if !CORPUS_SERVERS.contains(&pack.server.as_str())||pack.date.len()!=10||pack.documents.iter().any(|doc|doc.server!=pack.server){return Err("Некорректный раздел каталога".into());}
+    let previous=db.query_row("SELECT date FROM catalog_snapshot WHERE server=?1",[&pack.server],|r|r.get::<_,String>(0)).optional().map_err(err)?;
+    if previous.is_some_and(|date|date>pack.date){return Ok(0);}
+    let metadata_key=format!("protocol:{}",pack.server);
+    if !pack.sha.is_empty()&&db.query_row("SELECT value FROM catalog_metadata WHERE key=?1",[&metadata_key],|r|r.get::<_,String>(0)).optional().map_err(err)?.as_deref()==Some(pack.sha.as_str()){return Ok(0);}
+    let tx=db.transaction().map_err(err)?;
+    import_documents(&tx,&pack.documents)?;
+    tx.execute("UPDATE documents SET retired=1 WHERE EXISTS(SELECT 1 FROM catalog_entries c WHERE c.server=documents.server AND c.source=documents.source AND c.section=documents.section) AND server=?1",[&pack.server]).map_err(err)?;
+    tx.execute("DELETE FROM catalog_entries WHERE server=?1",[&pack.server]).map_err(err)?;
+    for doc in &pack.documents {
+        tx.execute("INSERT OR IGNORE INTO catalog_entries(server,source,section) VALUES(?1,?2,?3)",params![doc.server,doc.source,doc.section]).map_err(err)?;
+        tx.execute("UPDATE documents SET retired=0 WHERE server=?1 AND source=?2 AND section=?3",params![doc.server,doc.source,doc.section]).map_err(err)?;
+    }
+    tx.execute("INSERT INTO catalog_snapshot(server,date,articles) VALUES(?1,?2,?3) ON CONFLICT(server) DO UPDATE SET date=excluded.date,articles=excluded.articles",params![pack.server,pack.date,pack.documents.len()]).map_err(err)?;
+    tx.execute("INSERT INTO catalog_metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![metadata_key,pack.sha]).map_err(err)?;
+    tx.commit().map_err(err)?;
+    Ok(pack.documents.len())
+}
+
+fn clean(value:&Value)->String {
+    value.as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn convert_protocol(server:&str,date:String,sha:String,raw:&[u8])->Result<CorpusPack>{
+    let data:BTreeMap<String,Value>=serde_json::from_slice(raw).map_err(err)?;
+    let mut documents=Vec::new();
+    let mut seen=HashSet::new();
+    let mut sections=HashSet::new();
+    for (id,doc) in data {
+        let mut title=clean(&doc["title"]);if title.is_empty(){title=id.clone();}
+        let mut short=clean(&doc["short"]);if short.is_empty(){short=id.clone();}
+        for part in doc["parts"].as_array().into_iter().flatten(){
+            for chapter in part["chapters"].as_array().into_iter().flatten(){
+                for article in chapter["articles"].as_array().into_iter().flatten(){
+                    let number=clean(&article["num"]).trim_end_matches('.').to_owned();
+                    let article_title=clean(&article["title"]);
+                    let body=article["parts"].as_array().into_iter().flatten().filter_map(|item|{
+                        let text=clean(&item["t"]);if text.is_empty(){None}else{Some(format!("{} {text}",clean(&item["n"])).trim().to_owned())}
+                    }).collect::<Vec<_>>().join("\n");
+                    let text=[article_title.as_str(),body.as_str()].into_iter().filter(|value|!value.is_empty()).collect::<Vec<_>>().join("\n\n");
+                    if text.is_empty()||text.len()>96_000||!seen.insert((title.to_lowercase(),number.clone(),text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())){continue;}
+                    let suffix=if number.is_empty(){article_title.chars().take(40).collect::<String>()}else{number.clone()};
+                    let mut section=format!("{short} · {suffix}");
+                    if sections.contains(&section){
+                        let chapter_title:String=clean(&chapter["title"]).chars().take(28).collect();
+                        let suffix=if number.is_empty(){article_title.chars().take(25).collect::<String>()}else{number.clone()};
+                        section=format!("{short} · {chapter_title} · {suffix}");
+                    }
+                    let original=section.clone();let mut serial=2;
+                    while sections.contains(&section){section=format!("{original} · {serial}");serial+=1;}
+                    if section.len()>120{section=format!("{} · {} · {number}",id.chars().take(20).collect::<String>(),documents.len()+1);}
+                    sections.insert(section.clone());
+                    documents.push(Document{server:server.into(),title:title.chars().take(150).collect(),section,source:FORUM_ROOT.into(),text});
+                }
+            }
+        }
+    }
+    Ok(CorpusPack{server:server.into(),date,sha,documents})
+}
+
+fn catalog_value(db:&Connection,key:&str)->Result<Option<String>>{
+    db.query_row("SELECT value FROM catalog_metadata WHERE key=?1",[key],|r|r.get(0)).optional().map_err(err)
+}
+
+fn refresh_catalog(db:&mut Connection,manual:bool)->Result<usize>{
+    use reqwest::blocking::Client;
+    use sha2::{Digest,Sha256};
+    let Ok(_guard)=CATALOG_REFRESH.try_lock() else{return Ok(0)};
+    if db.query_row("SELECT count(*) FROM catalog_snapshot",[],|r|r.get::<_,i64>(0)).map_err(err)?==0{return Ok(0);}
+    let checked=now();
+    let last=catalog_value(db,"protocol_checked")?.and_then(|s|s.parse::<i64>().ok()).unwrap_or(0);
+    if checked.saturating_sub(last)<if manual{30}else{DAILY}{return Ok(0);}
+    db.execute("INSERT INTO catalog_metadata(key,value) VALUES('protocol_checked',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[checked.to_string()]).map_err(err)?;
+    db.execute("INSERT INTO catalog_metadata(key,value) VALUES('protocol_ok','0') ON CONFLICT(key) DO UPDATE SET value='0'",[]).map_err(err)?;
+    let client=Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none()).user_agent("NEXORA Rules Library").timeout(Duration::from_secs(25)).build().map_err(err)?;
+    let fetch=|file:&str,maximum:u64|->Result<Vec<u8>>{
+        let response=client.get(format!("{PROTOCOL_BASE}{file}")).send().and_then(reqwest::blocking::Response::error_for_status).map_err(err)?;
+        let mut bytes=Vec::new();response.take(maximum+1).read_to_end(&mut bytes).map_err(err)?;
+        if bytes.len() as u64>maximum{return Err("Каталог правил слишком велик".into());}Ok(bytes)
+    };
+    let manifest:ProtocolManifest=serde_json::from_slice(&fetch("manifest.json",64_000)?).map_err(err)?;
+    let mut updated=0;
+    for server in CORPUS_SERVERS {
+        let slug=if server.is_empty(){"rules".into()}else{server.to_lowercase().replace(' ',"")};
+        let entry=manifest.servers.get(&slug).ok_or("В архиве отсутствует сервер")?;
+        if entry.file!=format!("data/{slug}.json")||entry.sha.len()!=16||!entry.sha.bytes().all(|c|c.is_ascii_hexdigit())||entry.date.len()!=10{return Err("Некорректный манифест архива правил".into());}
+        if catalog_value(db,&format!("protocol:{server}"))?.as_deref()==Some(entry.sha.as_str()){continue;}
+        let raw=fetch(&entry.file,5_000_000)?;
+        if !format!("{:x}",Sha256::digest(&raw)).starts_with(&entry.sha){return Err("Контрольная сумма архива правил не совпадает".into());}
+        let pack=convert_protocol(server,entry.date.clone(),entry.sha.clone(),&raw)?;
+        updated+=import_catalog_pack(db,pack)?;
+    }
+    db.execute("UPDATE catalog_metadata SET value='1' WHERE key='protocol_ok'",[]).map_err(err)?;
+    Ok(updated)
 }
 
 fn rule_thread(input: &str) -> Option<String> {
@@ -278,7 +438,7 @@ fn refresh_watched(db: &mut Connection, manual: bool) -> Result<usize> {
 pub fn start(app: tauri::AppHandle, path: PathBuf) {
     std::thread::spawn(move || loop {
         if connect(&path)
-            .and_then(|mut db| refresh_watched(&mut db, false))
+            .map(|mut db| refresh_watched(&mut db,false).unwrap_or(0)+refresh_catalog(&mut db,false).unwrap_or(0))
             .is_ok_and(|count| count > 0)
         {
             let _ = app.emit("nexora-rules-updated", ());
@@ -288,11 +448,17 @@ pub fn start(app: tauri::AppHandle, path: PathBuf) {
 }
 
 fn import(db: &mut Connection, documents: Vec<Document>) -> Result<usize> {
+    let tx=db.transaction().map_err(err)?;
+    import_documents(&tx,&documents)?;
+    tx.commit().map_err(err)?;
+    Ok(documents.len())
+}
+
+fn import_documents(tx:&Transaction<'_>,documents:&[Document])->Result<()> {
     if documents.is_empty() || documents.len() > 10_000 {
         return Err("Пакет должен содержать от 1 до 10 000 статей".into());
     }
-    let tx = db.transaction().map_err(err)?;
-    for d in &documents {
+    for d in documents {
         if !official(&d.source)
             || d.source.len() > 2048
             || d.server.len() > 64
@@ -311,14 +477,13 @@ fn import(db: &mut Connection, documents: Vec<Document>) -> Result<usize> {
           params![now(),d.server,d.source,d.section,d.text,d.title]).map_err(err)?;
         tx.execute(
             "INSERT INTO documents(server,title,section,source,text) VALUES(?1,?2,?3,?4,?5)
-          ON CONFLICT(server,source,section) DO UPDATE SET title=excluded.title,text=excluded.text
-          WHERE documents.title<>excluded.title OR documents.text<>excluded.text",
+          ON CONFLICT(server,source,section) DO UPDATE SET title=excluded.title,text=excluded.text,retired=0
+          WHERE documents.title<>excluded.title OR documents.text<>excluded.text OR documents.retired<>0",
             params![d.server, d.title, d.section, d.source, d.text],
         )
         .map_err(err)?;
     }
-    tx.commit().map_err(err)?;
-    Ok(documents.len())
+    Ok(())
 }
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Match> {
@@ -355,17 +520,22 @@ pub fn search(
     favorites: bool,
     limit: usize,
 ) -> Result<Vec<Match>> {
+    search_scoped(db,server,query,favorites,limit,0,"",0)
+}
+
+fn search_scoped(db:&Connection,server:&str,query:&str,favorites:bool,limit:usize,scope:u8,title:&str,offset:usize)->Result<Vec<Match>> {
     let limit = limit.min(100);
     if let Some(section) = article_number(query) {
         let mut statement = db
             .prepare(
                 "SELECT id,server,title,section,source,substr(text,1,300),favorite FROM documents
-             WHERE rtrim(trim(section),'.')=?1 AND (server='' OR server=?2) AND (?3=0 OR favorite=1)
-             ORDER BY server<>?2,title,id LIMIT ?4",
+             WHERE retired=0 AND (rtrim(trim(section),'.')=?1 OR rtrim(trim(section),'.') LIKE '% · '||?1) AND (server='' OR server=?2) AND (?3=0 OR favorite=1)
+             AND (?5=0 OR (?5=1 AND server='') OR (?5=2 AND server=?2)) AND (?6='' OR title=?6)
+             ORDER BY server<>?2,title,id LIMIT ?4 OFFSET ?7",
             )
             .map_err(err)?;
         let rows = statement
-            .query_map(params![section, server, favorites, limit], row)
+            .query_map(params![section, server, favorites, limit,scope,title,offset], row)
             .map_err(err)?;
         return rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err);
     }
@@ -380,19 +550,20 @@ pub fn search(
         .collect();
     if terms.is_empty() {
         let mut statement = db.prepare("SELECT id,server,title,section,source,substr(text,1,300),favorite FROM documents
-            WHERE (server='' OR server=?1) AND (?2=0 OR favorite=1) ORDER BY server<>'',title,section LIMIT ?3").map_err(err)?;
+            WHERE retired=0 AND (server='' OR server=?1) AND (?2=0 OR favorite=1) AND (?4=0 OR (?4=1 AND server='') OR (?4=2 AND server=?1)) AND (?5='' OR title=?5) ORDER BY server<>'',title,id LIMIT ?3 OFFSET ?6").map_err(err)?;
         return statement
-            .query_map(params![server, favorites, limit], row)
+            .query_map(params![server, favorites, limit,scope,title,offset], row)
             .map_err(err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(err);
     }
     let mut statement = db.prepare("SELECT d.id,d.server,d.title,d.section,d.source,
         snippet(legal_fts,2,'','',' … ',32),d.favorite FROM legal_fts JOIN documents d ON legal_fts.rowid=d.id
-        WHERE legal_fts MATCH ?1 AND (d.server='' OR d.server=?2) AND (?3=0 OR d.favorite=1)
-        ORDER BY bm25(legal_fts,5,8,1),d.server<>?2,d.id LIMIT ?4").map_err(err)?;
+        WHERE legal_fts MATCH ?1 AND d.retired=0 AND (d.server='' OR d.server=?2) AND (?3=0 OR d.favorite=1)
+        AND (?5=0 OR (?5=1 AND d.server='') OR (?5=2 AND d.server=?2)) AND (?6='' OR d.title=?6)
+        ORDER BY bm25(legal_fts,5,8,1),d.server<>?2,d.id LIMIT ?4 OFFSET ?7").map_err(err)?;
     let rows = statement
-        .query_map(params![terms.join(" OR "), server, favorites, limit], row)
+        .query_map(params![terms.join(" OR "), server, favorites, limit,scope,title,offset], row)
         .map_err(err)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)
 }
@@ -422,7 +593,17 @@ pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) ->
                     db.execute("INSERT INTO history VALUES(?1,?2) ON CONFLICT(query) DO UPDATE SET searched=excluded.searched",params![query,now()]).map_err(err)?;
                     db.execute("DELETE FROM history WHERE query NOT IN (SELECT query FROM history ORDER BY searched DESC, rowid DESC LIMIT 40)",[]).map_err(err)?;
                 }
-                Ok(json!(search(&db,&server,&query,data["favorites"].as_bool().unwrap_or(false),75)?))
+                let scope=match data["scope"].as_str(){Some("ooc")=>1,Some("ic")=>2,_=>0};
+                let title=data["title"].as_str().unwrap_or("");
+                let offset=data["offset"].as_u64().unwrap_or(0).min(100_000) as usize;
+                Ok(json!(search_scoped(&db,&server,&query,data["favorites"].as_bool().unwrap_or(false),75,scope,title,offset)?))
+            }
+            "catalog"=> {
+                let mut stmt=db.prepare("SELECT server,title,count(*) FROM documents WHERE retired=0 AND (server='' OR server=?1) GROUP BY server,title ORDER BY server,title").map_err(err)?;
+                let titles=stmt.query_map([&server],|r|Ok(json!({"server":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"articles":r.get::<_,i64>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+                let mut snapshots=db.prepare("SELECT server,date,articles FROM catalog_snapshot WHERE server='' OR server=?1").map_err(err)?;
+                let dates=snapshots.query_map([&server],|r|Ok(json!({"server":r.get::<_,String>(0)?,"date":r.get::<_,String>(1)?,"articles":r.get::<_,i64>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+                Ok(json!({"titles":titles,"snapshots":dates}))
             }
             "get" => Ok(json!(document(&db,&server,id)?)),
             "favorite" => {
@@ -449,7 +630,10 @@ pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) ->
                 db.execute("INSERT OR IGNORE INTO watched_rules(source,server) SELECT ?1,?2 WHERE (SELECT count(*) FROM watched_rules)<40",params![url,server]).map_err(err)?;
                 Ok(json!(refresh_watched(&mut db,true)?))
             }
-            "refresh" => Ok(json!(refresh_watched(&mut db,true)?)),
+            "refresh" => {
+                let official=refresh_watched(&mut db,true)?;
+                Ok(json!(official+refresh_catalog(&mut db,true)?))
+            },
             "import-text" => {
                 let field=|key|data[key].as_str().unwrap_or("").trim().to_owned();
                 let supplied=field("url");
@@ -475,7 +659,9 @@ pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) ->
             }
             "refresh-status" => {
                 let (checked, unavailable): (i64,i64) = db.query_row("SELECT coalesce(max(checked),0),count(*) FILTER (WHERE available=0) FROM watched_rules WHERE server='' OR server=?1", [server], |row|Ok((row.get(0)?,row.get(1)?))).map_err(err)?;
-                Ok(json!({"checked":checked,"unavailable":unavailable}))
+                let catalog_checked=catalog_value(&db,"protocol_checked")?.and_then(|s|s.parse::<i64>().ok()).unwrap_or(0);
+                let catalog_unavailable=i64::from(catalog_value(&db,"protocol_ok")?.as_deref()==Some("0"));
+                Ok(json!({"checked":checked,"unavailable":unavailable,"archiveChecked":catalog_checked,"archiveUnavailable":catalog_unavailable}))
             }
             "open" => {
                 let url = data["url"].as_str().unwrap_or("");
@@ -564,5 +750,49 @@ fn index_preserves_history_and_server_boundaries() -> Result<()> {
     })();
     let _ = std::fs::remove_file(path.join("legal-library.sqlite3"));
     let _ = std::fs::remove_dir(path);
+    result
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires the rule catalog converted from the supplied archive"]
+fn imports_supplied_corpus_with_separate_ooc_and_server_laws()->Result<()> {
+    let corpus=std::env::var("NEXORA_QA_LEGAL_CORPUS").map_err(err)?;
+    let path=std::env::temp_dir().join(format!("nexora-corpus-{}",uuid::Uuid::new_v4()));
+    std::fs::create_dir(&path).map_err(err)?;
+    let result=(||{
+        let mut db=connect(&path.join("ledger.sqlite3"))?;
+        let total=import_corpus_file(&mut db,Path::new(&corpus))?;
+        assert!(total>25_000);
+        let scopes:i64=db.query_row("SELECT count(*) FROM catalog_snapshot",[],|r|r.get(0)).map_err(err)?;
+        assert_eq!(scopes,20);
+        assert_eq!(import_corpus_file(&mut db,Path::new(&corpus))?,0);
+        let criminal=search_scoped(&db,"Phoenix","1.1",false,75,2,"Уголовный кодекс",0)?;
+        assert!(!criminal.is_empty());
+        assert!(criminal.iter().all(|item|item.server=="Phoenix"));
+        assert!(!search_scoped(&db,"Phoenix","",false,75,2,"Дорожный кодекс",0)?.is_empty());
+        let rules=search_scoped(&db,"Phoenix","",false,75,1,"Основные правила проекта",0)?;
+        assert!(!rules.is_empty()&&rules.iter().all(|item|item.server.is_empty()));
+        let count:i64=db.query_row("SELECT count(*) FROM documents",[],|r|r.get(0)).map_err(err)?;
+        assert_eq!(count,total as i64);
+        if let Ok(raw)=std::env::var("NEXORA_QA_PROTOCOL_RAW"){
+            let source=std::fs::read(raw).map_err(err)?;
+            let converted=convert_protocol("Phoenix","2026-12-09".into(),"sample".into(),&source)?;
+            let original:Corpus=serde_json::from_slice(&std::fs::read(&corpus).map_err(err)?).map_err(err)?;
+            let expected=original.packs.iter().find(|p|p.server=="Phoenix").expect("Phoenix pack");
+            assert_eq!(converted.documents.len(),expected.documents.len());
+            for (actual,expected) in converted.documents.iter().zip(&expected.documents){
+                assert_eq!((&actual.title,&actual.section,&actual.text),(&expected.title,&expected.section,&expected.text));
+            }
+        }
+        if std::env::var_os("NEXORA_QA_PROTOCOL_LIVE").is_some(){
+            assert_eq!(refresh_catalog(&mut db,true)?,0);
+            assert_eq!(catalog_value(&db,"protocol_ok")?.as_deref(),Some("1"));
+        }
+        println!("Imported {total} distinct articles across 19 servers and OOC");
+        Ok(())
+    })();
+    let _=std::fs::remove_file(path.join("legal-library.sqlite3"));
+    let _=std::fs::remove_dir(path);
     result
 }

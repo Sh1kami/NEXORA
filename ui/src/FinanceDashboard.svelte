@@ -6,12 +6,16 @@
   import QuickActions from './QuickActions.svelte';
   import PhotoPreview from './PhotoPreview.svelte';
   import { parseChartDay, utcToday, type ChartMetric, type ChartPeriod } from './chart';
+  import { localeTag, type Locale } from './i18n';
+  import { uiText } from './ui-text';
 
-  let { w, open, go }: {
+  let { w, locale, open, go }: {
     w: Workspace;
+    locale:Locale;
     open: (form: FormSpec) => void;
     go: (page: string) => void;
   } = $props();
+  const t=(text:string)=>uiText(locale,text);
 
   const metrics = [
     { id: 'capital', label: 'Капитал' },
@@ -58,7 +62,7 @@
     ?? w.farm.find(item => item.state === 'Paused') ?? w.farm.find(item => item.state === 'Finished'));
   let realizedCost=$derived(amount(w.trade.revenue)-amount(w.trade.commission)-amount(w.trade.profit));
   let roi=$derived(realizedCost>0n?Number(amount(w.trade.profit)*1000n/realizedCost)/10:null);
-  const rowDate = new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+  let rowDate = $derived(new Intl.DateTimeFormat(localeTag[locale],{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}));
   const movementIcon = (row:Row) => row.kind===2?ArrowDownLeft:row.kind===3?ArrowUpRight:row.kind===4?PackagePlus:row.kind===5?Tag:ArrowLeftRight;
   const direction = (row:Row) => [3,4,11].includes(row.kind)?-1:[2,5,9].includes(row.kind)?1:0;
   const accountIcon = (id:string,name:string,available:boolean) =>
@@ -76,7 +80,7 @@
     rangeDays=[];
     rangeError='';
     if(!Number.isFinite(first)||!Number.isFinite(last)||first<0)return;
-    if(first>last||last>utcToday()||last-first>36525&&first!==0){rangeError='Проверьте даты выбранного периода.';return;}
+    if(first>last||last>utcToday()||last-first>36525&&first!==0){rangeError=t('Проверьте даты выбранного периода.');return;}
     let current=true;
     loading=true;
     void api.action<{days:Day[]}>('analytics',{from:first,to:last})
@@ -101,64 +105,64 @@
 
 <div class="finance-dashboard">
   <header class="dashboard-heading finance-heading">
-    <div><h1>Финансовый центр</h1><p class="muted">{w.server} · {w.nickname || 'Твой профиль'}</p></div>
-    <QuickActions {w} {open}/>
+    <div><h1>{t("Финансовый центр")}</h1><p class="muted">{w.server} · {w.nickname || t('Твой профиль')}</p></div>
+    <QuickActions {w} {open} {locale}/>
   </header>
 
-  <dl class="glass finance-metrics" aria-label="Финансовые показатели">
-    <div title="Остатки по всем активным счетам"><dt>Общий капитал</dt><dd>{money(w.capital)}</dd></div>
-    <div title="Остатки по счетам, доступным для покупок"><dt>Доступно</dt><dd>{money(w.available)}</dd></div>
-    <div title="Проводки дохода за выбранный период"><dt>Доходы за период</dt><dd class="positive">{money(totals.income)}</dd>{@render delta(totals.income,previous?.income)}</div>
-    <div title="Обычные расходы и покупки целей. Расходы сделок учтены в их результате."><dt>Расходы за период</dt><dd>{money(totals.expense)}</dd>{@render delta(totals.expense,previous?.expense,true)}</div>
-    <div title="Доходы минус расходы, плюс проценты и чистый результат перекупа"><dt>Чистая прибыль</dt><dd class:positive={totals.profit > 0n} class:negative={totals.profit < 0n}>{signed(totals.profit)}</dd>{@render delta(totals.profit,previous?.profit)}</div>
+  <dl class="glass finance-metrics" aria-label={t("Финансовые показатели")}>
+    <div title={t("Остатки по всем активным счетам")}><dt>{t("Общий капитал")}</dt><dd>{money(w.capital)}</dd></div>
+    <div title={t("Остатки по счетам, доступным для покупок")}><dt>{t("Доступно")}</dt><dd>{money(w.available)}</dd></div>
+    <div title={t("Проводки дохода за выбранный период")}><dt>{t("Доходы за период")}</dt><dd class="positive">{money(totals.income)}</dd>{@render delta(totals.income,previous?.income)}</div>
+    <div title={t("Обычные расходы и покупки целей. Расходы сделок учтены в их результате.")}><dt>{t("Расходы за период")}</dt><dd>{money(totals.expense)}</dd>{@render delta(totals.expense,previous?.expense,true)}</div>
+    <div title={t("Доходы минус расходы, плюс проценты и чистый результат перекупа")}><dt>{t("Чистая прибыль")}</dt><dd class:positive={totals.profit > 0n} class:negative={totals.profit < 0n}>{signed(totals.profit)}</dd>{@render delta(totals.profit,previous?.profit)}</div>
   </dl>
 
   <div class="finance-analysis">
     <section class="glass finance-panel finance-chart">
       <div class="between chart-heading">
-        <h2>Динамика финансов</h2>
-        <div class="segment" role="group" aria-label="Период графика">
+        <h2>{t("Динамика финансов")}</h2>
+        <div class="segment" role="group" aria-label={t("Период графика")}>
           {#each periods as option (option.id)}
-            <button class:active={period === option.id} aria-pressed={period === option.id} onclick={() => period = option.id}>{option.label}</button>
+            <button class:active={period === option.id} aria-pressed={period === option.id} onclick={() => period = option.id}>{t(option.label)}</button>
           {/each}
         </div>
       </div>
-      <div class="chart-metrics" role="group" aria-label="Показатель графика">
+      <div class="chart-metrics" role="group" aria-label={t("Показатель графика")}>
         {#each metrics as option (option.id)}
-          <button class:active={metric === option.id} aria-pressed={metric === option.id} onclick={() => metric = option.id}>{option.label}</button>
+          <button class:active={metric === option.id} aria-pressed={metric === option.id} onclick={() => metric = option.id}>{t(option.label)}</button>
         {/each}
       </div>
       {#if period==='custom'}
-        <div class="chart-dates"><label>С <input type="date" bind:value={from}/></label><label>По <input type="date" bind:value={to}/></label></div>
+        <div class="chart-dates"><label>{t("С")} <input type="date" bind:value={from}/></label><label>{t("По")} <input type="date" bind:value={to}/></label></div>
       {/if}
       {#if rangeError&&['all','custom','30'].includes(period)}<p class="notice error" role="alert">{rangeError}</p>
-      {:else if loading&&!days.length}<p class="chart-empty muted" role="status">Загружаем операции…</p>
-      {:else if period==='custom'&&(!from||!to)}<p class="chart-empty muted">Выбери начало и конец периода.</p>
-      {:else}<Chart {days} {metric} interactive/>{/if}
+      {:else if loading&&!days.length}<p class="chart-empty muted" role="status">{t("Загружаем операции…")}</p>
+      {:else if period==='custom'&&(!from||!to)}<p class="chart-empty muted">{t("Выбери начало и конец периода.")}</p>
+      {:else}<Chart {days} {metric} {locale} interactive/>{/if}
     </section>
 
     <div class="finance-insights">
       <section class="glass finance-panel">
-        <div class="between"><h2><Boxes size={17}/> Перекуп и склад</h2><button class="text-button" title="Открыть перекуп" aria-label="Открыть перекуп" onclick={() => go('trade')}><ArrowRight size={17}/></button></div>
+        <div class="between"><h2><Boxes size={17}/> {t("Перекуп и склад")}</h2><button class="text-button" title={t("Открыть перекуп")} aria-label={t("Открыть перекуп")} onclick={() => go('trade')}><ArrowRight size={17}/></button></div>
         <dl class="finance-pairs">
-          <div><dt>В товаре</dt><dd>{money(w.trade.in_stock)}</dd></div>
-          <div><dt>На складе позиций</dt><dd>{w.stock.length}</dd></div>
-          <div><dt>Прибыль от продаж</dt><dd class:positive={amount(w.trade.profit) > 0n} class:negative={amount(w.trade.profit) < 0n}>{signed(w.trade.profit)}</dd></div>
-          <div><dt>Убытки</dt><dd class:negative={amount(w.trade.losses)>0n}>{money(w.trade.losses)}</dd></div>
-          {#if roi!==null}<div title="Чистая прибыль относительно себестоимости проданных товаров"><dt>Рентабельность</dt><dd>{roi.toLocaleString('ru-RU',{maximumFractionDigits:1})}%</dd></div>{/if}
+          <div><dt>{t("В товаре")}</dt><dd>{money(w.trade.in_stock)}</dd></div>
+          <div><dt>{t("На складе позиций")}</dt><dd>{w.stock.length}</dd></div>
+          <div><dt>{t("Прибыль от продаж")}</dt><dd class:positive={amount(w.trade.profit) > 0n} class:negative={amount(w.trade.profit) < 0n}>{signed(w.trade.profit)}</dd></div>
+          <div><dt>{t("Убытки")}</dt><dd class:negative={amount(w.trade.losses)>0n}>{money(w.trade.losses)}</dd></div>
+          {#if roi!==null}<div title={t("Чистая прибыль относительно себестоимости проданных товаров")}><dt>{t("Рентабельность")}</dt><dd>{roi.toLocaleString(localeTag[locale],{maximumFractionDigits:1})}%</dd></div>{/if}
         </dl>
       </section>
       <section class="glass finance-panel">
-        <div class="between"><h2><Clock3 size={17}/> Фарм</h2><button class="text-button" aria-label="Открыть фарм" onclick={() => go('farm')}><ArrowRight size={17}/></button></div>
+        <div class="between"><h2><Clock3 size={17}/> {t("Фарм")}</h2><button class="text-button" aria-label={t("Открыть фарм")} onclick={() => go('farm')}><ArrowRight size={17}/></button></div>
         {#if farm}
-          <p class="finance-farm-title"><span class="muted">{farm.state === 'Finished' ? 'Последняя сессия' : farm.state === 'Paused' ? 'На паузе' : 'Активная сессия'}</span> · {farm.title}</p>
+          <p class="finance-farm-title"><span class="muted">{t(farm.state === 'Finished' ? 'Последняя сессия' : farm.state === 'Paused' ? 'На паузе' : 'Активная сессия')}</span> · {farm.title}</p>
           <dl class="finance-pairs">
-            <div><dt>Время · чистый итог</dt><dd>{duration(farm.active_seconds)} · {signed(farm.net)}</dd></div>
-            {#if amount(farm.expense)>0n}<div><dt>Доходы · расходы</dt><dd>{money(farm.income)} · {money(farm.expense)}</dd></div>{/if}
-            <div><dt>Заработок в час</dt><dd class="accent">{farm.hourly === null ? '—' : money(farm.hourly) + '/ч'}</dd></div>
+            <div><dt>{t("Время · чистый итог")}</dt><dd>{duration(farm.active_seconds)} · {signed(farm.net)}</dd></div>
+            {#if amount(farm.expense)>0n}<div><dt>{t("Доходы · расходы")}</dt><dd>{money(farm.income)} · {money(farm.expense)}</dd></div>{/if}
+            <div><dt>{t("Заработок в час")}</dt><dd class="accent">{farm.hourly === null ? '—' : money(farm.hourly) + '/' + t('ч')}</dd></div>
           </dl>
         {:else}
-          <p class="muted finance-empty">Здесь появится статистика первой сессии.</p>
+          <p class="muted finance-empty">{t("Здесь появится статистика первой сессии.")}</p>
         {/if}
       </section>
     </div>
@@ -166,63 +170,63 @@
 
   <div class="finance-overview">
     <section class="glass finance-panel">
-      <div class="between"><h2><Wallet size={17}/> Счета</h2><button class="text-button" aria-label="Все счета" onclick={() => go('accounts')}><ArrowRight size={17}/></button></div>
+      <div class="between"><h2><Wallet size={17}/> {t("Счета")}</h2><button class="text-button" aria-label={t("Все счета")} onclick={() => go('accounts')}><ArrowRight size={17}/></button></div>
       <ul class="finance-list">
         {#each w.accounts.slice(0, 4) as account (account.id)}
           {@const Icon=accountIcon(account.id,account.name,account.available)}
-          <li><span class="finance-row-label"><Icon size={15}/><span>{account.name}<small>{account.available ? 'Доступно' : 'В капитале'}</small></span></span><strong>{money(account.balance)}</strong></li>
-        {:else}<li class="muted">Счетов пока нет.</li>{/each}
+          <li><span class="finance-row-label"><Icon size={15}/><span>{account.name}<small>{t(account.available ? 'Доступно' : 'В капитале')}</small></span></span><strong>{money(account.balance)}</strong></li>
+        {:else}<li class="muted">{t("Счетов пока нет.")}</li>{/each}
       </ul>
     </section>
     <section class="glass finance-panel">
-      <div class="between"><h2><Target size={17}/> Приоритетные цели</h2><button class="text-button" aria-label="Все цели" onclick={() => go('goals')}><ArrowRight size={17}/></button></div>
+      <div class="between"><h2><Target size={17}/> {t("Приоритетные цели")}</h2><button class="text-button" aria-label={t("Все цели")} onclick={() => go('goals')}><ArrowRight size={17}/></button></div>
       <ul class="finance-goals">
         {#each goals as goal (goal.id)}
           {@const percentage = progress(w.available, goal.price)}
           <li class="finance-goal"><PhotoPreview entity="goal" id={goal.id}/>
-            <div><div class="between"><span>{goal.name}</span><strong class="accent">{String(percentage).replace('.', ',')}%</strong></div>
-            <progress value={percentage} max="100" aria-label={'Накоплено · ' + goal.name}></progress>
-            <small class="muted">Осталось {money(amount(goal.price)>amount(w.available)?amount(goal.price)-amount(w.available):0n)}</small></div></li>
-        {:else}<li class="muted finance-empty">Активных целей пока нет.</li>{/each}
+            <div><div class="between"><span>{goal.name}</span><strong class="accent">{percentage.toLocaleString(localeTag[locale],{maximumFractionDigits:1})}%</strong></div>
+            <progress value={percentage} max="100" aria-label={t('Накоплено')+' · '+goal.name}></progress>
+            <small class="muted">{t("Осталось")} {money(amount(goal.price)>amount(w.available)?amount(goal.price)-amount(w.available):0n)}</small></div></li>
+        {:else}<li class="muted finance-empty">{t("Активных целей пока нет.")}</li>{/each}
       </ul>
     </section>
     <section class="glass finance-panel finance-recent">
-      <div class="between"><h2>Последние операции</h2><button class="text-button" aria-label="Открыть историю" onclick={() => go('history')}><ArrowRight size={17}/></button></div>
-      {#if rowsError}<p class="muted finance-empty">Не удалось загрузить историю.</p>
-      {:else if rows === null}<p class="muted finance-empty">Загрузка операций…</p>
+      <div class="between"><h2>{t("Последние операции")}</h2><button class="text-button" aria-label={t("Открыть историю")} onclick={() => go('history')}><ArrowRight size={17}/></button></div>
+      {#if rowsError}<p class="muted finance-empty">{t("Не удалось загрузить историю.")}</p>
+      {:else if rows === null}<p class="muted finance-empty">{t("Загрузка операций…")}</p>
       {:else}
         <ul class="finance-list">
           {#each rows as row (row.id)}
             {@const Icon=movementIcon(row)}
             <li><button class="finance-entry" onclick={()=>{operation=row;operationDialog?.showModal();}}>
-              <span class="finance-row-label"><Icon size={15}/><span>{row.category || kinds[row.kind]}<small>{row.credit??row.debit??kinds[row.kind]} · {rowDate.format(row.date*1000)}</small></span></span>
+              <span class="finance-row-label"><Icon size={15}/><span>{row.category || t(kinds[row.kind])}<small>{row.credit??row.debit??t(kinds[row.kind])} · {rowDate.format(row.date*1000)}</small></span></span>
               <strong class:positive={direction(row)>0} class:negative={direction(row)<0}>{movement(row)}</strong>
             </button></li>
-          {:else}<li class="muted">Операций пока нет.</li>{/each}
+          {:else}<li class="muted">{t("Операций пока нет.")}</li>{/each}
         </ul>
       {/if}
     </section>
   </div>
 </div>
 
-<dialog class="dialog glass" bind:this={operationDialog} aria-label="Подробности операции">
+<dialog class="dialog glass" bind:this={operationDialog} aria-label={t("Подробности операции")}>
   {#if operation}
-    <header class="dialog-header"><h2>{operation.category||kinds[operation.kind]}</h2>
-      <button class="text-button" onclick={()=>operationDialog?.close()}>Закрыть</button></header>
+    <header class="dialog-header"><h2>{operation.category||t(kinds[operation.kind])}</h2>
+      <button class="text-button" onclick={()=>operationDialog?.close()}>{t("Закрыть")}</button></header>
     <dl class="finance-pairs">
-      <div><dt>{kinds[operation.kind]}</dt><dd>{movement(operation)}</dd></div>
-      <div><dt>Дата и время</dt><dd>{rowDate.format(operation.date*1000)}</dd></div>
-      {#if operation.debit}<div><dt>Списание</dt><dd>{operation.debit}</dd></div>{/if}
-      {#if operation.credit}<div><dt>Зачисление</dt><dd>{operation.credit}</dd></div>{/if}
+      <div><dt>{t(kinds[operation.kind])}</dt><dd>{movement(operation)}</dd></div>
+      <div><dt>{t("Дата и время")}</dt><dd>{rowDate.format(operation.date*1000)}</dd></div>
+      {#if operation.debit}<div><dt>{t("Списание")}</dt><dd>{operation.debit}</dd></div>{/if}
+      {#if operation.credit}<div><dt>{t("Зачисление")}</dt><dd>{operation.credit}</dd></div>{/if}
     </dl>
     {#if operation.comment}<p class="muted row-detail">{operation.comment}</p>{/if}
-    <footer class="dialog-actions"><button class="secondary" onclick={()=>{operationDialog?.close();go('history');}}>Открыть журнал</button></footer>
+    <footer class="dialog-actions"><button class="secondary" onclick={()=>{operationDialog?.close();go('history');}}>{t("Открыть журнал")}</button></footer>
   {/if}
 </dialog>
 
 {#snippet delta(value:bigint, previous?:bigint, expense=false)}
   {#if previous!==undefined&&value!==previous}
     {@const change=value-previous}
-    <small class:positive={expense?change<0n:change>0n} class:negative={expense?change>0n:change<0n} title="Изменение относительно предыдущего периода">{signed(change)} к пред. периоду</small>
+    <small class:positive={expense?change<0n:change>0n} class:negative={expense?change>0n:change<0n} title={t("Изменение относительно предыдущего периода")}>{signed(change)} {t("к пред. периоду")}</small>
   {/if}
 {/snippet}

@@ -587,10 +587,18 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
                 }
             }
             "restore" => {
-                let id = drive.file()?.ok_or("На этом Google Диске пока нет копии NEXORA")?;
-                let data = drive.read(&id)?;
-                let bytes = STANDARD.decode(&data.data).map_err(|_|"Повреждённая копия NEXORA")?;
-                ledger.restore_cloud_recovery_bytes(&bytes,&data.code).map_err(err)?;
+                if let Some(id)=drive.file()? {
+                    let data=drive.read(&id)?;
+                    let bytes=STANDARD.decode(&data.data).map_err(|_|"Повреждённая копия NEXORA")?;
+                    ledger.restore_cloud_recovery_bytes(&bytes,&data.code).map_err(err)?;
+                } else {
+                    let endpoint=super::endpoint(&ledger)?.ok_or("Облачный сервис не настроен")?;
+                    ledger.restore_google_profile(&endpoint).map_err(err)?;
+                    let owner=ledger.cloud_profile().map_err(err)?.and_then(|p|p.owner).ok_or("Профиль не восстановлен")?;
+                    let (data,code)=ledger.verified_cloud_recovery_bytes().map_err(err)?;
+                    // The authenticated profile exists even if Drive temporarily refuses the backup.
+                    let _=drive.write(&Recovery{owner,code:code.to_string(),data:STANDARD.encode(data)});
+                }
                 ledger.set_local_setting("cloud_disabled","0").map_err(err)?;
                 let _ = ledger.sync_once();
             }

@@ -17,7 +17,10 @@ VersionInfoCompany=NEXORA
 VersionInfoDescription=NEXORA Setup
 Compression=lzma2
 SolidCompression=yes
-WizardStyle=modern
+WizardStyle=modern dark polar includetitlebar
+DisableWelcomePage=no
+WizardImageFile=wizard-brand.png
+WizardSmallImageFile=wizard-mark.png
 
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
@@ -40,9 +43,20 @@ Type: files; Name: "{app}\nexora-installed"
 [Icons]
 Name: "{autodesktop}\NEXORA"; Filename: "{app}\Nexora.exe"; Tasks: desktopicon
 
+[Run]
+Filename: "{app}\Nexora.exe"; Description: "Запустить NEXORA"; Flags: nowait postinstall skipifsilent
+
 [Code]
 const
   WebViewKey = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+
+procedure InitializeWizard;
+begin
+  WizardForm.WelcomeLabel1.Caption := 'NEXORA · Windows x64';
+  WizardForm.WelcomeLabel2.Caption := 'Every step counts.' + #13#10#13#10 +
+    'Твой персональный финансовый помощник для Majestic RP.' + #13#10#13#10 +
+    'Установщик добавит приложение и независимый обновлятор.';
+end;
 
 function HasWebView2: Boolean;
 var

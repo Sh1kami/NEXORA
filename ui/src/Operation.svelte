@@ -3,7 +3,10 @@
   import { CircleAlert, ImagePlus, X } from 'lucide-svelte';
   import { api, money, message, type Workspace, type Payload, type Money } from './api';
   import type { Field, FormSpec } from './forms';
-  let { spec, workspace, onClose, onSaved, onMulti }: {spec:FormSpec;workspace:Workspace;onClose:()=>void;onSaved:()=>Promise<void>;onMulti:()=>void}=$props();
+  import type { Locale } from './i18n';
+  import { uiText } from './ui-text';
+  let { spec, workspace, locale, onClose, onSaved, onMulti }: {spec:FormSpec;workspace:Workspace;locale:Locale;onClose:()=>void;onSaved:()=>Promise<void>;onMulti:()=>void}=$props();
+  const t=(text:string)=>uiText(locale,text);
   let dialog:HTMLDialogElement;
 
   let values=$state<Record<string,string|boolean>>({});
@@ -24,7 +27,7 @@
   function choosePhoto(file?:File){
     if(!file){photoFile=null;return;}
     if(file.size>16*1024*1024||!['image/jpeg','image/png','image/webp'].includes(file.type)){
-      photoFile=null;error='Выбери PNG, JPEG или WebP до 16 МБ.';return;
+      photoFile=null;error=t('Выбери PNG, JPEG или WebP до 16 МБ.');return;
     }
     error='';photoFile=file;
   }
@@ -40,7 +43,7 @@
     if(busy)return;
     try{
       const image=await api.photo('clipboard','','');
-      if(!image)throw new Error('В буфере обмена нет фотографии.');
+      if(!image)throw new Error(t('В буфере обмена нет фотографии.'));
       const blob=await (await fetch(image)).blob();
       choosePhoto(new File([blob],'clipboard.webp',{type:'image/webp'}));
     }catch(cause){error=message(cause);}
@@ -77,15 +80,15 @@
       if(!savedProduct)await api.action(spec.name,payload);
       onClose();
       await onSaved();
-    } catch(cause){error=(savedProduct?'Покупка записана. Фото можно прикрепить повторно. ':'')+message(cause)}
+    } catch(cause){error=(savedProduct?t('Покупка записана. Фото можно прикрепить повторно.')+' ':'')+message(cause)}
     finally{busy=false}
   }
 </script>
 
 <dialog bind:this={dialog} class="dialog glass" onpaste={pasteIntoForm} onclose={onClose} oncancel={(event)=>{if(busy) event.preventDefault()}}>
   <form onsubmit={submit}>
-    <header class="dialog-header"><div><h2>{spec.title}</h2>{#if spec.description}<p>{spec.description}</p>{/if}</div>
-      <button type="button" class="icon-button" aria-label="Закрыть" disabled={busy} onclick={onClose}><X size={20}/></button>
+    <header class="dialog-header"><div><h2>{t(spec.title)}</h2>{#if spec.description}<p>{spec.name==='reconcile'||(spec.fields.length===0&&['entry-edit','farm-state'].includes(spec.name))?t(spec.description):spec.description}</p>{/if}</div>
+      <button type="button" class="icon-button" aria-label={t('Закрыть')} disabled={busy} onclick={onClose}><X size={20}/></button>
     </header>
     {#if !savedProduct}<div class="form-grid">
       {#each spec.fields as field,index (field.key)}
@@ -93,34 +96,34 @@
       {/each}
     </div>{/if}
     {#if spec.extra?.length&&!savedProduct}
-      <details class="disclosure"><summary>Дополнительные параметры</summary><div class="form-grid">
+      <details class="disclosure"><summary>{t('Дополнительные параметры')}</summary><div class="form-grid">
         {#each spec.extra as field (field.key)}{@render renderField(field,false)}{/each}
       </div></details>
     {/if}
     {#if spec.name==='stock-buy'}
       <label class="purchase-photo" ondragover={(event)=>event.preventDefault()} ondrop={(event)=>{event.preventDefault();if(!busy)choosePhoto(event.dataTransfer?.files[0]);}}>
-        <ImagePlus size={19}/><span>{photoFile?.name??'Добавить фото товара'}</span>
-        <input aria-label="Добавить фото товара" type="file" accept="image/png,image/jpeg,image/webp" disabled={busy}
+        <ImagePlus size={19}/><span>{photoFile?.name??t('Добавить фото товара')}</span>
+        <input aria-label={t('Добавить фото товара')} type="file" accept="image/png,image/jpeg,image/webp" disabled={busy}
           onchange={(event)=>choosePhoto(event.currentTarget.files?.[0])}/>
       </label>
-      <button type="button" class="secondary" disabled={busy} onclick={pastePhoto}>Вставить фото из буфера</button>
+      <button type="button" class="secondary" disabled={busy} onclick={pastePhoto}>{t('Вставить фото из буфера')}</button>
     {/if}
     {#if quoted}<section class="quote">
-      <div>Себестоимость <strong>{money(quoted.cost)}</strong></div>
-      <div>Комиссия <strong>{money(quoted.commission)}</strong></div>
-      <div>Зачисление <strong>{money(quoted.proceeds)}</strong></div>
-      <div>Чистая прибыль <strong class={Number(quoted.profit)<0?'negative':'positive'}>{money(quoted.profit)}</strong></div>
+      <div>{t('Себестоимость')} <strong>{money(quoted.cost)}</strong></div>
+      <div>{t('Комиссия')} <strong>{money(quoted.commission)}</strong></div>
+      <div>{t('Зачисление')} <strong>{money(quoted.proceeds)}</strong></div>
+      <div>{t('Чистая прибыль')} <strong class={Number(quoted.profit)<0?'negative':'positive'}>{money(quoted.profit)}</strong></div>
     </section>{/if}
     {#if impacts}<section class="quote">
       {#each impacts as impact}<div>{impact.name}<strong>{money(impact.before)} → {money(impact.after)}</strong></div>{/each}
-      {#if impacts.length===0}<div>Остатки на счетах сохранятся.</div>{/if}
+      {#if impacts.length===0}<div>{t('Остатки на счетах сохранятся.')}</div>{/if}
     </section>{/if}
     {#if error}<p class="notice error" role="alert"><CircleAlert size={17}/>{error}</p>{/if}
-    {#if spec.name==='reconcile'}<button type="button" class="text-button" onclick={onMulti}>Сверить несколько счетов</button>{/if}
+    {#if spec.name==='reconcile'}<button type="button" class="text-button" onclick={onMulti}>{t('Сверить несколько счетов')}</button>{/if}
     <footer class="dialog-actions">
-      <button type="button" class="secondary" onclick={onClose} disabled={busy}>Отмена</button>
+      <button type="button" class="secondary" onclick={onClose} disabled={busy}>{t('Отмена')}</button>
       <button type="submit" class:danger={spec.danger} class="primary" disabled={busy}>
-        {busy?'Сохраняем…':savedProduct?'Сохранить фото':spec.name==='stock-sell'&&!quoted?'Проверить расчёт':spec.name==='trade-edit'&&!impacts?'Проверить остатки':spec.submit??'Сохранить'}
+        {t(busy?'Сохраняем…':savedProduct?'Сохранить фото':spec.name==='stock-sell'&&!quoted?'Проверить расчёт':spec.name==='trade-edit'&&!impacts?'Проверить остатки':spec.submit??'Сохранить')}
       </button>
     </footer>
   </form>
@@ -130,23 +133,23 @@
   {@const fieldId='form-'+field.key}
   <div class:full-span={!field.half} class="form-field">
     {#if field.type==='check'}
-      {#if field.key==='showWidget'}<label class="switch-row"><span>{field.label}</span><input type="checkbox" role="switch" checked={Boolean(values[field.key])} onchange={(event)=>{values[field.key]=event.currentTarget.checked;change()}}/></label>
-      {:else}<label class="check"><input type="checkbox" checked={Boolean(values[field.key])} onchange={(event)=>{values[field.key]=event.currentTarget.checked;change()}}/>{field.label}</label>{/if}
+      {#if field.key==='showWidget'}<label class="switch-row"><span>{t(field.label)}</span><input type="checkbox" role="switch" checked={Boolean(values[field.key])} onchange={(event)=>{values[field.key]=event.currentTarget.checked;change()}}/></label>
+      {:else}<label class="check"><input type="checkbox" checked={Boolean(values[field.key])} onchange={(event)=>{values[field.key]=event.currentTarget.checked;change()}}/>{t(field.label)}</label>{/if}
     {:else}
-      <label for={fieldId}>{field.label}</label>
+      <label for={fieldId}>{t(field.label)}</label>
       {#if field.options}
         <select id={fieldId} required={field.required!==false} value={String(values[field.key]??'')}
           onchange={(event)=>{values[field.key]=event.currentTarget.value;change()}}>
-          {#if field.required===false}<option value="">Не выбрано</option>{:else}<option value="" disabled>Выберите</option>{/if}
-          {#each field.options as option}<option value={option.value}>{option.label}</option>{/each}
+          {#if field.required===false}<option value="">{t('Не выбрано')}</option>{:else}<option value="" disabled>{t('Выберите')}</option>{/if}
+          {#each field.options as option}<option value={option.value}>{['reason','priority'].includes(field.key)?t(option.label):option.label}</option>{/each}
         </select>
       {:else if field.type==='textarea'}
-        <textarea id={fieldId} value={String(values[field.key]??'')} placeholder={field.placeholder??''} required={field.required!==false}
+        <textarea id={fieldId} value={String(values[field.key]??'')} placeholder={t(field.placeholder??'')} required={field.required!==false}
           oninput={(event)=>{values[field.key]=event.currentTarget.value;change()}}></textarea>
       {:else}
         <input id={fieldId} type={field.type==='date'?'date':'text'} inputmode={field.type==='number'?'numeric':undefined}
           list={field.suggestions?fieldId+'-suggestions':undefined}
-          value={String(values[field.key]??'')} placeholder={field.placeholder??''} required={field.required!==false}
+          value={String(values[field.key]??'')} placeholder={t(field.placeholder??'')} required={field.required!==false}
           onblur={()=>groupMoney(field)} oninput={(event)=>{values[field.key]=event.currentTarget.value;change()}} />
         {#if field.suggestions}<datalist id={fieldId+'-suggestions'}>{#each field.suggestions as suggestion}<option value={suggestion}></option>{/each}</datalist>{/if}
       {/if}

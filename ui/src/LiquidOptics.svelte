@@ -17,24 +17,24 @@
       const compact=adaptive||!high;
       const selectors=root.classList.contains('child-window')
         ? '.overlay:not(.widget-content-only)'
-        : '.glass-home .simple-balance,.glass-home .sidebar,.glass-home .bottom-nav,dialog[open].glass'+(high&&!adaptive?',.glass-home .finance-chart':'');
+        : 'dialog[open].glass,.glass-home .simple-balance,.glass-home .sidebar,.glass-home .bottom-nav,.glass-home .finance-chart'+(high&&!adaptive?',.workspace .glass.card,.workspace .glass.finance-panel':'');
       const desired=new Set(enabled?Array.from(document.querySelectorAll<HTMLElement>(selectors))
         .filter(element=>{const r=element.getBoundingClientRect();return r.width>4&&r.height>4&&r.bottom>0&&r.top<innerHeight;})
-        .slice(0,high&&!adaptive?5:3):[]);
+        .slice(0,high&&!adaptive?6:3):[]);
       for(const node of attached.keys()){
         if(!desired.has(node)){glass.remove(node);attached.delete(node);}
       }
       const style=getComputedStyle(root);
       const material=style.getPropertyValue('--material').trim()||'46 51 74';
-      const blur=Math.max(0,Math.min(12,parseFloat(style.getPropertyValue('--liquid-blur'))||0));
+      const blur=Math.max(0,Math.min(18,parseFloat(style.getPropertyValue('--liquid-blur'))||0));
       for(const node of desired){
         const outer=root.classList.contains('child-window');
         const opacity=parseFloat(getComputedStyle(node).getPropertyValue('--widget-opacity'));
         const alpha=outer?Math.min(1,Math.max(0,Number.isFinite(opacity)?opacity:.73)):.42;
         const options:GlassOptions={
-          tone:'dark',tint:'rgb('+material+' / '+alpha+')',bezel:compact?13:20,depth:compact?15:28,
-          gap:compact?5:12,blur:blur*.28,saturate:1.3,rainbow:compact?0:.6,shine:.36,glow:.09,
-          shade:.1,profile:'soft',canvas:false,
+          tone:'dark',tint:'rgb('+material+' / '+alpha+')',bezel:compact?18:28,depth:compact?23:40,
+          gap:compact?7:15,ior:1.52,blur:blur*.64,saturate:1.3,rainbow:compact?0:.8,shine:.60,glow:.13,
+          shade:.12,profile:'round',canvas:false,
         };
         const signature=JSON.stringify(options);
         if(attached.get(node)===signature)continue;

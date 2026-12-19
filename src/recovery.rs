@@ -14,7 +14,7 @@ use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    cloud::{CloudError, Result, Secret},
+    cloud::{CloudError, Identity, Result, Secret},
     Ledger,
 };
 
@@ -117,6 +117,17 @@ impl Ledger {
         if remote.owner != data.owner {
             return Err(CloudError::Unauthorized);
         }
+        self.attach_recovered_profile(&data.endpoint,&remote,&secret)
+    }
+
+    pub fn restore_google_profile(&mut self,endpoint:&str)->Result<()> {
+        self.ensure_empty_cloud()?;
+        let secret=Secret::generate()?;
+        let remote=self.cloud_api(endpoint)?.recover_google(&secret)?;
+        self.attach_recovered_profile(endpoint,&remote,&secret)
+    }
+
+    fn attach_recovered_profile(&mut self,endpoint:&str,remote:&Identity,secret:&Secret)->Result<()> {
         let protected = secret.protect()?;
         let tx = self
             .db
@@ -126,7 +137,7 @@ impl Ledger {
             "INSERT INTO cloud_identity(singleton,endpoint,nickname,server,secret,owner)
              VALUES (1,?1,?2,?3,?4,?5)",
             params![
-                data.endpoint,
+                endpoint,
                 remote.nickname,
                 remote.server,
                 protected,
@@ -138,6 +149,7 @@ impl Ledger {
              ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             [&remote.server],
         )?;
+        tx.execute("INSERT INTO local_settings(key,value) VALUES('profile_nickname',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[&remote.nickname])?;
         tx.commit()?;
         Ok(())
     }

@@ -1,5 +1,6 @@
 export const languages = { ru: 'Русский', uk: 'Українська', en: 'English', kk: 'Қазақша' } as const;
 export type Locale = keyof typeof languages;
+export const localeTag:Record<Locale,string>={ru:'ru-RU',uk:'uk-UA',en:'en-US',kk:'kk-KZ'};
 const strings = {
   language:['Язык интерфейса','Мова інтерфейсу','Interface language','Интерфейс тілі'],
   continue:['Продолжить','Продовжити','Continue','Жалғастыру'],
@@ -60,10 +61,11 @@ const strings = {
   restore:['Восстановить профиль','Відновити профіль','Restore profile','Профильді қалпына келтіру'],
   restoreLink:['Уже есть профиль? Восстановить','Вже маєте профіль? Відновити','Already have a profile? Restore','Профиліңіз бар ма? Қалпына келтіру'],
   restoreHint:['Файл и код можно экспортировать в настройках на компьютере, где открыт профиль.','Файл і код можна експортувати в налаштуваннях на комп’ютері з відкритим профілем.','Export the file and code from Settings on the computer where your profile is open.','Файл мен кодты профиль ашық компьютердегі баптаулардан экспорттаңыз.'],
+  restoreGoogleHint:['Войдите в Google, связанный с вашим профилем NEXORA.','Увійдіть у Google, пов’язаний із вашим профілем NEXORA.','Sign in to the Google account associated with your NEXORA profile.','NEXORA профиліне байланыстырылған Google аккаунтына кіріңіз.'],
   code:['Код восстановления','Код відновлення','Recovery code','Қалпына келтіру коды'],
   file:['Выбрать файл и восстановить','Вибрати файл і відновити','Choose a file and restore','Файлды таңдап, қалпына келтіру'],
   restoring:['Восстанавливаем…','Відновлюємо…','Restoring…','Қалпына келтірілуде…'],
-  google:['Восстановить с Google Диска','Відновити з Google Диска','Restore from Google Drive','Google Drive арқылы қалпына келтіру'],
+  google:['Войти через Google и восстановить','Увійти через Google і відновити','Sign in with Google and restore','Google арқылы кіріп, қалпына келтіру'],
   back:['К первому запуску','До першого запуску','Back to setup','Бастапқы баптауға қайту'],
   offline:['Продолжить без облака','Продовжити без хмари','Continue offline','Бұлтсыз жалғастыру'],
   storage:['Безопасное хранение и синхронизация данных','Безпечне зберігання та синхронізація даних','Secure storage and sync','Қауіпсіз сақтау және синхрондау'],
@@ -109,7 +111,16 @@ const strings = {
   search:['Поиск по правилам','Пошук у правилах','Search rules','Ережелерді іздеу'],
   rulesRefresh:['Проверить редакции','Перевірити редакції','Check for revisions','Нұсқаларды тексеру'],
   rulesOffline:['Правила в приложении','Правила в застосунку','Rules in the app','Қолданбадағы ережелер'],
-  rulesEmptyOffline:['В офлайн-библиотеке пока нет текста. Добавьте тему форума или импортируйте пакет.','В офлайн-бібліотеці поки немає тексту. Додайте тему форуму або імпортуйте пакет.','The offline library is empty. Add a forum thread or import a package.','Офлайн кітапхана бос. Форум тақырыбын қосыңыз немесе пакетті импорттаңыз.'],
+  rulesEmptyOffline:['Офлайн-библиотека пока не загружена.','Офлайн-бібліотеку ще не завантажено.','The offline library has not been loaded yet.','Офлайн кітапхана әлі жүктелмеді.'],
+  rulesScope:['Раздел правил','Розділ правил','Rules section','Ережелер бөлімі'],
+  rulesIc:['Законы сервера (IC)','Закони сервера (IC)','Server laws (IC)','Сервер заңдары (IC)'],
+  rulesOoc:['Общие правила (OOC)','Загальні правила (OOC)','Project rules (OOC)','Жоба ережелері (OOC)'],
+  rulesAllDocuments:['Все документы','Усі документи','All documents','Барлық құжаттар'],
+  rulesSnapshot:['Офлайн-редакция','Офлайн-редакція','Offline edition','Офлайн редакция'],
+  rulesArticles:['статей','статей','articles','бап'],
+  rulesSnapshotNote:['Архивная копия форума. Дата редакции указана выше. Сверяйте спорные пункты с официальным форумом.','Архівна копія форуму. Дату редакції зазначено вище. Звіряйте спірні пункти з офіційним форумом.','Archived forum copy. The edition date is shown above. Verify disputed clauses on the official forum.','Форумның мұрағаттық көшірмесі. Редакция күні жоғарыда көрсетілген. Даулы тармақтарды ресми форумнан тексеріңіз.'],
+  rulesArchiveCheck:['Проверка архивной редакции','Перевірка архівної редакції','Archive edition check','Мұрағат редакциясын тексеру'],
+  rulesArchiveUnavailable:['Обновление архива недоступно. Офлайн-редакция сохранена.','Оновлення архіву недоступне. Офлайн-редакцію збережено.','Archive update unavailable. The offline edition is preserved.','Мұрағат жаңартуы қолжетімсіз. Офлайн редакция сақталды.'],
   rulesLastCheck:['Последняя проверка','Остання перевірка','Last checked','Соңғы тексеріс'],
   rulesUnavailable:['Часть тем недоступна. Сохранённые редакции по-прежнему открываются без сети.','Частина тем недоступна. Збережені редакції можна відкрити без мережі.','Some threads are unavailable. Saved revisions remain available offline.','Кейбір тақырыптар қолжетімсіз. Сақталған нұсқалар офлайн ашылады.'],
   rulesThreadUrl:['Ссылка на тему официального форума','Посилання на тему офіційного форуму','Official forum thread URL','Ресми форум тақырыбының сілтемесі'],
@@ -255,4 +266,8 @@ type Key = keyof typeof strings;
 export function tr(locale: Locale, key: string): string {
   const entry = strings[key as Key];
   return entry ? entry[Object.keys(languages).indexOf(locale)] ?? entry[0] : key;
+}
+const labelsByRussian = new Map<string, readonly string[]>(Object.values(strings).map(entry=>[entry[0],entry]));
+export function trLabel(locale:Locale,label:string):string {
+  return labelsByRussian.get(label)?.[Object.keys(languages).indexOf(locale)]??label;
 }

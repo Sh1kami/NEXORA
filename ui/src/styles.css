@@ -3,6 +3,8 @@
 @font-face{font-family:Symbols;src:url('../../assets/fonts/NotoSansSymbols-Regular.ttf') format('truetype');font-display:swap}
 :root{color-scheme:dark;--bg:#131722;--bg-top:#1b1f2e;--surface:#242836;--surface-raised:#343747;--field:#191d29;--text:#f2f3f7;--muted:#aab0c2;--accent:#c9bffc;--violet:#9875ff;--positive:#96e0c9;--negative:#f5a0b0;--line:#b7b6e125;--ui-scale:1;font-family:Inter,Noto,Symbols,sans-serif;font-size:calc(14px * var(--ui-scale));letter-spacing:-.008em;color:var(--text)}
 *,*::before,*::after{box-sizing:border-box}
+*{scrollbar-width:none!important}
+*::-webkit-scrollbar{width:0!important;height:0!important;display:none!important}
 html,body,#app{height:100%;width:100%;margin:0}
 body{overflow:hidden}
 ::selection{background:#aa96ef70;color:#fff}
@@ -123,6 +125,17 @@ progress::-webkit-progress-bar{background:#515569}progress::-webkit-progress-val
 .farm-card+.farm-card,.settings-card+.settings-card{margin-top:10px}.chart{width:100%;height:clamp(105px,22vh,235px);display:block}
 .achievement{display:flex;align-items:flex-start;gap:10px}.row-detail{padding:10px 0;border-top:1px solid var(--line);margin-top:9px}
 .dialog{color:var(--text);border-radius:20px;width:min(510px,calc(100vw - 28px));max-height:calc(100vh - 28px);overflow:auto;padding:20px;background:linear-gradient(150deg,#2a2c41,#202533)}
+.dialog,.overlay,.updater-window,.workspace{overflow-x:hidden}
+.dialog form{min-width:0;display:grid;gap:12px}
+.dialog form>*{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.dialog .dialog-header{margin-bottom:0}
+.dialog .dialog-actions{margin-top:0}
+.dialog .form-grid,.dialog .field-line{min-width:0}
+.dialog label,.dialog p,.dialog h2{overflow-wrap:anywhere;line-height:1.4}
+.profile-privacy-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:10px;margin:12px 0}
+.privacy-option{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;background:rgb(36 40 56 / .8);border:1px solid var(--line);border-radius:12px;min-height:48px}
+.privacy-option span{min-width:0;overflow-wrap:anywhere}
+.privacy-save{width:100%;margin:4px 0 12px}
 .dialog::backdrop{background:#0b0d17a8;backdrop-filter:blur(6px)}
 .dialog-header{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:12px}.dialog-header p{color:var(--muted);margin-top:6px}
 .dialog-actions{display:grid;grid-template-columns:minmax(90px,.52fr) 1fr;gap:10px;margin-top:14px}

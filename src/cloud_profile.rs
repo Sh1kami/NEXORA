@@ -21,10 +21,11 @@ pub(crate) struct CloudCredentials {
 
 impl Ledger {
     pub(crate) fn cloud_api(&self, endpoint: &str) -> Result<Api> {
+        let owner=self.cloud_profile()?.and_then(|profile|profile.owner);
         let configured =
             option_env!("NEXORA_CLOUD_ENDPOINT").and_then(|value| parse_endpoint(value).ok());
         if configured.as_ref() != Some(&parse_endpoint(endpoint)?) {
-            return Api::new(endpoint);
+            return Ok(Api::new(endpoint)?.with_owner(owner));
         }
         let token = self
             .local_setting("google_identity_token")?
@@ -40,7 +41,7 @@ impl Ledger {
                 Ok(zeroize::Zeroizing::new(value.to_owned()))
             })
             .transpose()?;
-        Ok(Api::new(endpoint)?.with_google_token(token))
+        Ok(Api::new(endpoint)?.with_google_token(token).with_owner(owner))
     }
     pub fn verify_cloud_account_deletion(&self) -> Result<bool> {
         let auth = self.cloud_credentials()?.ok_or(CloudError::Credential)?;
@@ -186,6 +187,14 @@ impl Ledger {
         if inserted != 1 {
             return Err(CloudError::ProfileAlreadyBound);
         }
+        Ok(())
+    }
+
+    pub fn register_cloud_profile(&self,endpoint:&str,nickname:&str,server:&str)->Result<()> {
+        self.stage_cloud_profile(endpoint,nickname,server)?;
+        let auth=self.cloud_credentials()?.ok_or(CloudError::Credential)?;
+        let api=self.cloud_api(endpoint)?;
+        self.verify_cloud(&api,&auth)?;
         Ok(())
     }
 

@@ -35,7 +35,9 @@
       }
       const result=await api.action<{cloud:boolean}>('onboard',{server,nickname:nick,enabled:cloud});
       await onDone();
-      if(result.cloud) void api.cloud('sync').catch(()=>{});
+      if(result.cloud) {
+        void api.cloud('sync').then(()=>api.googleDrive('backup-linked')).catch(()=>{});
+      }
     } catch (cause) {error=message(cause)} finally {busy=false}
   }
   async function restoreProfile(event:SubmitEvent) {
@@ -59,15 +61,16 @@
     </header>
     <div class="welcome-intro">
       <h1 id="welcome-title">{restore?t('restore'):t('welcome')}</h1>
-      <p>{restore?t('restoreHint'):t('subtitle')}</p>
+      <p>{restore?t('restoreGoogleHint'):t('subtitle')}</p>
     </div>
     {#if restore}
       <form class="welcome-card glass" onsubmit={restoreProfile}>
+        {#if googleAvailable}<button class="primary full" type="button" disabled={busy} onclick={restoreGoogle}>{busy?t('restoring'):t('google')}</button>{/if}
+        <p class="muted">{t('restoreHint')}</p>
         <label for="recovery-code">{t('code')}</label>
         <div class="input-wrap"><KeyRound size={17}/><input id="recovery-code" type="password" autocomplete="off" bind:value={code} maxlength="32" required /></div>
         {#if error}<p class="notice error" role="alert">{error}</p>{/if}
-        <button class="primary full" type="submit" disabled={busy}>{busy?t('restoring'):t('file')} <ArrowRight size={17}/></button>
-        {#if googleAvailable}<button class="secondary full" type="button" disabled={busy} onclick={restoreGoogle}>{t('google')}</button>{/if}
+        <button class="secondary full" type="submit" disabled={busy}>{busy?t('restoring'):t('file')} <ArrowRight size={17}/></button>
         <button class="text-button back" type="button" onclick={()=>{restore=false;error=''}}><ArrowLeft size={16}/> {t('back')}</button>
       </form>
     {:else}
