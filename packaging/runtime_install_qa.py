@@ -1,5 +1,6 @@
 """Exercise the actual signed client's runtime and model wizard on hosted Windows."""
 import json
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -28,6 +29,19 @@ def main():
     environment = {'LOCALAPPDATA': str(local), 'OLLAMA_MODELS': str(models),
                    'WEBVIEW2_USER_DATA_FOLDER': str(output / 'webview')}
     evaluate=os.environ.get('EVALUATE_ASSISTANT')=='true'
+    voice_result=None
+    if evaluate:
+        # Setup is exercised only on the disposable hosted Windows machine.
+        setup_root=output/'setup-installation'
+        subprocess.run([str(candidate/'Nexora-Setup.exe'),'/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',f'/DIR={setup_root}','/TASKS='],check=True,timeout=240,creationflags=subprocess.CREATE_NO_WINDOW)
+        voice=setup_root/'voice'/'b5907'
+        assert hashlib.sha256((voice/'model.bin').read_bytes()).hexdigest()=='422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898'
+        # Synthetic Windows SAPI speech fixture, 16 kHz mono PCM, no user recording.
+        converted=Path(__file__).with_name('assistant_voice_qa.wav')
+        transcript=output/'voice-transcript'
+        subprocess.run([str(voice/'Release'/'whisper-cli.exe'),'-m',str(voice/'model.bin'),'-f',str(converted),'-l','en','-t','2','-ng','-nt','-np','-otxt','-of',str(transcript)],check=True,timeout=90,creationflags=subprocess.CREATE_NO_WINDOW)
+        voice_result=transcript.with_suffix('.txt').read_text(encoding='utf-8').strip()
+        assert 'park' in voice_result.lower() and 'vehicle' in voice_result.lower(),voice_result
     if evaluate:
         with socket.socket() as listener:
             listener.bind(('127.0.0.1',0));port=listener.getsockname()[1]
@@ -62,7 +76,7 @@ def main():
                 print(result.stdout,flush=True)
                 if result.returncode:raise RuntimeError(result.stderr)
                 assert len(json.loads(result_file.read_text(encoding='utf-8-sig')))==50 and manifest.is_file()
-            (output/'result.json').write_text(json.dumps({'runtimeInstalled': True,'modelInstalled': True,'cpuModelTest': True},indent=2),encoding='utf-8')
+            (output/'result.json').write_text(json.dumps({'runtimeInstalled': True,'modelInstalled': True,'cpuModelTest': True,'setupVoiceTranscription':voice_result},indent=2),encoding='utf-8')
             with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute("INSERT OR REPLACE INTO local_settings(key,value) VALUES('close_to_tray','0')")
             check(post_message(hwnd,0x0010,0,0))
