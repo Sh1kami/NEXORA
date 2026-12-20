@@ -40,7 +40,7 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
                      'WEBVIEW2_USER_DATA_FOLDER':str(work/'webview'), 'LOCALAPPDATA':str(work/'appdata'),
                      'HTTPS_PROXY':'http://127.0.0.1:1', 'ALL_PROXY':'http://127.0.0.1:1',
                      'NO_PROXY':'localhost,127.0.0.1'}
-        if mode=='service-live':
+        if mode in ('service-live','supporters-live'):
             environment.pop('HTTPS_PROXY');environment.pop('ALL_PROXY');environment.pop('NO_PROXY')
         if mode in ('ai-quality','model-delete'):
             runtime=root/'target'/'ollama-qa-0.40.22'

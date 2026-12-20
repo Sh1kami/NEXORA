@@ -1,5 +1,6 @@
 import {createRequire} from 'node:module';
 import {readFileSync,writeFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
 const {chromium}=createRequire(new URL('../ui/package.json',import.meta.url))('playwright-core');
 const [, , port,output]=process.argv;
 const browser=await chromium.connectOverCDP('http://127.0.0.1:'+port);
@@ -16,4 +17,10 @@ try{
     catch(cause){results.push({...item,error:String(cause),elapsedMs:Math.round(performance.now()-start)});}
     writeFileSync(output,JSON.stringify(results,null,2));
   }
+  const model='qwen2.5:1.5b';
+  await assert.rejects(ask('delete_model',{model,confirmed:false}));
+  await ask('delete_model',{model,confirmed:true});
+  assert.equal((await ask('setup',{})).models.find(item=>item.id===model).installed,false);
+  await ask('pull',{model});
+  assert.equal((await ask('setup',{})).models.find(item=>item.id===model).installed,true);
 }finally{await browser.close();}

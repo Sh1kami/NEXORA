@@ -457,6 +457,13 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     assert.equal(await page.getByLabel('Масштаб интерфейса').inputValue(),'1');
     await page.getByText('Оформление сброшено',{exact:true}).waitFor({state:'hidden',timeout:7000});
     await screenshot('settings-reset');
+  }else if(mode==='supporters-live'){
+    await onboard('NEXORA_QA_Supporters');
+    await navigate('Поддержать проект');
+    await page.getByText('Подтверждённых платежей пока нет.',{exact:true}).waitFor({timeout:25000});
+    assert.equal(await page.getByText('Приём платежей пока не активирован.',{exact:true}).count(),1);
+    const hall=await command('assistant',{name:'supporters',data:{period:'all'}});assert.equal(hall.count,0);assert.deepEqual(hall.providers,[]);
+    await screenshot('supporters-hall');
   }else if(mode==='service-live'){
     await onboard('NEXORA_QA_Service');
     const services=await command('assistant',{name:'services',data:{}});
@@ -634,7 +641,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     assert.equal(await operations.count(),5);
     assert.equal(await page.locator('.finance-metrics dd').nth(1).innerText(),balance);
     const fullNavigation=page.getByRole('navigation',{name:'Разделы NEXORA'});
-    for(const [name,count] of [['Финансы',6],['Игра',6],['Сообщество',3],['Приложение',6]]){
+    for(const [name,count] of [['Финансы',6],['Игра',6],['Сообщество',4],['Приложение',6]]){
       assert.equal(await fullNavigation.getByRole('group',{name,exact:true}).getByRole('button').count(),count);
     }
     const chart=page.getByRole('img',{name:/График/});

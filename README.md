@@ -6,7 +6,7 @@
   <p><a href="https://sh1kami.github.io/NEXORA/">Официальная страница проекта</a> · <a href="https://github.com/Sh1kami/NEXORA/releases/latest">Скачать</a> · <a href="docs/USER_GUIDE.md">Руководство</a> · <a href="CHANGELOG.md">Что нового</a></p>
 </div>
 
-![Расширенный режим NEXORA](WINDOWS_REVIEW/25-mode-advanced.png)
+![Расширенный режим NEXORA](website/public/screens/dashboard.webp)
 
 NEXORA помогает сверять баланс, копить на цели, вести партии перекупа и понимать, сколько зарабатывает игровая сессия. Простой режим оставляет под рукой баланс и быстрые операции. Расширенный режим показывает счета, графики, склад и историю.
 

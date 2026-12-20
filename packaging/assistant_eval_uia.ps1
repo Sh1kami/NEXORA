@@ -1,4 +1,4 @@
-param([long]$Handle,[string]$Output)
+param([long]$Handle,[string]$Output,[string]$ManifestPath)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $window=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$Handle)
@@ -43,3 +43,17 @@ foreach($case in $cases){
   $results|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $Output -Encoding utf8
   Write-Output "$($results.Count)/$($cases.Count)"
 }
+Invoke-Button 'Удалить модель'
+Start-Sleep -Milliseconds 700
+$buttons=$window.FindAll($scope,[System.Windows.Automation.PropertyCondition]::new($nameProperty,'Удалить модель'))
+$confirmation=@($buttons|Where-Object{$_.Current.IsEnabled -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button})|Select-Object -Last 1
+if(!$confirmation){throw 'Model deletion confirmation unavailable'}
+$confirmation.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+$deadline=[DateTime]::UtcNow.AddSeconds(60)
+while(Test-Path -LiteralPath $ManifestPath){if([DateTime]::UtcNow -gt $deadline){throw 'Model was not removed'};Start-Sleep -Milliseconds 500}
+$deadline=[DateTime]::UtcNow.AddSeconds(60)
+do{$download=Find-Control 'Скачать модель' 'Button';if($download -and $download.Current.IsEnabled){break};Start-Sleep -Milliseconds 500}while([DateTime]::UtcNow -lt $deadline)
+Invoke-Button 'Скачать модель'
+$deadline=[DateTime]::UtcNow.AddMinutes(8)
+while(!(Test-Path -LiteralPath $ManifestPath)){if([DateTime]::UtcNow -gt $deadline){throw 'Model reinstall timed out'};Start-Sleep -Seconds 1}
+Write-Output 'Model deletion and repeat download verified.'

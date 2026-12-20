@@ -57,11 +57,11 @@ def main():
                 if check_cdp(port):
                     evaluation=['node',str(Path(__file__).with_name('assistant_eval_cdp.mjs')),str(port),str(result_file)]
                 else:
-                    evaluation=['pwsh','-NoProfile','-NonInteractive','-File',str(Path(__file__).with_name('assistant_eval_uia.ps1')),'-Handle',str(hwnd),'-Output',str(result_file)]
+                    evaluation=['pwsh','-NoProfile','-NonInteractive','-File',str(Path(__file__).with_name('assistant_eval_uia.ps1')),'-Handle',str(hwnd),'-Output',str(result_file),'-ManifestPath',str(manifest)]
                 result=subprocess.run(evaluation,capture_output=True,encoding='utf-8',timeout=2200,creationflags=subprocess.CREATE_NO_WINDOW)
                 print(result.stdout,flush=True)
                 if result.returncode:raise RuntimeError(result.stderr)
-                assert len(json.loads(result_file.read_text(encoding='utf-8-sig')))==50
+                assert len(json.loads(result_file.read_text(encoding='utf-8-sig')))==50 and manifest.is_file()
             (output/'result.json').write_text(json.dumps({'runtimeInstalled': True,'modelInstalled': True,'cpuModelTest': True},indent=2),encoding='utf-8')
             with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute("INSERT OR REPLACE INTO local_settings(key,value) VALUES('close_to_tray','0')")
