@@ -642,6 +642,35 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     writeFileSync(resolve(output,'glass-performance.json'),JSON.stringify({liveGta:live,results},null,2));
     console.log(JSON.stringify({glassPerformance:results}));
     await page.evaluate(()=>document.documentElement.dataset.glassGame='0');
+  }else if(mode==='website-screens'){
+    await page.setViewportSize({width:1280,height:800});
+    await onboard('Alex Morgan');
+    await fillModes();
+    await page.getByRole('heading',{name:'BMW M5 F90'}).waitFor();
+    const highResolution=async(target,name,width,height)=>{
+      const session=await context.newCDPSession(target);
+      try{
+        await session.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:2,mobile:false});
+        await target.waitForTimeout(450);
+        await target.screenshot({path:resolve(output,'web-'+name+'.png'),animations:'disabled',omitBackground:false,scale:'device'});
+      }finally{await session.send('Emulation.clearDeviceMetricsOverride');await session.detach();}
+    };
+    await highResolution(page,'simple',1280,800);
+    await page.getByRole('button',{name:'Расширенный',exact:true}).click();
+    await page.getByRole('heading',{name:'Финансовый центр'}).waitFor();
+    await highResolution(page,'dashboard',1280,800);
+    await navigate('Цели');await highResolution(page,'goals',1280,800);
+    await navigate('Фарм');await highResolution(page,'farm',1280,800);
+    await navigate('Правовой центр');
+    await page.getByRole('searchbox').fill('дк 1');
+    await page.getByRole('button',{name:'Поиск по правилам'}).click();
+    await page.getByRole('button',{name:/Дорожный кодекс.*1\.1/}).first().waitFor();
+    await highResolution(page,'rules',1280,800);
+    const popup=context.waitForEvent('page');
+    await command('native',{name:'quick',data:{}});
+    const quick=await popup;await quick.locator('.quick-menu').waitFor();
+    const size=await quick.evaluate(()=>({width:innerWidth,height:innerHeight}));
+    await highResolution(quick,'quick',size.width,size.height);
   }else if(mode==='modes'||premium){
     await page.setViewportSize({width:1280,height:800});
     await onboard('Shikami QA');
