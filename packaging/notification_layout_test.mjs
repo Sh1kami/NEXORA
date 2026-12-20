@@ -73,6 +73,28 @@ try {
         }
     }
     await banner.getByRole('button', { name: 'Закрыть' }).click();
+    await page.setViewportSize({width:1280,height:800});
+    await page.evaluate(()=>document.documentElement.style.setProperty('--ui-scale','1'));
+    const navigation=page.locator('.bottom-nav');
+    let activeMaterial;
+    for(const name of ['Сегодня','Цели','Перекуп','Фарм','Ещё','Сегодня']){
+        await navigation.getByRole('button',{name,exact:true}).click();
+        await navigation.locator('button.active').filter({hasText:name}).waitFor();
+        await page.locator('.bottom-nav.lg-host .lg-view').waitFor();
+        await page.waitForTimeout(260);
+        const marker=await navigation.evaluate(nav=>{
+            const style=getComputedStyle(nav,'::before');
+            const button=nav.querySelector('button.active');
+            const transform=new DOMMatrixReadOnly(style.transform);
+            return {material:style.backgroundImage,layer:style.zIndex,buttonLayer:getComputedStyle(button).zIndex,
+                offset:nav.getBoundingClientRect().left+nav.clientLeft+parseFloat(style.left)+transform.m41-button.getBoundingClientRect().left,
+                size:parseFloat(style.width)-button.getBoundingClientRect().width};
+        });
+        activeMaterial??=marker.material;
+        assert.equal(marker.material,activeMaterial,`${name} uses a different active-tab material`);
+        assert.equal(marker.layer,'0');assert.equal(marker.buttonLayer,'1');
+        assert.ok(Math.abs(marker.offset)<2&&Math.abs(marker.size)<2,`${name} active marker is misaligned`);
+    }
     await page.getByRole('button', { name: 'Ещё', exact: true }).click();
     await page.getByRole('button', { name: 'Игроки', exact: true }).click();
     const selector = page.getByRole('combobox', { name: 'Игровой сервер' });

@@ -45,7 +45,7 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
   background:radial-gradient(ellipse at 18% 0%,#aba0df27,transparent 65%),
     linear-gradient(145deg,rgb(46 51 71 / var(--tint-alpha)),rgb(26 33 47 / var(--tint-alpha)));
 }
-:root[data-liquid=on] :is(.glass-home .simple-balance,.glass-home .sidebar,.glass-home .bottom-nav,.liquid-surface){
+:root[data-liquid=on] :is(.glass-home .simple-balance,.glass-home .sidebar,.bottom-nav,.liquid-surface){
   --liquid-tint:linear-gradient(135deg,#3b3e5829,#1c203765 70%,#2c294558);backdrop-filter:blur(var(--liquid-blur,12px)) saturate(138%);
 }
 :root[data-liquid=on] .updater-window{
@@ -53,8 +53,8 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
 }
 :root[data-liquid=on] .shell .glass:not(.sidebar){outline:1px solid #ac87de12;outline-offset:-4px}
 :root[data-liquid=on] .glass-home .simple-balance{--liquid-tint:linear-gradient(130deg,#3f365d37,#292a4255 62%,#31345166);outline-color:#cbb7f92b}
-:root[data-liquid=on] .glass-home .bottom-nav{outline-offset:-3px}
-:root[data-liquid=on] .glass-home .bottom-nav::before{background:linear-gradient(135deg,#bc9deb74,#584b788a 45%,#383e6170);box-shadow:inset 0 1px #e9d6ff50,inset 0 -1px #b59cf059,0 3px 13px #b29af033}
+:root[data-liquid=on] .bottom-nav{outline-offset:-3px}
+:root[data-liquid=on] .bottom-nav::before{background:linear-gradient(135deg,#bc9deb74,#584b788a 45%,#383e6170);box-shadow:inset 0 1px #e9d6ff50,inset 0 -1px #b59cf059,0 3px 13px #b29af033}
 :root[data-liquid=on][data-effects=minimal] :is(.shell .glass,.glass-toggle,.liquid-surface){
   --liquid-tint:linear-gradient(142deg,rgb(var(--material) / .48),rgb(var(--canvas) / .4));backdrop-filter:none;
   box-shadow:inset 0 1px #dfd0ff24,0 6px 16px #1115214d;
