@@ -35,3 +35,37 @@ section{scroll-margin-top:12px}
 @media(min-width:1001px) and (min-height:750px){html{scroll-snap-type:y proximity}.hero,.demo-section,.download-section{scroll-snap-align:start}.hero-content{grid-template-columns:5fr 7fr;gap:24px}.hero{padding:38px 0 52px}.download-wrap{align-items:start}}
 @media(max-width:640px){.header nav .support-link{font-size:0;gap:0;padding:8px 2px}.header nav .support-link svg{width:19px;height:19px}.hero::before{inset:22% 0 12% 0}.community-metrics{margin-top:0;padding:12px 2px;border-radius:14px;gap:0}.community-metrics>div{padding:5px 7px;gap:6px;flex-direction:column;align-items:flex-start}.community-metrics svg{width:16px;height:16px}.community-metrics strong{font-size:24px}.community-metrics small{font-size:10px}.footer .support-link{font-size:12px}}
 @media(prefers-reduced-motion:reduce){html{scroll-snap-type:none}.hero::before,.neon-frame::after{animation:none}}
+
+/* A single composition for the product, with optical glass only on the visible surfaces. */
+body{background:#10121c}
+.header{position:relative;z-index:5}
+.hero{padding:55px 0 42px;background:radial-gradient(ellipse at 72% 43%,#6c50a52c,transparent 56%),#10121c}
+.hero h1{font-weight:640;letter-spacing:-.04em;line-height:1.03;margin:0 0 22px;font-size:clamp(42px,5.8vw,88px)}
+.hero h1 span,.section-heading h2 span{color:#cbb6fa;background:none;-webkit-text-fill-color:currentColor}
+.hero .lead{max-width:32ch;line-height:1.6}
+.hero-visual{padding:16px 24px 72px 0}
+.hero-quick{position:absolute;width:30%;right:-5px;bottom:4px;padding:7px;border-radius:20px;box-shadow:0 24px 55px #060711bd;overflow:hidden}
+.hero-quick img{width:100%;height:auto;border-radius:12px;display:block}
+.community-metrics{border-radius:0;padding:20px 0 0;margin-top:0;border-top:1px solid #ccbcf527;box-shadow:none}
+.community-metrics>div{border:0;padding:0 22px 0 0;gap:11px}
+.community-metrics strong{font-size:25px;color:#f3efff}.community-metrics small{font-size:12px}
+.demo-section{background:radial-gradient(ellipse at 50% 62%,#32264e55,transparent 70%),#151724;padding:72px 0;min-height:100svh}
+.demo-shell{display:flex;flex-direction:column;padding:0;border:0;gap:15px;background:none;box-shadow:none}
+.demo-menu{display:flex;flex-direction:row;gap:8px;overflow:auto;scrollbar-width:none;padding:4px 1px 8px}
+.demo-menu button{flex:1 0 auto;min-height:49px;display:flex;gap:9px;padding:10px 13px;border-radius:11px;white-space:nowrap;background:#1c1e2bd9}
+.demo-menu button small,.demo-menu button>svg:last-child{display:none}
+.demo-menu button.selected{background:#42345f;border-color:#d0b4ff66}
+.demo-image{max-width:1080px;width:100%;margin-inline:auto;max-height:70vh;min-height:260px;padding:12px;border-radius:22px;display:grid;place-items:center}
+.demo-image img{width:100%;height:100%;max-height:66vh;object-fit:contain;border-radius:12px}
+.demo-image.compact-preview img{width:min(100%,460px);height:auto}
+.benefits{margin-top:23px}.benefits>div{border-top:0;padding:8px 0}
+.download-section{background:radial-gradient(ellipse at 80% 50%,#49316f44,transparent 52%),#10121c}
+.lg-host[data-optical]{background:transparent!important;backdrop-filter:none!important}
+.lg-host[data-optical] .lg-pane{pointer-events:none}
+@media(max-width:1000px){.hero{padding:40px 0}.hero-visual{padding:0 18px 45px 0}.hero-content{gap:22px}.hero-quick{width:29%;right:0}.demo-menu{flex-wrap:nowrap}.demo-menu button{min-height:44px}.demo-image{min-height:0}.benefits{gap:12px}}
+@media(max-width:640px){.hero h1{font-size:clamp(40px,9vw,54px);margin-bottom:18px}.hero-visual{padding:0 10px 28px 0}.hero-quick{width:31%;padding:4px;border-radius:10px;bottom:0}.hero-quick img{border-radius:6px}.community-metrics{padding-top:12px;gap:8px}.community-metrics>div{padding:0;gap:5px}.community-metrics strong{font-size:20px}.community-metrics small{font-size:10px}.demo-menu{gap:6px}.demo-menu button{padding:8px 10px;min-height:44px}.demo-menu strong{font-size:13px}.demo-image{padding:5px;border-radius:13px}.demo-image img{border-radius:7px}.benefits{gap:5px}.download-section{padding:58px 0}}
+.supporters-section{padding:85px 0;min-height:76svh;display:grid;align-items:center;background:radial-gradient(ellipse at 61% 45%,#35285b54,transparent 63%),#151724;scroll-snap-align:start}
+.support-layout{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:70px;align-items:center}.support-intro h2{font-size:clamp(34px,4.6vw,62px);line-height:1.07;letter-spacing:-.04em;font-weight:650}.support-intro p{margin:17px 0;color:var(--muted);line-height:1.6}.support-language{display:flex;gap:5px;align-items:center;flex-wrap:wrap}.support-language button{border:1px solid #b9a7e331;background:#222434;border-radius:9px;min-height:36px;padding:7px 10px;color:var(--muted)}.support-language button.selected{color:#f5edff;background:#4a3c66;border-color:#c8b6ff66}.support-availability{display:flex;gap:10px;align-items:center}.support-availability svg{color:var(--accent);flex:none}
+.hall{border-radius:25px;padding:24px;min-width:0;display:grid;gap:18px}.hall-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.hall-heading h3{font-size:21px}.hall-count{font-size:14px;color:var(--muted)}.hall-empty{display:grid;justify-items:center;gap:18px;text-align:center;padding:45px 18px;color:var(--muted)}.hall-empty svg{color:#c6b1f4;filter:drop-shadow(0 6px 14px #a995fd59)}.support-podium{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.support-place{background:#252337;border-radius:15px;padding:18px 8px;display:grid;justify-items:center;gap:8px;overflow-wrap:anywhere;text-align:center}.support-place[data-place='1']{color:#e8cf8f}.support-place[data-place='2']{color:#cbd3e6}.support-place[data-place='3']{color:#dba488}.support-row{display:flex;justify-content:space-between;gap:10px;overflow-wrap:anywhere;padding:9px 0}.support-place small{font-size:12px}
+@media(max-width:900px){.support-layout{grid-template-columns:1fr;gap:26px}.supporters-section{min-height:auto;padding:60px 0}}
+@media(max-width:640px){.hall{padding:16px;border-radius:18px}.hall-heading h3{font-size:18px}.support-place{padding:12px 5px}.support-place strong{font-size:12px}.supporters-section{padding:50px 0}}
