@@ -1,5 +1,6 @@
 param([long]$Handle,[string]$Output,[string]$ManifestPath)
 $ErrorActionPreference='Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $window=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$Handle)
 $scope=[System.Windows.Automation.TreeScope]::Descendants

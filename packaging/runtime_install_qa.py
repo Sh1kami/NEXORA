@@ -61,7 +61,7 @@ def main():
             manifest = models / 'manifests' / 'registry.ollama.ai' / 'library' / 'qwen2.5' / '1.5b'
             result = subprocess.run(['pwsh','-NoProfile','-NonInteractive','-File',str(Path(__file__).with_name('runtime_install_qa.ps1')),
                                      '-Handle',str(hwnd),'-RuntimePath',str(runtime),'-ManifestPath',str(manifest)],
-                                    capture_output=True, encoding='utf-8', timeout=1100, creationflags=subprocess.CREATE_NO_WINDOW)
+                                    capture_output=True, encoding='utf-8', errors='replace', timeout=1100, creationflags=subprocess.CREATE_NO_WINDOW)
             (output / 'wizard.log').write_text(result.stdout + result.stderr, encoding='utf-8')
             if result.returncode:
                 raise RuntimeError(result.stdout + result.stderr)
@@ -72,7 +72,7 @@ def main():
                     evaluation=['node',str(Path(__file__).with_name('assistant_eval_cdp.mjs')),str(port),str(result_file)]
                 else:
                     evaluation=['pwsh','-NoProfile','-NonInteractive','-File',str(Path(__file__).with_name('assistant_eval_uia.ps1')),'-Handle',str(hwnd),'-Output',str(result_file),'-ManifestPath',str(manifest)]
-                result=subprocess.run(evaluation,capture_output=True,encoding='utf-8',timeout=2200,creationflags=subprocess.CREATE_NO_WINDOW)
+                result=subprocess.run(evaluation,capture_output=True,encoding='utf-8',errors='replace',timeout=2200,creationflags=subprocess.CREATE_NO_WINDOW)
                 print(result.stdout,flush=True)
                 if result.returncode:raise RuntimeError(result.stderr)
                 assert len(json.loads(result_file.read_text(encoding='utf-8-sig')))==50 and manifest.is_file()
