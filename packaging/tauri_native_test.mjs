@@ -350,6 +350,9 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     console.log('Offline corpus contains separate Phoenix criminal and traffic codes and OOC rules');
   }else if(mode==='rc9-features'){
     await onboard('NEXORA_QA_RC9');
+    const cancelled=crypto.randomUUID();
+    await command('google_drive',{name:'cancel',requestId:cancelled});
+    await assert.rejects(command('google_drive',{name:'connect',requestId:cancelled}),cause=>String(cause).includes('отменён'));
     await navigate('Имущество');
     await page.getByRole('button',{name:'Добавить имущество',exact:true}).first().click();
     const assetForm=page.getByRole('dialog').filter({hasText:'Добавить имущество'});
@@ -363,6 +366,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     const edit=page.getByRole('dialog').filter({hasText:'Изменить имущество'});
     await edit.getByLabel('Стоимость, $',{exact:true}).fill('55000');
     await edit.getByRole('button',{name:'Сохранить',exact:true}).click();
+    await edit.waitFor({state:'hidden'});
     assert.equal(String((await command('workspace')).assets[0].asset.value),'55000');
     await screenshot('owned-assets');
     await navigate('Фарм');
@@ -375,12 +379,20 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByLabel('Цветовая гамма').selectOption('ocean');
     await page.getByLabel('Масштаб интерфейса').selectOption('1.15');
     assert.equal(await page.getByLabel('Масштаб интерфейса').locator('option:checked').innerText(),'115%');
+    assert.ok(await page.getByLabel('Язык интерфейса').evaluate(node=>parseFloat(getComputedStyle(node).paddingInlineEnd)>=12));
     await page.getByRole('button',{name:'Сбросить настройки интерфейса'}).click();
     await page.getByText('Оформление сброшено',{exact:true}).waitFor();
     assert.equal(await page.getByLabel('Цветовая гамма').inputValue(),'violet');
     assert.equal(await page.getByLabel('Масштаб интерфейса').inputValue(),'1');
     await page.getByText('Оформление сброшено',{exact:true}).waitFor({state:'hidden',timeout:7000});
     await screenshot('settings-reset');
+  }else if(mode==='service-live'){
+    await onboard('NEXORA_QA_Service');
+    const services=await command('assistant',{name:'services',data:{}});
+    assert.equal(services.storage,true);
+    assert.equal(services.ai,true);
+    await page.locator('.service-indicator .server-dot[data-state="ready"]').waitFor({timeout:60000});
+    await screenshot('live-service-health');
   }else if(mode==='backdrop'){
     await onboard('NEXORA_QA_Backdrop');
     await page.waitForFunction(()=>document.querySelector('.lg-host .lg-pane .lg-view')&&
