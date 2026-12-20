@@ -27,7 +27,7 @@ test('Google identity verifies RSA signature, issuer, audience, expiry and autho
   assert.equal(reply.status,401);
 });
 
-function fixture(usage, failInference = false) {
+function fixture(usage, failInference = false, modelAnswer = {answer:'Sample',citations:[1,1,999]}) {
   const db = new DatabaseSync(':memory:');
   db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
   const env = {
@@ -39,7 +39,7 @@ function fixture(usage, failInference = false) {
       if (failInference) throw new Error('Fixture inference unavailable');
       assert.match(model, /glm-4\.7-flash$/);
       assert.equal(request.max_completion_tokens, 512);
-      return { usage, choices: [{ message: { content: '{"answer":"Sample","citations":[1,1,999]}' } }] };
+      return { usage, choices: [{ message: { content: JSON.stringify(modelAnswer) } }] };
     }},
   };
   const good = { question: 'Where can I park?', language: 'en', sources: [{id:1,text:'Fixture rules'}] };
@@ -81,6 +81,29 @@ test('parallel requests share one daily quota and an account cannot consume it a
   const result = await app.quota();
   assert.equal(result.reserved,9900);
   assert.equal(result.remaining,100);
+});
+
+test('general answers can use no rules, still require authorization, and cannot bypass required citations',async t=>{
+  const app=fixture({prompt_tokens:100,completion_tokens:10},false,{answer:'NRP means non-roleplay.',citations:[],general:true});
+  t.after(app.close);
+  const question={question:'What is NRP?',language:'en',sources:[],rules_required:false};
+  assert.equal((await app.ask('one',question,'')).status,401);
+  assert.equal((await app.quota()).used,0);
+  const response=await app.ask('one',question);
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{answer:'NRP means non-roleplay.',citations:[],general:true});
+  const legal=await app.ask('one',{...app.good,rules_required:true});
+  assert.deepEqual(await legal.json(),{answer:null,citations:[]});
+});
+
+test('unknown legal situations can ask for clarification without invented citations',async t=>{
+  const app=fixture({prompt_tokens:180,completion_tokens:30},false,{answer:null,citations:[],general:false,guidance:'Which server and what reason did the officer give?'});
+  t.after(app.close);
+  const question={question:'What about that arrest?',language:'en',server:'Phoenix',history:[{question:'I was stopped',answer:'What happened?'}],sources:[],rules_required:true};
+  const response=await app.ask('one',question);
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{answer:null,citations:[],guidance:'Which server and what reason did the officer give?'});
+  assert.equal((await app.ask('one',{...question,history:Array(3).fill(question.history[0])})).status,400);
 });
 
 test('a completed request with token usage returns the unused reservation', async (t) => {
