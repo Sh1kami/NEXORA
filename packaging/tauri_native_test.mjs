@@ -498,7 +498,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     const widgetEvent=context.waitForEvent('page');
     await action('farm-start',{account,title:'Дальнобойщик',showWidget:true,autoCapture:false});
     const widget=await widgetEvent;
-    await widget.locator('.farm-widget-controls').waitFor();
+    await widget.locator('.farm-widget-controls').waitFor({state:'attached'});
     const collapsed=await widget.evaluate(()=>innerHeight);
     assert.ok(collapsed<=130);
     await widget.locator('.overlay').dispatchEvent('pointerenter');

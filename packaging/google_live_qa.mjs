@@ -12,7 +12,7 @@ try{
   const drive=name=>invoke('google_drive',{name});
   const assistant=(name,data={})=>invoke('assistant',{name,data});
   const cloud=(name,data={})=>invoke('cloud',{name,data});
-  const state=await drive('status');assert.ok(state.connected);
+  const state=await drive('status');if(phase!=='purge-local')assert.ok(state.connected);
   const result={phase};
   const guardedWorkspace=async()=>{const work=await invoke('workspace');assert.equal(work.nickname,'NEXORA_QA_RC10');assert.equal(work.server,'Phoenix');return work;};
   if(phase==='source'){
@@ -49,7 +49,20 @@ try{
   }else if(phase==='restore'){
     result.restore=await drive('restore');const work=await guardedWorkspace();
     result.capital=work.capital;assert.ok(work.goals.some(goal=>goal.name==='RC10 QA Drive goal'));
+  }else if(phase==='required'){
+    await guardedWorkspace();result.sync=await cloud('sync');assert.equal(result.sync?.pending,0);
+  }else if(phase==='delete'){
+    await guardedWorkspace();
+    try{await invoke('storage',{name:'delete-account',data:{confirmed:true}});}catch(cause){if(!page.isClosed()&&!String(cause).includes('Target page'))throw cause;}
+    result.requested=true;
+  }else if(phase==='verify-deleted'){
+    await assert.rejects(drive('restore'),cause=>String(cause).includes('ещё не привязан облачный профиль NEXORA'));
+    result.recoveryRejected=true;
+  }else if(phase==='purge-local'){
+    const boot=await invoke('bootstrap');assert.ok(!boot.nickname||boot.nickname==='NEXORA_QA_RC10');
+    try{await invoke('storage',{name:'purge-local',data:{confirmed:true}});}catch(cause){if(!page.isClosed()&&!String(cause).includes('Target page'))throw cause;}
+    result.localResetRequested=true;
   }else throw new Error('Unknown QA phase');
   writeFileSync(report,JSON.stringify(result,null,2));
   console.log(JSON.stringify({phase,success:true}));
-}finally{await browser.close();}
+}finally{await browser.close().catch(()=>{});}
