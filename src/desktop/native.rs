@@ -2,11 +2,13 @@ use super::{blocking, err, open, setting, Result, State};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 pub const WIDGETS: [&str; 10] = [
     "balance", "goals", "farm", "trade", "goal", "flows", "hourly", "players", "rankings", "chart",
 ];
+static FARM_WIDGET_MOTION: AtomicU64 = AtomicU64::new(0);
 const WIDGET_TITLES: [&str; 10] = [
     "Баланс",
     "Цели",
@@ -58,6 +60,7 @@ fn widget_minimum(name: &str, zoom: f32) -> [f64; 2] {
         "goal" | "goals" => 230.0,
         "chart" | "players" | "rankings" => 220.0,
         "balance" | "hourly" => 180.0,
+        "farm" => 120.0,
         _ => 174.0,
     };
     [340.0 * factor, height * factor]
@@ -271,7 +274,8 @@ fn apply_selected_widgets(app: &AppHandle, state: &State, show: bool, only: Opti
                 if let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
                     let width = f64::from(size.width) / scale;
                     let height = f64::from(size.height) / scale;
-                    if (width-minimum[0]).abs()>1.0 || (height-minimum[1]).abs()>1.0 {
+                    let expanded_farm=*name=="farm"&&height>=minimum[1]-1.0&&height<=174.0*f64::from(layout.zoom.clamp(0.8,1.6))+1.0;
+                    if (width-minimum[0]).abs()>1.0 || ((height-minimum[1]).abs()>1.0&&!expanded_farm) {
                         let _ = window.set_size(tauri::LogicalSize::new(minimum[0], minimum[1]));
                     }
                 }
@@ -353,6 +357,26 @@ pub async fn native(
             }
         }
         "close" => window.close().map_err(err)?,
+        "widget-expanded" => {
+            if window.label()!="widget-farm" {return Err("Изменение размера доступно только виджету фарма".into());}
+            let layout=layouts(&state).get(2).cloned().unwrap_or_default();
+            let minimum=widget_minimum("farm",layout.zoom);
+            let height=if data["expanded"].as_bool()==Some(true){174.0*f64::from(layout.zoom.clamp(0.8,1.6))}else{minimum[1]};
+            let generation=FARM_WIDGET_MOTION.fetch_add(1,AtomicOrdering::Relaxed)+1;
+            let scale=window.scale_factor().map_err(err)?;
+            let current=f64::from(window.inner_size().map_err(err)?.height)/scale;
+            if data["animate"].as_bool()!=Some(false)&&(current-height).abs()>2.0 {
+                std::thread::spawn(move || {
+                    for step in 1..=8 {
+                        if FARM_WIDGET_MOTION.load(AtomicOrdering::Relaxed)!=generation {break;}
+                        let progress=f64::from(step)/8.0;
+                        let eased=1.0-(1.0-progress).powi(3);
+                        if window.set_size(tauri::LogicalSize::new(minimum[0],current+(height-current)*eased)).is_err(){break;}
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                });
+            } else {window.set_size(tauri::LogicalSize::new(minimum[0],height)).map_err(err)?;}
+        }
         #[cfg(windows)]
         "backdrop-radius" => {
             let strength = data["strength"]

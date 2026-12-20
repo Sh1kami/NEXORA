@@ -21,6 +21,9 @@
   let scale=$state(1);
   let background=$state(true);
   let outline=$state(false);
+  let controlsVisible=$state(false);
+  let capturePulse=$state(false);
+  let pulseTimer:ReturnType<typeof setTimeout>|undefined;
   let preferredAccount=$derived(w.accounts.find(account=>account.id===w.lastAccount)??w.accounts[0]);
   let farm=$derived(w.farm.find(s=>s.state==='Running')??w.farm.find(s=>s.state==='Paused'));
   let goal=$derived(w.goals.find(g=>g.id===preferredGoal&&!g.archived&&!g.completed)??w.goals.find(g=>g.main&&!g.archived&&!g.completed)??w.goals.find(g=>!g.archived&&!g.completed));
@@ -36,17 +39,27 @@
     background=row?.background!==false;
     const strength=!background?0:row?.blur??backdropStrength(prefs);
     await api.native('backdrop-radius',{strength});
+    if(widget==='farm'&&controlsVisible)await api.native('widget-expanded',{expanded:true});
+  }
+  function controls(show:boolean){
+    if(view!=='widget'||controlsVisible===show)return;
+    controlsVisible=show;
+    if(widget!=='farm')return;
+    const animate=!document.documentElement.classList.contains('reduce-motion')&&!matchMedia('(prefers-reduced-motion: reduce)').matches;
+    void api.native('widget-expanded',{expanded:show,animate}).catch(cause=>error=message(cause));
   }
   onMount(()=>{
     let unlisten:(()=>void)|undefined;
+    let stopCapture:(()=>void)|undefined;
     let disposed=false;
     if(view==='widget'){
       void settings().catch(cause=>error=message(cause));
       void listen('nexora-appearance-changed',()=>void settings().catch(cause=>error=message(cause))).then(stop=>{if(disposed)stop();else unlisten=stop;}).catch(()=>{});
+      if(widget==='farm')void listen('nexora-farm-capture',()=>{capturePulse=true;clearTimeout(pulseTimer);pulseTimer=setTimeout(()=>capturePulse=false,230);}).then(stop=>{if(disposed)stop();else stopCapture=stop;}).catch(()=>{});
     }
     if(['players','rankings'].includes(widget)&&w.cloudActive)
       void api.cloud<{players:Player[]}>('directory',{metric:widget==='rankings'?'capital':null,period:'week'}).then(value=>players=value.players).catch(cause=>error=message(cause));
-    return ()=>{disposed=true;unlisten?.();};
+    return ()=>{disposed=true;unlisten?.();stopCapture?.();clearTimeout(pulseTimer);};
   });
   async function submit(event:SubmitEvent){
     event.preventDefault();
@@ -72,7 +85,7 @@
 </script>
 
 <svelte:window onkeydown={(event)=>{if(event.key==='Escape'){if(quick){quick=null;error=''}else void api.native('close')}}}/>
-<section class="overlay glass" class:widget-overlay={view==='widget'} class:widget-content-only={view==='widget'&&!background} class:widget-outline-only={view==='widget'&&!background&&outline} class:widget-dark-text={view==='widget'&&opacity<.5} style:--widget-text-tone={Math.round(15+opacity*150)} style:--widget-opacity={view==='widget'?opacity:undefined} style:--widget-scale={scale}>
+<section aria-label={ui(labels[widget]??'NEXORA')} class="overlay glass" class:widget-overlay={view==='widget'} class:widget-content-only={view==='widget'&&!background} class:widget-outline-only={view==='widget'&&!background&&outline} class:widget-low-opacity={view==='widget'&&opacity<.5} class:widget-controls-visible={controlsVisible} style:--widget-opacity={view==='widget'?opacity:undefined} style:--widget-scale={scale} onpointerenter={()=>controls(true)} onpointerleave={()=>controls(false)} onfocusin={()=>controls(true)} onfocusout={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node)&&!event.currentTarget.matches(':hover'))controls(false)}}>
   <header class="overlay-header"><div class="overlay-title" role="presentation" onpointerdown={drag}>
     {#if view==='notice'}<Gamepad2 size={16}/> {ui("NEXORA · Игровой помощник")}
     {:else if view==='quick'}NEXORA
@@ -112,10 +125,10 @@
         {#each w.accounts.slice(0,2) as account}<div class="between muted"><span>{account.name}</span><span>{money(account.balance)}</span></div>{/each}
         {#if w.accounts.length>2}<p class="muted">+{w.accounts.length-2} {ui("счетов")}</p>{/if}
       {:else if widget==='farm'}
-        {#if farm}<p class="positive"><Clock3 size={14}/> {jobLabel(locale,farm.title)}</p>
+        {#if farm}<p class="positive farm-widget-job"><Clock3 size={14}/> {jobLabel(locale,farm.title)} <span class="capture-pulse" class:reading={capturePulse} title={ui('Считывание экрана')}></span></p>
           <div class="between"><strong class="overlay-money">{duration(farm.active_seconds)}</strong><strong class="positive">{signed(farm.net)}</strong></div>
-          <div class="two"><button class="secondary" onclick={pause}>{farm.state==='Running'?ui("Пауза"):ui("Продолжить")}</button><button class="primary" onclick={()=>navigate('farm')}>{ui("Завершить")}</button></div>
-        {:else}<p class="muted">{ui("Активной сессии нет")}</p><button class="primary" onclick={()=>navigate('farm-start')}>{ui("Начать фарм")}</button>{/if}
+          <div class="two farm-widget-controls" inert={!controlsVisible}><button class="secondary" onclick={pause}>{farm.state==='Running'?ui("Пауза"):ui("Продолжить")}</button><button class="primary" onclick={()=>navigate('farm')}>{ui("Завершить")}</button></div>
+        {:else}<p class="muted">{ui("Активной сессии нет")}</p><div class="farm-widget-controls" inert={!controlsVisible}><button class="primary" onclick={()=>navigate('farm-start')}>{ui("Начать фарм")}</button></div>{/if}
       {:else if widget==='goal'||widget==='goals'}
         {#if goal}
           {@const pct=progress(w.available,goal.price)}

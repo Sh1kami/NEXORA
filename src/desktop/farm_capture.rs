@@ -598,15 +598,33 @@ fn foreground_game(names: &str) -> bool {
     }
 }
 
-fn config(ledger: &nexora::Ledger, server: &str) -> Result<Config> {
-    setting(ledger, &format!("farm_capture/{server}"))?
-        .map(|value| serde_json::from_str(&value).map_err(err))
-        .transpose()
-        .map(|value| value.unwrap_or_default())
+fn truck_job(job: &str) -> bool {
+    job.to_lowercase().contains("дальноб")
 }
 
-pub fn hud_configured(ledger:&nexora::Ledger,server:&str)->Result<bool>{
-    Ok(config(ledger,server)?.slots.iter().any(|slot|slot.track))
+fn config_key(server: &str, job: &str) -> String {
+    format!("farm_capture_job/{server}/{}", job.trim().to_lowercase())
+}
+
+fn config(ledger: &nexora::Ledger, server: &str, job: &str) -> Result<Config> {
+    let saved = setting(ledger, &config_key(server, job))?.or(setting(ledger, &format!("farm_capture/{server}"))?);
+    let mut result: Config = saved
+        .map(|value| serde_json::from_str(&value).map_err(err))
+        .transpose()
+        .map(|value| value.unwrap_or_default())?;
+    if !truck_job(job) {
+        result.delivery = false;
+        result.report_region = None;
+    }
+    Ok(result)
+}
+
+fn ready(settings: &Config, job: &str) -> bool {
+    settings.slots.iter().any(|slot|slot.track) || truck_job(job) && (settings.delivery || settings.report_region.is_some())
+}
+
+pub fn hud_configured(ledger:&nexora::Ledger,server:&str,job:&str)->Result<bool>{
+    Ok(ready(&config(ledger,server,job)?,job))
 }
 
 #[tauri::command]
@@ -643,11 +661,17 @@ pub async fn farm_capture(
         }
         let ledger=open(&state.path)?;
         let server=ledger.active_server().map_err(err)?.ok_or("Выберите сервер")?;
+        let job=data["job"].as_str().unwrap_or("").trim();
+        let active_session=setting(&ledger,"farm_capture_session")?.unwrap_or_default();
+        let active_job=ledger.farm_sessions(&server,super::now()).map_err(err)?.into_iter()
+            .find(|session|session.id==active_session&&session.state==nexora::FarmState::Running).map(|session|session.title);
         match name.as_str(){
-            "status"=>Ok(json!({"config":config(&ledger,&server)?,"session":setting(&ledger,"farm_capture_session")?,
-                "status":STATUS.lock().map_err(err)?.clone()})),
+            "status"=>{let settings=config(&ledger,&server,job)?;Ok(json!({"config":settings,"session":if active_job.is_some(){active_session}else{String::new()},"activeJob":active_job,
+                "ready":ready(&settings,job),"status":STATUS.lock().map_err(err)?.clone()}))},
             "save"=>{
-                let value:Config=serde_json::from_value(data).map_err(err)?;
+                if job.is_empty()||job.chars().count()>128{return Err("Проверьте название работы".into());}
+                let mut value:Config=serde_json::from_value(data.clone()).map_err(err)?;
+                if !truck_job(job){value.delivery=false;value.report_region=None;}
                 let accounts=ledger.accounts(&server).map_err(err)?;
                 if value.slots.len()>2||!(3..=30).contains(&value.interval)||!(1..=100_000_000).contains(&value.max_delta)
                     ||value.slots.iter().any(|slot|!accounts.iter().any(|account|account.id==slot.account)
@@ -656,18 +680,18 @@ pub async fn farm_capture(
                     ||value.report_region.is_some_and(|region|!contains(virtual_screen(),region)||region.width>1920||region.height>1600){
                     return Err("Проверьте области, счета и ограничения автоучёта".into());
                 }
-                ledger.set_local_setting(&format!("farm_capture/{server}"),&serde_json::to_string(&value).map_err(err)?).map_err(err)?;
-                ledger.set_local_setting("farm_capture_session","").map_err(err)?;
+                ledger.set_local_setting(&config_key(&server,job),&serde_json::to_string(&value).map_err(err)?).map_err(err)?;
+                if active_job.as_deref().is_some_and(|current|current.eq_ignore_ascii_case(job)){
+                    ledger.set_local_setting("farm_capture_session","").map_err(err)?;
+                }
                 Ok(Value::Null)
             }
             "activate"=>{
                 let session=data["session"].as_str().unwrap_or("");
                 if !session.is_empty(){
-                    let settings=config(&ledger,&server)?;
-                    if settings.slots.is_empty()&&settings.report_region.is_none()&&!settings.delivery{return Err("Сначала выберите область HUD или отчёта".into());}
-                    if !ledger.farm_sessions(&server,super::now()).map_err(err)?.iter().any(|item|item.id==session&&item.state==nexora::FarmState::Running){
-                        return Err("Запустите сессию фарма".into());
-                    }
+                    let current=ledger.farm_sessions(&server,super::now()).map_err(err)?.into_iter()
+                        .find(|item|item.id==session&&item.state==nexora::FarmState::Running).ok_or("Запустите сессию фарма")?;
+                    if !hud_configured(&ledger,&server,&current.title)?{return Err("Сначала выберите область HUD или отчёта".into());}
                 }
                 ledger.set_local_setting("farm_capture_session",session).map_err(err)?;
                 ledger.set_local_setting("farm_capture_generation",&uuid::Uuid::new_v4().to_string()).map_err(err)?;
@@ -750,11 +774,11 @@ pub fn start(app: AppHandle, state: State) {
                         .unwrap_or_else(|| crate::game_monitor::GAME_PROCESSES.into());
                     let generation =
                         setting(&ledger, "farm_capture_generation")?.unwrap_or_default();
-                    let settings = config(&ledger, &server)?;
-                    if settings.slots.is_empty() && settings.report_region.is_none() && !settings.delivery {
+                    let settings = config(&ledger, &server, &current.title)?;
+                    if !ready(&settings,&current.title) {
                         return Err("Области HUD не настроены".into());
                     }
-                    let truck=current.title.to_lowercase().contains("дальноб");
+                    let truck=truck_job(&current.title);
                     Ok((server, current.id, generation, settings,truck))
                 })();
                 let active = active.ok();
@@ -794,7 +818,7 @@ pub fn start(app: AppHandle, state: State) {
                 key_down = false;
                 continue;
             }
-            if settings.delivery || settings.report_region.is_some() {
+            if *truck && (settings.delivery || settings.report_region.is_some()) {
                 let down = unsafe { GetAsyncKeyState(0x45) } < 0;
                 if down && !key_down {
                     sample = Instant::now() - Duration::from_secs(settings.interval);
@@ -825,6 +849,7 @@ pub fn start(app: AppHandle, state: State) {
                     .unwrap_or_else(|_| engine.clone())
             });
             let mut changed = false;
+            let mut captured = false;
             if balance_due {
                 sample = Instant::now();
                 latest.clear();
@@ -833,6 +858,7 @@ pub fn start(app: AppHandle, state: State) {
                         latest.push(json!({"account":slot.account,"review":true}));
                         continue;
                     }
+                    captured=true;
                     match read_balance(numeric, slot.region) {
                         Ok(Some(value)) => {
                             if reader.candidate == Some(value) {
@@ -883,6 +909,7 @@ pub fn start(app: AppHandle, state: State) {
             if report_due {
                 report_sample = Instant::now();
                 if let Some(region) = report_region {
+                    captured=true;
                     match capture_report(engine, numeric, region,report_latched.as_ref()) {
                         Ok(Some(report)) => {
                             absent = 0;
@@ -925,11 +952,31 @@ pub fn start(app: AppHandle, state: State) {
             if let Ok(mut status) = STATUS.lock() {
                 *status = Some(json!({"rows":latest,"trip":report_status}));
             }
+            if captured {if let Some(window)=app.get_webview_window("widget-farm") {
+                let _=window.emit("nexora-farm-capture",());
+            }}
             if changed {
                 let _ = app.emit("nexora-refresh", ());
             }
         }
     });
+}
+
+#[cfg(test)]
+#[test]
+fn report_settings_and_balance_regions_are_scoped_to_the_selected_job() {
+    let ledger=nexora::Ledger::open(":memory:").unwrap();
+    let legacy=Config{delivery:true,report_region:Some(Region{x:10,y:20,width:150,height:150}),..Config::default()};
+    ledger.set_local_setting("farm_capture/Phoenix",&serde_json::to_string(&legacy).unwrap()).unwrap();
+    let truck=config(&ledger,"Phoenix","Дальнобойщик").unwrap();
+    assert!(ready(&truck,"Дальнобойщик"));
+    let taxi=config(&ledger,"Phoenix","Таксист").unwrap();
+    assert!(!taxi.delivery&&taxi.report_region.is_none()&&!ready(&taxi,"Таксист"));
+    let personal=Config{slots:vec![Slot{account:"cash".into(),region:Region{x:1,y:2,width:40,height:20},track:true}],interval:7,..Config::default()};
+    ledger.set_local_setting(&config_key("Phoenix","Таксист"),&serde_json::to_string(&personal).unwrap()).unwrap();
+    assert!(hud_configured(&ledger,"Phoenix","Таксист").unwrap());
+    assert_eq!(config(&ledger,"Phoenix","Таксист").unwrap().interval,7);
+    assert_eq!(config(&ledger,"Phoenix","Дальнобойщик").unwrap().interval,3);
 }
 
 #[cfg(test)]

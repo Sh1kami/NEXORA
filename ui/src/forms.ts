@@ -76,7 +76,7 @@ export const createAccount=(item?:Account):FormSpec=>({name:item?'account-edit':
 export const startFarm=(w:Workspace):FormSpec=>({name:'farm-start',title:'Начать фарм',fields:[
   f('title','Работа',{type:'farm-job',value:w.favoriteFarm==='Автобусник'?'Водитель автобуса':w.favoriteFarm??''}),
   account(w),flag('favorite','Выбирать эту работу в следующий раз'),
-  ...(w.farmCaptureReady?[f('autoCapture','Автоучёт заработка по HUD',{type:'check',value:true})]:[]),
+  f('autoCapture','Автоучёт заработка по HUD',{type:'check',value:w.farmCaptureReady??false}),
   f('showWidget','Отобразить виджет фарма',{type:'check',value:w.farmWidget??false})],submit:'Начать сессию'});
 export const finishFarm=(w:Workspace,item:Farm):FormSpec=>({name:'farm-state',title:'Завершить фарм',description:item.title,
   values:{id:item.id,state:'2',expected:formatted(w.accounts.find(a=>a.id===item.account)?.balance)},fields:[num('actual','Фактический остаток, $',{required:false})],

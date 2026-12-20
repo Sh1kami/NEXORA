@@ -44,7 +44,14 @@ pub fn app_details() -> Result<Value> {
 }
 
 #[tauri::command]
-pub fn project_link(page: &str) -> Result<()> {
+pub fn project_link(page: &str, job: Option<String>) -> Result<()> {
+    if page=="farm-suggestion" {
+        let job=job.as_deref().map(str::trim).filter(|value|!value.is_empty()&&value.chars().count()<=128).ok_or("Проверьте название работы")?;
+        let mut url=reqwest::Url::parse("https://github.com/Sh1kami/NEXORA/issues/new").map_err(err)?;
+        url.query_pairs_mut().append_pair("title",&format!("Автоучёт работы: {job}"))
+            .append_pair("body",&format!("Работа: {job}\nСервер Majestic RP:\n\nОпишите последовательность действий, экран отчёта и начисление денег.\n\nПрикрепите скриншоты всех окон задания, завершения и выплат. Укажите, какие суммы приходят на наличные и банковский счёт.\n\nДополнительные сведения:") );
+        return assistant::open_browser(url.as_str());
+    }
     let link = match page {
         "project" => "https://github.com/Sh1kami/NEXORA",
         "developer" => "https://github.com/Sh1kami",
@@ -237,7 +244,7 @@ pub async fn workspace(state: tauri::State<'_, State>) -> Result<Value> {
             "lastAccount":setting(&ledger,"last_operation_account")?,
             "favoriteFarm":setting(&ledger,"favorite_farm")?,
             "farmWidget":native::farm_widget_enabled(&ledger),
-            "farmCaptureReady":farm_capture::hud_configured(&ledger,&server).unwrap_or(false),
+            "farmCaptureReady":farm_capture::hud_configured(&ledger,&server,setting(&ledger,"favorite_farm")?.as_deref().unwrap_or("")).unwrap_or(false),
             "templates":setting(&ledger,&format!("expense_templates/{server}"))?.and_then(|value|serde_json::from_str::<Value>(&value).ok()).unwrap_or(json!([])),
             "cloudActive":profile.is_some() && setting(&ledger,"cloud_disabled")?.as_deref()!=Some("1"),
         });

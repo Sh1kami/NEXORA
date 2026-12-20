@@ -1,14 +1,15 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import {Camera, ScanLine, X} from 'lucide-svelte';
+  import {Camera, ScanLine, X, Github} from 'lucide-svelte';
   import {api,message,money,type Workspace} from './api';
   import {tr,type Locale} from './i18n';
-  import {jobLabel} from './forms';
+  import {uiText} from './ui-text';
+  import {farmJobs, isFarmJob, jobLabel} from './forms';
   type Region={x:number;y:number;width:number;height:number};
   type Slot={account:string;region:Region|null;track:boolean};
   type Config={slots:Slot[];interval:number;maxDelta:number;delivery:boolean;reportRegion:Region|null};
   type Observation={account:string;value?:string;stable?:boolean;review?:boolean;unreadable?:boolean;error?:string};
-  type CaptureStatus={config:Config;session:string|null;status?:{rows?:Observation[];error?:string;trip?:{recorded?:boolean;error?:string}}};
+  type CaptureStatus={config:Config;session:string|null;activeJob:string|null;ready:boolean;status?:{rows?:Observation[];error?:string;trip?:{recorded?:boolean;error?:string}}};
   type Preview={region:Region;image:string};
 
   let {w,locale}:{w:Workspace;locale:Locale}=$props();
@@ -16,6 +17,8 @@
   let config=$state<Config>({slots:[],interval:3,maxDelta:1_000_000,delivery:false,reportRegion:null});
   let active=$state('');
   let selectedSession=$state('');
+  let job=$state('');
+  let activeJob=$state('');
   let observations=$state<Observation[]>([]);
   let busy=$state(false);
   let error=$state('');
@@ -28,17 +31,24 @@
   let previewDialog=$state<HTMLDialogElement>();
   let zoom=$state(1);
   let sessions=$derived(w.farm.filter(item=>item.state==='Running'&&!item.needsConfirmation));
+  let jobSessions=$derived(sessions.filter(item=>item.title===job));
+  let customJobs=$derived([...new Set([...sessions.map(item=>item.title),w.favoriteFarm??''].filter(name=>name&&!isFarmJob(name)))]);
+  let truck=$derived(job.toLowerCase().includes('дальноб'));
+  let ready=$derived(config.slots.some(slot=>slot.track&&slot.region)||truck&&(config.delivery||!!config.reportRegion));
 
   async function status(initial=false){
     try{
-      const result=await api.farmCapture<CaptureStatus>('status');
-      if(initial){config=result.config;selectedSession=result.session||sessions[0]?.id||'';}
-      active=result.session??'';observations=result.status?.rows??[];
-      if(result.status?.error)error=result.status.error;
-      if(result.status?.trip?.error)error=result.status.trip.error;
+      const requested=job;
+      const result=await api.farmCapture<CaptureStatus>('status',{job:requested});
+      active=result.session??'';activeJob=result.activeJob??'';
+      if(initial&&requested===job){config=result.config;selectedSession=activeJob===job?active:jobSessions[0]?.id??'';dirty=false;}
+      observations=activeJob===job?result.status?.rows??[]:[];
+      if(activeJob===job&&result.status?.error)error=message(result.status.error);
+      if(truck&&activeJob===job&&result.status?.trip?.error)error=message(result.status.trip.error);
     }catch(cause){error=message(cause);}
   }
   onMount(()=>{
+    job=sessions[0]?.title??w.favoriteFarm??'';
     void status(true);
     const timer=setInterval(()=>{if(!document.hidden&&!busy)void status()},2000);
     return()=>clearInterval(timer);
@@ -86,7 +96,7 @@
   }
   async function save(){
     busy=true;error='';
-    try{await api.farmCapture('save',config);dirty=false;await status();}
+    try{await api.farmCapture('save',{...config,job});dirty=false;await status();}
     catch(cause){error=message(cause);}
     finally{busy=false;}
   }
@@ -101,6 +111,14 @@
 <section class="glass card capture-settings">
   <header class="between"><div><h2><ScanLine size={20}/> {t('captureTitle')}</h2><p class="muted">{t('captureDescription')}</p></div>
     {#if active}<span class="positive">{t('captureActive')}</span>{/if}</header>
+  <label for="capture-job">{t('captureJob')}</label>
+  <select id="capture-job" value={job} disabled={busy||dirty} onchange={event=>{job=event.currentTarget.value;error='';void status(true)}}>
+    <option value="">{t('select')}</option>
+    {#each farmJobs as group}<optgroup label={uiText(locale,group.label)}>{#each group.jobs as [name]}<option value={name}>{jobLabel(locale,name)}</option>{/each}</optgroup>{/each}
+    {#each customJobs as name}<option value={name}>{name}</option>{/each}
+  </select>
+  {#if job}
+  {#if !truck}<details class="capture-help"><summary>{t('captureJobLimited')}</summary><p class="muted">{t('captureJobHelp')}</p><button type="button" class="secondary" onclick={()=>api.farmSuggestion(job).catch(cause=>error=message(cause))}><Github size={16}/>{t('captureJobSuggest')}</button></details>{/if}
   <details class="disclosure" oninput={()=>dirty=true}>
     <summary>{t('captureConfigure')}</summary>
     <p class="muted">{t('capturePrivacy')}</p>
@@ -121,26 +139,27 @@
       {/each}
     </div>
     <div class="actions"><button class="secondary" disabled={config.slots.length>=2||config.slots.length>=w.accounts.length} onclick={addSlot}>{t('captureAddAccount')}</button></div>
-    <div class="row-detail">
+    {#if truck}<div class="row-detail">
       <h3>{t('captureTripReport')}</h3><p class="muted">{t('captureTripDescription')}</p>
       <div class="actions"><button class="secondary" disabled={busy} onclick={()=>chooseRegion('report')}>{t('captureSelectRegion')}</button>
         {#if config.reportRegion}<span class="muted">{config.reportRegion.width}×{config.reportRegion.height}</span><button class="text-button" onclick={()=>{config.reportRegion=null;dirty=true;}}>{t('captureRemoveRegion')}</button>{/if}
       </div>
     </div>
-    <label class="switch-row"><span>{t('captureDelivery')}</span><input type="checkbox" role="switch" bind:checked={config.delivery} onchange={()=>dirty=true}/></label>
+    <label class="switch-row"><span>{t('captureDelivery')}</span><input type="checkbox" role="switch" bind:checked={config.delivery} onchange={()=>dirty=true}/></label>{/if}
     <div class="field-line"><label for="capture-interval">{t('captureInterval')}</label><input id="capture-interval" type="number" min="3" max="30" bind:value={config.interval}/></div>
     <div class="field-line"><label for="capture-limit">{t('captureLimit')}</label><input id="capture-limit" type="number" min="1" max="100000000" bind:value={config.maxDelta}/></div>
-    <button class="primary" disabled={busy||!dirty||config.slots.some(slot=>!slot.region||!slot.account)} onclick={save}>{t('save')}</button>
+    <div class="actions"><button class="primary" disabled={busy||!dirty||config.slots.some(slot=>!slot.region||!slot.account)} onclick={save}>{t('save')}</button>{#if dirty}<button class="secondary" disabled={busy} onclick={()=>status(true)}>{t('cancel')}</button>{/if}</div>
   </details>
   {#if active}
     <div class="actions"><button class="secondary" disabled={busy} onclick={()=>enable('')}>{t('captureStop')}</button></div>
   {:else}
     <div class="field-line">
       <label for="capture-session">{t('captureSession')}</label><select id="capture-session" bind:value={selectedSession}>
-        <option value="">{t('select')}</option>{#each sessions as session}<option value={session.id}>{jobLabel(locale,session.title)}</option>{/each}
+        <option value="">{t('select')}</option>{#each jobSessions as session}<option value={session.id}>{jobLabel(locale,session.title)}</option>{/each}
       </select>
-      <button class="primary" disabled={busy||dirty||!selectedSession||(!config.slots.length&&!config.reportRegion&&!config.delivery)} onclick={()=>enable(selectedSession)}>{t('captureStart')}</button>
+      <button class="primary" disabled={busy||dirty||!selectedSession||!ready} onclick={()=>enable(selectedSession)}>{t('captureStart')}</button>
     </div>
+  {/if}
   {/if}
   {#if observations.length}<div class="stack">
     {#each observations as row}

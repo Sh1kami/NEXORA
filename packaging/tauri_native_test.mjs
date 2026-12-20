@@ -480,6 +480,34 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     for(const strength of [0,1,2,5,12,20,48,100,0,1,0])await radius(strength);
     await assert.rejects(radius(101));
     console.log('WebView2 applies the imported optical displacement filter; native host backdrop accepted Gaussian blur strengths and disabled at zero');
+  }else if(mode==='rc11-farm-and-rules'){
+    await onboard('NEXORA_QA_RC11');
+    const account=(await command('workspace')).accounts[0].id;
+    const settings={slots:[{account,region:{x:0,y:0,width:40,height:20},track:true}],interval:3,maxDelta:1000000,delivery:true,reportRegion:null};
+    await command('farm_capture',{name:'save',data:{...settings,job:'Дальнобойщик'}});
+    await command('farm_capture',{name:'save',data:{...settings,job:'Таксист',interval:7}});
+    const truck=await command('farm_capture',{name:'status',data:{job:'Дальнобойщик'}});
+    const taxi=await command('farm_capture',{name:'status',data:{job:'Таксист'}});
+    assert.equal(truck.config.delivery,true);assert.equal(taxi.config.delivery,false);assert.equal(taxi.config.interval,7);assert.equal(truck.config.interval,3);
+    const chapter=await command('legal',{name:'search',data:{query:'дк 1',scope:'ic'}});
+    assert.ok(chapter.some(item=>item.section==='ДК · 1.1')&&chapter.some(item=>item.section==='ДК · 1.2'));
+    const exact=await command('assistant',{name:'ask',data:{provider:'local',question:'Может ли госник кафать по ДК 2.2, если я рубил дерево?'}});
+    assert.equal(exact.verdict,'no');assert.ok(exact.sources.some(item=>item.section==='ДК · 2.2'));
+    const unknown=await command('assistant',{name:'ask',data:{provider:'local',question:'Меня кафают по 1.12 УК за то, что я рубил дерево'}});
+    assert.equal(unknown.verdict,'uncertain');assert.ok(unknown.missingReference);
+    const widgetEvent=context.waitForEvent('page');
+    await action('farm-start',{account,title:'Дальнобойщик',showWidget:true,autoCapture:false});
+    const widget=await widgetEvent;
+    await widget.locator('.farm-widget-controls').waitFor();
+    const collapsed=await widget.evaluate(()=>innerHeight);
+    assert.ok(collapsed<=130);
+    await widget.locator('.overlay').dispatchEvent('pointerenter');
+    await widget.waitForFunction(before=>innerHeight>=before+40,collapsed);
+    await widget.locator('.widget-controls-visible').waitFor();
+    await widget.screenshot({path:resolve(output,'farm-widget-expanded.png'),animations:'disabled',omitBackground:true});
+    await widget.locator('.overlay').dispatchEvent('pointerleave');
+    await widget.waitForFunction(before=>Math.abs(innerHeight-before)<2,collapsed);
+    await widget.screenshot({path:resolve(output,'farm-widget-collapsed.png'),animations:'disabled',omitBackground:true});
   }else if(mode==='auxiliary'){
     await onboard('NEXORA_QA_Windows');
     const {accounts}=await command('workspace');
@@ -499,8 +527,8 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByLabel('Размер виджета').selectOption('1.3');
     await widget.waitForFunction(before=>innerWidth>=before.width*1.25&&innerHeight>=before.height*1.25,sizeBefore);
     await page.getByLabel('Непрозрачность',{exact:true}).fill('80');
-    await widget.locator('.widget-dark-text').waitFor();
-    await capture(widget,'window-balance-dark-text');
+    await widget.locator('.widget-low-opacity').waitFor();
+    await capture(widget,'window-balance-low-opacity');
     await page.getByRole('checkbox',{name:'Фон виджета'}).uncheck();
     await page.getByRole('checkbox',{name:'Обводка без фона'}).check();
     await widget.locator('.widget-outline-only').waitFor();

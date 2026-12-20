@@ -520,7 +520,7 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
         }
         "farm-start" => {
             let capture=data["autoCapture"].as_bool()==Some(true);
-            if capture&&!super::farm_capture::hud_configured(ledger,server)?{return Err("Сначала настройте автоучёт HUD в разделе Фарм".into());}
+            if capture&&!super::farm_capture::hud_configured(ledger,server,title)?{return Err("Сначала настройте автоучёт HUD в разделе Фарм".into());}
             if data["favorite"].as_bool() == Some(true) {
                 if title.is_empty() || title.chars().count() > 128 { return Err("Проверьте название работы".into()); }
                 ledger.set_local_setting("favorite_farm", title).map_err(err)?;

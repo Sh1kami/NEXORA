@@ -563,13 +563,17 @@ fn search_scoped(db:&Connection,server:&str,query:&str,favorites:bool,limit:usiz
         _ => (query,title),
     };
     if let Some(section) = article_number(query) {
+        let scope_clause="retired=0 AND (server='' OR server=?2) AND (?3=0 OR favorite=1)
+             AND (?5=0 OR (?5=1 AND server='') OR (?5=2 AND server=?2)) AND (?6='' OR title=?6)";
+        let exact_clause="(rtrim(trim(section),'.')=?1 OR rtrim(trim(section),'.') LIKE '% · '||?1)";
+        let exact_count: i64 = db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM documents WHERE {scope_clause} AND {exact_clause})"),
+            params![section,server,favorites,limit,scope,title],|row|row.get(0)).map_err(err)?;
+        let number_clause=if exact_count!=0||title.is_empty(){exact_clause}else{
+            "(rtrim(trim(section),'.') LIKE ?1||'.%' OR rtrim(trim(section),'.') LIKE '% · '||?1||'.%')"
+        };
         let mut statement = db
-            .prepare(
-                "SELECT id,server,title,section,source,substr(text,1,300),favorite FROM documents
-             WHERE retired=0 AND (rtrim(trim(section),'.')=?1 OR rtrim(trim(section),'.') LIKE '% · '||?1) AND (server='' OR server=?2) AND (?3=0 OR favorite=1)
-             AND (?5=0 OR (?5=1 AND server='') OR (?5=2 AND server=?2)) AND (?6='' OR title=?6)
-             ORDER BY server<>?2,title,id LIMIT ?4 OFFSET ?7",
-            )
+            .prepare(&format!("SELECT id,server,title,section,source,substr(text,1,300),favorite FROM documents
+             WHERE {scope_clause} AND {number_clause} ORDER BY server<>?2,title,id LIMIT ?4 OFFSET ?7"))
             .map_err(err)?;
         let rows = statement
             .query_map(params![section, server, favorites, limit,scope,title,offset], row)
@@ -783,6 +787,9 @@ fn index_preserves_history_and_server_boundaries() -> Result<()> {
             game[0].id
         );
         assert!(search(&db, "Phoenix", "12", false, 10)?.is_empty());
+        import(&mut db,vec![Document{server:"Phoenix".into(),title:"Дорожный кодекс".into(),section:"ДК · 987.1".into(),source:SOURCES[0].2.into(),text:"Тест раздела".into()}])?;
+        assert!(search(&db,"Phoenix","дк 987",false,10)?.iter().any(|item|item.section=="ДК · 987.1"));
+        assert!(search(&db,"Denver","дк 987",false,10)?.is_empty());
         assert!(document(&db, "Denver", game[0].id).is_err());
         import(&mut db, vec![create("Phoenix", "Парковка разрешена")])?;
         assert!(document(&db, "Phoenix", game[0].id)?

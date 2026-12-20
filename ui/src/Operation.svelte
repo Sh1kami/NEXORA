@@ -26,6 +26,10 @@
     queueMicrotask(()=>dialog.querySelector<HTMLElement>("input:not([type=checkbox]),select,textarea")?.focus());
   });
   function change() {quoted=null;impacts=null;error=''}
+  async function chooseFarmJob(job:string){
+    values.title=job;values.autoCapture=false;change();
+    if(job){try{const status=await api.farmCapture<{ready:boolean}>('status',{job});if(values.title===job)values.autoCapture=status.ready;}catch(cause){error=message(cause)}}
+  }
   function choosePhoto(file?:File){
     if(!file){photoFile=null;return;}
     if(file.size>16*1024*1024||!['image/jpeg','image/png','image/webp'].includes(file.type)){
@@ -141,11 +145,11 @@
       <label for={fieldId}>{t(field.label)}</label>
       {#if field.type==='farm-job'}
         <select id={fieldId} required value={customJob?'__custom':String(values[field.key]??'')}
-          onchange={(event)=>{customJob=event.currentTarget.value==='__custom';values[field.key]=customJob?'':event.currentTarget.value;change()}}>
+          onchange={(event)=>{customJob=event.currentTarget.value==='__custom';void chooseFarmJob(customJob?'':event.currentTarget.value)}}>
           <option value="" disabled>{t('Выберите')}</option>
           {#each farmJobs as group}
             <optgroup label={t(group.label)}>
-              {#each group.jobs as [name,level]}<option value={name}>{t(name)} · {t('Уровень')} {level}</option>{/each}
+              {#each group.jobs as [name]}<option value={name}>{t(name)}</option>{/each}
             </optgroup>
           {/each}
           <option value="__custom">{t('Другая работа')}</option>

@@ -12,8 +12,14 @@ function Find-Control([string]$Name,[string]$Type='') {
   }
 }
 function Invoke-Button([string]$Name) {
-  $element=Find-Control $Name 'Button'
+  $ready=[DateTime]::UtcNow.AddSeconds(25)
+  do {
+    $element=Find-Control $Name 'Button'
+    if($element -and $element.Current.IsEnabled){break}
+    Start-Sleep -Milliseconds 300
+  } while([DateTime]::UtcNow -lt $ready)
   if(!$element -or !$element.Current.IsEnabled){throw "Button unavailable: $Name"}
+  try{$element.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()}catch{}
   $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 $cases=Get-Content -Raw (Join-Path $PSScriptRoot 'assistant_eval_cases.json')|ConvertFrom-Json
@@ -25,14 +31,20 @@ foreach($case in $cases){
     if(!$case.followup -and (Find-Control 'Очистить диалог' 'Button')){Invoke-Button 'Очистить диалог';Start-Sleep -Milliseconds 400}
     $edit=Find-Control 'Задать вопрос' 'Edit'
     if(!$edit){throw 'Question input unavailable'}
+    try{$edit.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()}catch{}
     $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($case.question)
     Invoke-Button 'Задать вопрос'
     Start-Sleep -Milliseconds 800
     $deadline=[DateTime]::UtcNow.AddSeconds(160)
+    $idleSince=$null
     do{
       $answer=Find-Control 'Ответ помощника'
       $button=Find-Control 'Задать вопрос' 'Button'
       if($answer -and $button -and $button.Current.IsEnabled){break}
+      if($button -and $button.Current.IsEnabled){
+        if(!$idleSince){$idleSince=[DateTime]::UtcNow}
+        elseif(([DateTime]::UtcNow-$idleSince).TotalSeconds -gt 4){throw 'Assistant returned to idle without displaying a result'}
+      } else {$idleSince=$null}
       Start-Sleep -Milliseconds 400
     }while([DateTime]::UtcNow -lt $deadline)
     if(!$answer){throw 'Assistant did not display an answer'}

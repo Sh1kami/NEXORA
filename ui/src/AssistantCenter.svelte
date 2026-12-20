@@ -6,7 +6,7 @@
   import VoiceInput from './VoiceInput.svelte';
   type Setup={ram:number;vram?:number;threads:number;running:boolean;cloud:boolean;cloudAuthenticated:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;managedBackend:boolean;backends:Record<string,string>;models:{id:string;gb:number;min:number;installed:boolean;bytes?:number|null}[]};
   type Quota={limit:number;remaining:number;reserved:number;used?:number;cost:number;resetsAt:string;available?:boolean};
-  type Answer={answer:string|null;reference?:boolean;definition?:boolean;general?:boolean;guidance?:string|null;sources:{id:number;title:string;section:string;source:string}[]};
+  type Answer={answer:string|null;reference?:boolean;definition?:boolean;general?:boolean;guidance?:string|null;verdict?:'yes'|'no'|'uncertain'|null;missingReference?:string;sources:{id:number;title:string;section:string;source:string}[]};
   type Turn={question:string;result:Answer};
   type ModelTest={ok:boolean;loadMs:number|null;contextMs:number|null;firstTokenMs:number|null;elapsedMs:number;tokensPerSecond:number|null};
   let {locale,game,compact=false,voiceOnOpen=false}: {locale:Locale;game:boolean;compact?:boolean;voiceOnOpen?:boolean}=$props();
@@ -52,10 +52,17 @@
   let modelTest=$state<ModelTest|null>(null);
   let selected=$derived(setup?.models.find(entry=>entry.id===model));
   let gameAllowsAnswer=$derived(!game||(setup?.lowGame&&model==='qwen2.5:1.5b'));
-  let canAsk=$derived(provider==='local'?!!(gameAllowsAnswer&&selected?.installed):!!(setup?.cloudAuthenticated&&consent&&quota?.available&&quota.remaining>=quota.cost));
+  let articleLookup=$derived(/^(?:(?:дк|ук|пк|гк|акш[сs]|ткш[сs])\s+\d+(?:\.\d+)*|\d+(?:\.\d+)*\s+(?:дк|ук|пк|гк|акш[сs]|ткш[сs]))(?:\s+что\s+это)?[.?]?$/i.test(question.trim()));
+  let offlineLookup=$derived(articleLookup||/^(?:что такое|что означает|объясни|what is|define)\s+(?:нрп|нрд|мг|mg|nrp|nrd|nonrp|metagaming)[.?]?$/i.test(question.trim()));
+  let canAsk=$derived(provider==='local'?!!(offlineLookup||gameAllowsAnswer&&selected?.installed):!!(setup?.cloudAuthenticated&&consent&&quota?.available&&quota.remaining>=quota.cost));
   async function loadHistory(next=provider){const previous=await api.assistant<Turn[]>('history',{provider:next});if(provider===next){history=previous;answer=previous.at(-1)?.result??null;}}
   async function changeProvider(next:string){provider=next;consent=false;answer=null;history=[];try{await loadHistory(next);}catch(cause){error=message(cause);}}
   async function clearHistory(){try{history=await api.assistant<Turn[]>('clear_history',{provider});answer=null;question='';}catch(cause){error=message(cause);}}
+  async function permitLightModel(){
+    busy=true;error='';
+    try{model='qwen2.5:1.5b';await api.assistant('select_model',{model});await api.assistant('load_options',{lowGame:true});await refresh();}
+    catch(cause){error=message(cause)}finally{busy=false;}
+  }
   function speak(text:string){
     if(!voiceAnswers||!('speechSynthesis' in window))return;
     const voice=speechSynthesis.getVoices().find(item=>item.localService&&item.lang.toLowerCase().startsWith(locale));
@@ -191,7 +198,8 @@
     {#each history as turn,index (index)}<div class="ai-turn"><strong>{turn.question}</strong><p>{turn.result.answer??turn.result.guidance??t('noEvidence')}</p></div>{/each}
     </details><button type="button" class="text-button" disabled={busy||voiceBusy} onclick={clearHistory}>{t('aiClearConversation')}</button>{/if}
   {#if setup?.cloud&&!setup.cloudAuthenticated}<p class="muted">{t('aiGoogleRequired')}</p>{/if}
-  {#if compact&&setup&&provider==='local'&&!selected?.installed}<p class="muted">{t('aiModelRequired')}</p>{/if}
+  {#if setup&&provider==='local'&&!selected?.installed&&!offlineLookup}<p class="muted">{t('aiModelRequired')}</p>{/if}
+  {#if provider==='local'&&game&&!gameAllowsAnswer&&!offlineLookup}<div class="notice"><p>{t('aiGamePaused')}</p>{#if setup?.models.some(item=>item.id==='qwen2.5:1.5b'&&item.installed)}<button type="button" class="secondary" disabled={busy} onclick={permitLightModel}>{t('aiPermitLight')}</button>{/if}</div>{/if}
   <label>{t('ask')}<textarea bind:value={question} placeholder={t('aiQuestionExample')} minlength="3" maxlength="1500" required></textarea></label>
   <VoiceInput {locale} {game} disabled={busy} autoStart={voiceOnOpen} onBusy={value=>voiceBusy=value} onText={voiceText}/>
   <label class="switch-row"><span>{t('voiceAutoSend')}</span><input type="checkbox" role="switch" bind:checked={autoVoice} onchange={()=>localStorage.setItem('nexora-auto-voice',autoVoice?'1':'0')}/></label>
@@ -202,9 +210,11 @@
 {#if error}<p class="notice error" role="alert">{error}</p>{/if}
 {#if answer}
   <section class="glass card legal-article" aria-label={t('aiAnswer')} aria-live="polite">
+    {#if answer.verdict}<h2 class:positive={answer.verdict==='yes'} class:negative={answer.verdict==='no'}>{t(answer.verdict==='yes'?'aiVerdictYes':answer.verdict==='no'?'aiVerdictNo':'aiVerdictUncertain')}</h2>{/if}
     {#if answer.reference}<h2>{t('aiDirectArticle')}</h2>{/if}
     {#if answer.general}<p class="muted">{t('aiGeneralAnswer')}</p>{/if}
     <p>{answer.answer??t('noEvidence')}</p>
+    {#if answer.missingReference}<p class="muted">{t('aiMissingArticle')} · {answer.missingReference}</p>{/if}
     {#if answer.guidance}<p class="muted">{t('aiGeneralAnswer')}</p><p>{answer.guidance}</p>{/if}
     {#if answer.definition}<p class="muted">{t('aiDefinitionNote')}</p>{/if}
     {#if !answer.answer&&answer.sources.length}<p class="muted">{t('aiRelatedRules')}</p>{/if}
