@@ -248,12 +248,17 @@ impl Ledger {
         title: &str,
         now: i64,
     ) -> Result<String> {
+        self.start_farm_with_capture(server,account,title,now,false)
+    }
+
+    pub fn start_farm_with_capture(&mut self,server:&str,account:&str,title:&str,now:i64,capture:bool)->Result<String>{
         let title = title.trim();
         if title.is_empty() || title.chars().count() > 128 || now < 0 {
             return Err(Error::InvalidEntry);
         }
         let id = Uuid::new_v4().to_string();
-        let inserted = self.db.execute(
+        let tx=self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let inserted = tx.execute(
             "INSERT INTO farm_sessions(id,server,title,account,started,transition_at,initial_balance)
              SELECT ?1,server,?2,id,?3,?3,balance FROM accounts
              WHERE server=?4 AND id=?5 AND archived=0",
@@ -262,6 +267,12 @@ impl Ledger {
         if inserted == 0 {
             return Err(Error::AccountUnavailable);
         }
+        if capture{
+            for (key,value) in [("farm_capture_session",id.clone()),("farm_capture_generation",Uuid::new_v4().to_string())]{
+                tx.execute("INSERT INTO local_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value])?;
+            }
+        }
+        tx.commit()?;
         Ok(id)
     }
 
@@ -563,6 +574,17 @@ mod tests {
         assert_eq!(ledger.farm_sessions("A", 8)?[0].net, 40);
         ledger.change_farm_state("A", &session, FarmState::Paused, 9, None)?;
         assert!(observe(&mut ledger, 10_065, 10, false).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_hud_session_is_started_atomically_for_any_job()->Result<()> {
+        let mut ledger=Ledger::open(":memory:")?;
+        let account=ledger.create_account("A","Cash",true)?;
+        let farm=ledger.start_farm_with_capture("A",&account,"Почтальон",1,true)?;
+        assert_eq!(ledger.local_setting("farm_capture_session")?.as_deref(),Some(farm.as_str()));
+        assert!(ledger.start_farm_with_capture("A","missing","Рыбак",2,true).is_err());
+        assert_eq!(ledger.local_setting("farm_capture_session")?.as_deref(),Some(farm.as_str()));
         Ok(())
     }
 

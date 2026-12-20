@@ -4,7 +4,7 @@
   import { api, message } from './api';
   import { tr, type Locale } from './i18n';
   import VoiceInput from './VoiceInput.svelte';
-  type Setup={ram:number;vram?:number;threads:number;running:boolean;cloud:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;managedBackend:boolean;backends:Record<string,string>;models:{id:string;gb:number;min:number;installed:boolean}[]};
+  type Setup={ram:number;vram?:number;threads:number;running:boolean;cloud:boolean;cloudAuthenticated:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;managedBackend:boolean;backends:Record<string,string>;models:{id:string;gb:number;min:number;installed:boolean}[]};
   type Quota={limit:number;remaining:number;reserved:number;used?:number;cost:number;resetsAt:string;available?:boolean};
   type Answer={answer:string|null;reference?:boolean;definition?:boolean;sources:{id:number;title:string;section:string;source:string}[]};
   type ModelTest={ok:boolean;loadMs:number|null;contextMs:number|null;firstTokenMs:number|null;elapsedMs:number;tokensPerSecond:number|null};
@@ -162,12 +162,13 @@
 <form class="glass card" onsubmit={event=>{event.preventDefault();void command('ask')}}>
   <div class="segment" role="group" aria-label="NEXORA AI">
     <button type="button" class:active={provider==='local'} disabled={busy} onclick={()=>{provider='local';consent=false}}>{t('local')}</button>
-    <button type="button" class:active={provider==='cloud'} disabled={busy||quota?.available!==true} onclick={()=>provider='cloud'}>{t('cloud')}</button>
+    <button type="button" class:active={provider==='cloud'} disabled={busy||!setup?.cloudAuthenticated||quota?.available!==true} onclick={()=>provider='cloud'}>{t('cloud')}</button>
   </div>
+  {#if setup?.cloud&&!setup.cloudAuthenticated}<p class="muted">{t('aiGoogleRequired')}</p>{/if}
   <label>{t('ask')}<textarea bind:value={question} minlength="3" maxlength="650" required></textarea></label>
   <VoiceInput {locale} {game} disabled={busy} onBusy={value=>voiceBusy=value} onText={text=>question=Array.from([question.trim(),text].filter(Boolean).join(' ')).slice(0,650).join('')}/>
   {#if provider==='cloud'}<label class="switch-row ai-consent"><span>{t('consent')}</span><input type="checkbox" role="switch" bind:checked={consent}/></label>{/if}
-  <button class="primary" disabled={busy||voiceBusy||(provider==='local'?(!gameAllowsAnswer||!selected?.installed):(!consent||!quota||quota.available!==true||quota.remaining<quota.cost))}>{busy?t('loading'):t('ask')}</button>
+  <button class="primary" disabled={busy||voiceBusy||(provider==='local'?(!gameAllowsAnswer||!selected?.installed):(!setup?.cloudAuthenticated||!consent||!quota||quota.available!==true||quota.remaining<quota.cost))}>{busy?t('loading'):t('ask')}</button>
 </form>
 {#if error}<p class="notice error" role="alert">{error}</p>{/if}
 {#if answer}
@@ -181,7 +182,7 @@
 {/if}
 <dialog class="dialog glass legal-article" bind:this={sourceDialog} onclose={()=>sourceArticle=null}>
   {#if sourceArticle}<article><header class="dialog-header"><h2>{sourceArticle.title} {sourceArticle.section}</h2><button class="secondary" onclick={()=>sourceDialog?.close()}>{t('close')}</button></header>
-    <p class="muted">{sourceArticle.server||t('rulesOoc')}{#if sourceEdition} · {t('rulesSnapshot')} {sourceEdition}{/if}</p>
+    <p class="muted">{sourceArticle.server||t('rulesOoc')}{#if sourceEdition&&sourceArticle.source==='https://forum.majestic-rp.ru/'} · {t('rulesSnapshot')} {sourceEdition}{/if}</p>
     <p>{sourceArticle.text}</p>
     {#if sourceArticle.source==='https://forum.majestic-rp.ru/'}<p class="muted">{t('aiArchiveOrigin')}</p>{/if}
     <button class="text-button" onclick={()=>sourceArticle&&openSource(sourceArticle.source)}>{t(sourceArticle.source==='https://forum.majestic-rp.ru/'?'aiForumHome':'aiOriginalSource')}</button></article>{/if}

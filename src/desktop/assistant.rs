@@ -205,6 +205,9 @@ pub async fn assistant(
                 let cpu_only = setting(&ledger,"ai_compute")?.as_deref()==Some("cpu");
                 let recommended=recommended_model(ram,vram,cpu_only);
                 let low_game = setting(&ledger,"ai_game_policy")?.as_deref()==Some("low");
+                let cloud_authenticated=setting(&ledger,"cloud_disabled")?.as_deref()!=Some("1")
+                    &&ledger.cloud_profile().map_err(err)?.is_some_and(|profile|profile.owner.is_some())
+                    &&setting(&ledger,"google_drive_refresh")?.is_some_and(|value|!value.is_empty());
                 #[cfg(windows)]
                 let managed=super::ollama_backend::installed().is_some();
                 #[cfg(not(windows))]
@@ -213,7 +216,7 @@ pub async fn assistant(
                     setting(&ledger,&format!("ai_backend_v2/{model}")).ok().flatten().map(|backend|(*model,backend))
                 }).collect::<std::collections::BTreeMap<_,_>>();
                 Ok(json!({"ram":ram,"vram":vram,"threads":std::thread::available_parallelism().map_or(1,usize::from),
-                    "running":models.is_ok()||managed,"game":game,"cloud":cloud().is_some(),"recommended":recommended,"saved":saved,
+                    "running":models.is_ok()||managed,"game":game,"cloud":cloud().is_some(),"cloudAuthenticated":cloud_authenticated,"recommended":recommended,"saved":saved,
                     "freeGiB":model_disk_free_gib(),"cpuOnly":cpu_only,"lowGame":low_game,"managedBackend":managed,"backends":backends,
                     "models":MODELS.iter().map(|(id,gb,min)|json!({"id":id,"gb":gb,"min":min,
                       "installed":installed.is_some_and(|list|list.iter().any(|entry|entry["name"]==*id))
@@ -262,6 +265,15 @@ pub async fn assistant(
             "quota" => {
                 let base = cloud().ok_or("Облачный ИИ ожидает настройки")?;
                 read_json(client(10,false)?.get(base.join("quota").map_err(err)?).send().map_err(err)?)
+            }
+            "services" => {
+                let endpoint=super::endpoint(&open(&state.path)?)?;
+                let (storage,ai)=std::thread::scope(|scope|{
+                    let storage=scope.spawn(||endpoint.as_deref().map(|url|nexora::cloud::Api::new(url).and_then(|api|api.health_details()).is_ok_and(|status|status["initialized"]==true&&status["image_storage_initialized"]==true&&status["ai_profile_grants"]==true)));
+                    let ai=scope.spawn(||cloud().map(|base|client(8,false).and_then(|client|read_json(client.get(base.join("quota").map_err(err)?).send().map_err(err)?)).is_ok_and(|value|value["available"]==true)));
+                    (storage.join().unwrap_or(Some(false)),ai.join().unwrap_or(Some(false)))
+                });
+                Ok(json!({"storage":storage,"ai":ai}))
             }
             "pull" => {
                 let _job = LOCAL_JOB.try_lock().map_err(|_|"Локальный ИИ уже занят")?;
@@ -367,6 +379,13 @@ pub async fn assistant(
                     return Err("Введите от 3 до 650 символов".into());
                 }
                 let ledger = open(&state.path)?;
+                if provider=="cloud"{
+                    if setting(&ledger,"cloud_disabled")?.as_deref()==Some("1")||!ledger.cloud_profile().map_err(err)?.is_some_and(|profile|profile.owner.is_some()){
+                        return Err("Подключите облачный профиль NEXORA через Google".into());
+                    }
+                    let _guard=state.cloud.lock().map_err(err)?;
+                    super::google_drive::ensure_identity_token(&ledger)?;
+                }
                 let low_game = setting(&ledger,"ai_game_policy")?.as_deref()==Some("low");
                 let cpu_only = setting(&ledger,"ai_compute")?.as_deref()==Some("cpu");
                 if provider=="local" && game && (!low_game || model!=MODELS[0].0) {

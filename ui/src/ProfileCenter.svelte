@@ -101,11 +101,11 @@
     {#if toast}<p role="status">{toast}</p>{/if}
   </section>
   <section class="glass card">
-    <label>{t('language')}
-      <select value={locale} onchange={event=>saveLocale(event.currentTarget.value as Locale)}>
+    <div class="field-line"><label for="profile-language">{t('language')}</label>
+      <select id="profile-language" value={locale} onchange={event=>saveLocale(event.currentTarget.value as Locale)}>
         {#each Object.entries(languages) as [code,name] (code)}<option value={code}>{name}</option>{/each}
       </select>
-    </label>
+    </div>
   </section>
 {/if}
 {#if error}<p class="notice error" role="alert">{error}</p>{/if}

@@ -147,6 +147,9 @@ pub async fn cloud(
                 let value=get("endpoint").trim();
                 if !value.is_empty() {
                     let url=nexora::cloud::parse_endpoint(value).map_err(err)?;
+                    if option_env!("NEXORA_ALLOW_QA_ENDPOINT_OVERRIDE")!=Some("1")&&!option_env!("NEXORA_CLOUD_ENDPOINT").is_some_and(|configured|configured.trim()==url.as_str()){
+                        return Err("Адрес облака задаётся при сборке NEXORA".into());
+                    }
                     if ledger.cloud_profile().map_err(err)?.is_some() { ledger.change_cloud_endpoint(url.as_str()).map_err(err)?; }
                     ledger.set_local_setting("cloud_endpoint_override",url.as_str()).map_err(err)?;
                 } else {

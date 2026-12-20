@@ -4,14 +4,15 @@
   import { Cloud, Database, ExternalLink, Gamepad2, KeyRound, LayoutGrid, Settings2, Shield, X } from 'lucide-svelte';
   import { api, message, money, servers, type Workspace } from './api';
   import UpdatePanel from './UpdatePanel.svelte';
-  import { tr, type Locale } from './i18n';
+  import { languages, tr, type Locale } from './i18n';
   import { uiText } from './ui-text';
   import { applyAppearance, backdropStrength, customColors, palettes } from './appearance';
 
   type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null;background:boolean;outline:boolean;blur:number|null};
   type CloudInfo={available:boolean;enabled:boolean;connected:boolean;staged:boolean;endpoint:string|null;status:{pending:number;conflicts:number};conflicts:{entity:string;id:string;local:string;remote:string}[];stockRejections:[string,string,number][]};
-  let { page,w,refresh,locale }: {page:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale}=$props();
+  let { page,w,refresh,locale,saveLocale }: {page:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale;saveLocale:(next:Locale)=>Promise<void>}=$props();
   const ui=(text:string)=>uiText(locale,text);
+  const t=(key:string)=>tr(locale,key);
   const widgetTitles=['Баланс','Выбранная цель','Фарм','Перекуп','Цель','Доходы и расходы','Заработок в час','Игроки','Рейтинги','График капитала'];
   const defaults=():Widget=>({enabled:false,pinned:true,passthrough:false,framed:false,opacity:244,zoom:1,size:[340,174],position:null,background:true,outline:false,blur:null});
   let widgets=$state<Widget[]>(widgetTitles.map(defaults));
@@ -20,10 +21,12 @@
   let google=$state<{available:boolean;connected:boolean}|null>(null);
   let server=$state('');
   let nickname=$state('');
-  let endpoint=$state('');
   let busy=$state(false);
   let error=$state('');
   let status=$state('');
+  let statusTimer:ReturnType<typeof setTimeout>|undefined;
+  let googleLoginRequest=$state<string|null>(null);
+  let googleCancelling=$state(false);
   let recoveryCode=$state('');
   let update=$state<{version:string;notes:string;link:string}|null>(null);
   let exported=$state('');
@@ -48,7 +51,6 @@
   }
   async function cloudInfo(){
     info=await api.cloud<CloudInfo>('status');
-    endpoint=info.endpoint??'';
   }
   onMount(()=>{
     server=w.server;
@@ -57,11 +59,11 @@
     if(page==='settings') void cloudInfo().then(loadVisibility).catch(cause=>error=message(cause));
     if(page==='settings') void googleStatus().catch(()=>{});
     const listener=page==='widgets'?listen('nexora-widgets-changed',()=>void preferences().catch(cause=>error=message(cause))):null;
-    return ()=>{void listener?.then(stop=>stop()).catch(()=>{});if(backdropFrame)cancelAnimationFrame(backdropFrame);};
+    return ()=>{void listener?.then(stop=>stop()).catch(()=>{});if(backdropFrame)cancelAnimationFrame(backdropFrame);if(statusTimer)clearTimeout(statusTimer);};
   });
   async function run(job:()=>Promise<unknown>,caption='Настройки сохранены'){
-    error='';status='';busy=true;
-    try {const value=await job();status=ui(typeof value==='string'?value:caption);}catch(cause){error=message(cause)}finally{busy=false}
+    error='';status='';busy=true;if(statusTimer)clearTimeout(statusTimer);
+    try {const value=await job();if(statusTimer)clearTimeout(statusTimer);status=ui(typeof value==='string'?value:caption);statusTimer=setTimeout(()=>status='',5000);}catch(cause){error=message(cause)}finally{busy=false}
   }
   async function set(key:string,value:string|boolean){
     prefs[key]=value;
@@ -69,7 +71,7 @@
   }
   function appearance(key:string,value:string){
     applyAppearance({...prefs,[key]:value});
-    if(key==='ui_window_opacity'&&Number(value)<100&&prefs.ui_glass_system_blur==null){
+    if(key==='ui_window_opacity'&&Number(value)<100&&(prefs.ui_glass_system_blur==null||prefs.ui_glass_system_blur==='')){
       prefs.ui_glass_system_blur='1';prefs.ui_backdrop_strength='45';applyBackdrop();
       void run(async()=>{
         await api.action('preference',{key:'ui_window_opacity',value});
@@ -109,7 +111,7 @@
   async function drive(action:string,caption:string){
     await run(async()=>{
       try{
-        const result=await api.googleDrive<{backupError?:string;applied?:number;unchanged?:boolean}|null>(action);
+        const result=action==='connect'?await connectGoogle():await api.googleDrive<{backupError?:string;applied?:number;unchanged?:boolean}|null>(action);
         confirmRevoke=false;
         if(result?.backupError)return `Google подключён. Копия профиля ещё не сохранена. ${result.backupError}`;
         if(action==='pull-finances'){await refresh();return `${tr(locale,'driveApplied')} · ${result?.applied??0}`;}
@@ -117,6 +119,20 @@
       }
       finally{await googleStatus().catch(()=>{})}
     },caption);
+  }
+  async function connectGoogle(){
+    const request=crypto.randomUUID();googleLoginRequest=request;googleCancelling=false;
+    try{
+      const result=await api.googleDrive<{backupError?:string;applied?:number;unchanged?:boolean}|null>('connect',request);
+      if(googleCancelling)throw new Error(ui('Вход Google отменён'));
+      return result;
+    }finally{googleLoginRequest=null;googleCancelling=false;}
+  }
+  async function cancelGoogle(){
+    if(!googleLoginRequest||googleCancelling)return;
+    googleCancelling=true;
+    try{await api.googleDrive('cancel',googleLoginRequest);}
+    catch(cause){error=message(cause);googleCancelling=false;}
   }
   function confirmDeletion(kind:'purge-local'|'delete-account'){
     deletionKind=kind;
@@ -136,7 +152,7 @@
   }
   async function cloudTask(name:string, data:Record<string,unknown>={}){
     await run(async()=>{
-      if((name==='enable'||name==='restore')&&!google?.connected){await api.googleDrive('connect');await googleStatus();}
+      if((name==='enable'||name==='restore')&&!google?.connected){await connectGoogle();await googleStatus();}
       const result=await api.cloud(name,data);
       if(name==='recovery-export')exported=String(result);
       await cloudInfo();
@@ -205,6 +221,7 @@
   </section>
   <section class="glass card settings-card">
     <h2><LayoutGrid size={19}/> {ui("Внешний вид")}</h2>
+    <div class="field-line"><label for="settings-language">{t('language')}</label><select id="settings-language" value={locale} onchange={event=>saveLocale(event.currentTarget.value as Locale)}>{#each Object.entries(languages) as [code,label]}<option value={code}>{label}</option>{/each}</select></div>
     <div class="field-line"><label for="theme">{ui("Цветовая гамма")}</label><select id="theme" value={String(prefs.ui_theme??'violet')} onchange={(event)=>appearance('ui_theme',event.currentTarget.value)}>
       {#each Object.entries(palettes) as [id,label]}<option value={id}>{ui(label)}</option>{/each}</select></div>
     <div class="field-line"><label for="background">{ui("Фон окна")}</label><select id="background" value={String(prefs.ui_background??'gradient')} onchange={(event)=>appearance('ui_background',event.currentTarget.value)}>
@@ -247,11 +264,13 @@
       <option value="high">{ui("Высокое")}</option><option value="balanced">{ui("Сбалансированное")}</option><option value="minimal">{ui("Минимальное")}</option>
     </select></div>
     <div class="field-line"><label for="scale">{ui("Масштаб интерфейса")}</label><select id="scale" value={String(prefs.ui_zoom??'1')} onchange={(event)=>{document.documentElement.style.setProperty('--ui-scale',event.currentTarget.value);void set('ui_zoom',event.currentTarget.value)}}>
-      {#each ['0.85','1','1.15','1.3','1.5'] as scale}<option value={scale}>{Number(scale)*100}%</option>{/each}</select></div>
+      {#each ['0.85','1','1.15','1.3','1.5'] as scale}<option value={scale}>{Math.round(Number(scale)*100)}%</option>{/each}</select></div>
+    <button class="secondary" disabled={busy} onclick={()=>run(async()=>{await api.action('reset-appearance');await preferences();applyAppearance(prefs);applyBackdrop();},'Оформление сброшено')}>{ui('Сбросить настройки интерфейса')}</button>
   </section>
   <UpdatePanel {locale}/>
   <section class="glass card settings-card">
     <h2><Cloud size={19}/> {ui("Облачный профиль")}</h2>
+    {#if googleLoginRequest}<p role="status" class="muted">{t('googleWaiting')}</p><button class="secondary" disabled={googleCancelling} onclick={cancelGoogle}>{t(googleCancelling?'googleCancelling':'cancel')}</button>{/if}
     <p class="muted">{info?.connected&&info.enabled?ui("Профиль подключён"):info?.staged&&info.enabled?ui("Ожидает синхронизации"):info?.available?ui("Можно синхронизировать данные между компьютерами"):ui("Данные сохраняются локально")}</p>
     {#if info?.enabled&&info.staged}<p class="muted">{ui("Синхронизация выполняется при запуске, затем раз в минуту.")}</p>{/if}
     <div class="actions">
@@ -304,8 +323,6 @@
       <button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('csv'))}>{ui("Экспорт CSV")}</button>
       <button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('folder'),ui("Папка открыта"))}>{ui("Папка данных")} <ExternalLink size={15}/></button></div>
     <details class="disclosure"><summary>{ui("Расширенные технические настройки")}</summary>
-      <label for="endpoint">{ui("Адрес облачного API")}</label><div class="field-line"><input id="endpoint" type="url" bind:value={endpoint} placeholder={ui("Автоматическая настройка сборки")}/>
-        <button class="secondary" disabled={busy} onclick={()=>cloudTask('endpoint',{endpoint})}>{ui("Сохранить адрес")}</button></div>
       {#if info}<p class="muted">{ui("Очередь ·")} {info.status.pending} {ui("· Конфликты ·")} {info.status.conflicts}</p>
         {#each info.stockRejections as [id,description,value]}<div class="row-detail"><p>{description} · {money(value)}</p><button class="secondary" onclick={()=>cloudTask('dismiss-stock',{id})}>{ui("Отметить обработанной")}</button></div>{/each}
         {#each info.conflicts as conflict}<div class="row-detail"><p>{conflict.entity} · {conflict.id}</p>

@@ -1,4 +1,6 @@
 import { money, type Workspace, type Account, type Money, type Row, type Stock, type Goal, type Farm, type Trade, type Rental } from './api';
+import {uiText} from './ui-text';
+import type {Locale} from './i18n';
 
 export type Option={value:string;label:string};
 export type Field={key:string;label:string;type?:'number'|'date'|'check'|'textarea'|'farm-job';options?:Option[];value?:string|boolean;required?:boolean;half?:boolean;placeholder?:string};
@@ -7,6 +9,7 @@ export const farmJobs=[
   {label:'Нелегальные работы',jobs:[['Закладчик',4],['Сыщик',6],['Грабитель домов',7],['Угонщик',8]]}
 ] as const;
 export const isFarmJob=(name:string)=>farmJobs.some(group=>group.jobs.some(([job])=>job===name));
+export function jobLabel(locale:Locale,name:string){const canonical=name==='Автобусник'?'Водитель автобуса':name;return isFarmJob(canonical)?uiText(locale,canonical):name;}
 export type FormSpec={name:string;title:string;description?:string;fields:Field[];extra?:Field[];values?:Record<string,string|boolean>;submit?:string;danger?:boolean};
 const f=(key:string,label:string,opts:Partial<Field>={}):Field=>({key,label,...opts});
 const num=(key:string,label:string,opts:Partial<Field>={}):Field=>f(key,label,{type:'number',...opts});
@@ -73,6 +76,7 @@ export const createAccount=(item?:Account):FormSpec=>({name:item?'account-edit':
 export const startFarm=(w:Workspace):FormSpec=>({name:'farm-start',title:'Начать фарм',fields:[
   f('title','Работа',{type:'farm-job',value:w.favoriteFarm==='Автобусник'?'Водитель автобуса':w.favoriteFarm??''}),
   account(w),flag('favorite','Выбирать эту работу в следующий раз'),
+  ...(w.farmCaptureReady?[f('autoCapture','Автоучёт заработка по HUD',{type:'check',value:true})]:[]),
   f('showWidget','Отобразить виджет фарма',{type:'check',value:w.farmWidget??false})],submit:'Начать сессию'});
 export const finishFarm=(w:Workspace,item:Farm):FormSpec=>({name:'farm-state',title:'Завершить фарм',description:item.title,
   values:{id:item.id,state:'2',expected:formatted(w.accounts.find(a=>a.id===item.account)?.balance)},fields:[num('actual','Фактический остаток, $',{required:false})],
@@ -92,7 +96,10 @@ export const legacyTrade=(w:Workspace,mode:string,item?:Trade):FormSpec=>{
   return {name:'trade-'+mode,title:{add:'Индивидуальная покупка',sell:'Продать товар',expense:'Расход по сделке'}[mode]??'Сделка',values:{id:item?.id??''},
     fields:[...(mode==='add'?[f('title','Название')]:[]),num('amount','Сумма, $'),account(w)],extra:[date(),opt('category','Категория'),comment(),...(mode==='add'?[opt('seller','Продавец'),opt('sellerStatic','Static ID продавца')]:[])]};
 };
-export const rentalAsset=():FormSpec=>({name:'rental-asset',title:'Добавить имущество',fields:[f('title','Название'),num('amount','Стоимость, $',{value:'0'}),opt('category','Категория')]});
+const assetCategories=['Транспортное средство','Дом','Квартира','Гараж','Офис','Бизнес','Другое'];
+export const rentalAsset=(asset?:Workspace['assets'][number]['asset']):FormSpec=>({name:asset?'rental-asset-edit':'rental-asset',title:asset?'Изменить имущество':'Добавить имущество',
+  values:asset?{id:asset.id,title:asset.title,amount:String(asset.value),category:asset.category}:undefined,
+  fields:[f('title','Название'),num('amount','Стоимость, $',{value:'0'}),opt('category','Категория',{options:[...new Set([...assetCategories,asset?.category??''].filter(Boolean))].map(value=>({value,label:value}))})]});
 export const rentalStart=(id:string):FormSpec=>({name:'rental-start',title:'Новый договор',values:{id},
   fields:[f('renter','Арендатор'),opt('staticId','Static ID'),num('amount','Ставка, $'),num('period','Период, дней',{half:true,value:'7'}),num('days','Срок, дней',{half:true,value:'7'})],extra:[date()]});
 export const rentalExtend=(item:Rental):FormSpec=>({name:'rental-extend',title:'Продлить аренду',values:{id:item.id,due:String(item.due)},fields:[num('days','Дополнительные дни',{value:'7'})]});

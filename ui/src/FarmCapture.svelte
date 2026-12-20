@@ -3,6 +3,7 @@
   import {Camera, ScanLine, X} from 'lucide-svelte';
   import {api,message,money,type Workspace} from './api';
   import {tr,type Locale} from './i18n';
+  import {jobLabel} from './forms';
   type Region={x:number;y:number;width:number;height:number};
   type Slot={account:string;region:Region|null;track:boolean};
   type Config={slots:Slot[];interval:number;maxDelta:number;delivery:boolean;reportRegion:Region|null};
@@ -12,7 +13,7 @@
 
   let {w,locale}:{w:Workspace;locale:Locale}=$props();
   const t=(key:string)=>tr(locale,key);
-  let config=$state<Config>({slots:[],interval:5,maxDelta:1_000_000,delivery:false,reportRegion:null});
+  let config=$state<Config>({slots:[],interval:3,maxDelta:1_000_000,delivery:false,reportRegion:null});
   let active=$state('');
   let selectedSession=$state('');
   let observations=$state<Observation[]>([]);
@@ -136,7 +137,7 @@
   {:else}
     <div class="field-line">
       <label for="capture-session">{t('captureSession')}</label><select id="capture-session" bind:value={selectedSession}>
-        <option value="">{t('select')}</option>{#each sessions as session}<option value={session.id}>{session.title}</option>{/each}
+        <option value="">{t('select')}</option>{#each sessions as session}<option value={session.id}>{jobLabel(locale,session.title)}</option>{/each}
       </select>
       <button class="primary" disabled={busy||dirty||!selectedSession||(!config.slots.length&&!config.reportRegion&&!config.delivery)} onclick={()=>enable(selectedSession)}>{t('captureStart')}</button>
     </div>

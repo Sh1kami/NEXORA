@@ -41,7 +41,7 @@ pub fn show_auxiliary(window: &tauri::WebviewWindow) -> tauri::Result<()> {
         window.on_window_event(move |event| {
             if matches!(
                 event,
-                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
+                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. } | tauri::WindowEvent::Focused(_)
             ) {
                 apply_auxiliary_frame(&owned);
             }
@@ -64,7 +64,7 @@ pub fn show_auxiliary(window: &tauri::WebviewWindow) -> tauri::Result<()> {
 #[cfg(windows)]
 const FRAME: u32 = {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+    WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME
 };
 
 #[cfg(windows)]
@@ -78,7 +78,7 @@ unsafe extern "system" fn frameless_style(
 ) -> isize {
     use windows_sys::Win32::UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass},
-        WindowsAndMessaging::{GWL_STYLE, STYLESTRUCT, WM_NCDESTROY, WM_STYLECHANGING},
+        WindowsAndMessaging::{GWL_STYLE, STYLESTRUCT, WM_NCDESTROY, WM_STYLECHANGING,WM_NCCALCSIZE,WM_NCPAINT,WM_NCACTIVATE},
     };
     if message == WM_STYLECHANGING && (wparam as i32) == GWL_STYLE && lparam != 0 {
         (*(lparam as *mut STYLESTRUCT)).styleNew &= !FRAME;
@@ -86,6 +86,8 @@ unsafe extern "system" fn frameless_style(
     if message == WM_NCDESTROY {
         RemoveWindowSubclass(hwnd, Some(frameless_style), subclass);
     }
+    if matches!(message,WM_NCCALCSIZE|WM_NCPAINT){return 0;}
+    if message==WM_NCACTIVATE{return DefSubclassProc(hwnd,message,wparam,-1);}
     DefSubclassProc(hwnd, message, wparam, lparam)
 }
 
@@ -104,6 +106,9 @@ pub fn apply_auxiliary_frame(window: &tauri::WebviewWindow) {
         };
         let hwnd = hwnd.0.cast();
         unsafe {
+            use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute,DWMWA_BORDER_COLOR};
+            let border_none:u32=0xfffffffe;
+            let _=DwmSetWindowAttribute(windows::Win32::Foundation::HWND(hwnd),DWMWA_BORDER_COLOR,(&border_none as *const u32).cast(),std::mem::size_of::<u32>() as u32);
             let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
             let frame = FRAME as isize;
             if style & frame != 0 {

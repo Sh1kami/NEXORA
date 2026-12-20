@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ChevronRight, Clock3, Gamepad2, Target, Wallet } from 'lucide-svelte';
   import { api, amount, date, duration, money, net, progress, signed, type Workspace } from './api';
-  import { finishFarm, reconcile, startFarm, type FormSpec } from './forms';
+  import { finishFarm, reconcile, startFarm, jobLabel, type FormSpec } from './forms';
   import QuickActions from './QuickActions.svelte';
   import PhotoPreview from './PhotoPreview.svelte';
   import { tr, type Locale } from './i18n';
@@ -100,7 +100,7 @@
           </div>
         {/if}
       {:else}
-        {#if lastFarm}<p class="muted">{lastFarm.title} · {signed(lastFarm.net,locale)}</p>{/if}
+        {#if lastFarm}<p class="muted">{jobLabel(locale,lastFarm.title)} · {signed(lastFarm.net,locale)}</p>{/if}
         <button class="primary full simple-card-action" onclick={() => open(startFarm(w))}>{t('startFarm')}</button>
       {/if}
     </section>

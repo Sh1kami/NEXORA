@@ -32,6 +32,8 @@
   const ui=(text:string)=>uiText(locale,text);
   let w=$state<Workspace|null>(null);
   let page=$state('home');
+  let tabHistory=['home'];
+  let tabIndex=0;
   let workspaceFade=$state(0);
   let form=$state<FormSpec|null>(null);
   let multiReconcile=$state(false);
@@ -48,12 +50,23 @@
   let cloudPrompt=$state<HTMLDialogElement>();
   let cloudPromptBusy=$state(false);
   let cloudPromptError=$state('');
+  let cloudLoginRequest=$state<string|null>(null);
+  let cloudCancelling=$state(false);
+  let cloudGeneration=0;
   let cloudAttempted=false;
   let dismissed='';
   let selectedMode: boolean | undefined;
   let error=$state('');
   let toast=$state('');
   let sharedPending=$state(0);
+  let services=$state<{storage:boolean|null;ai:boolean|null}>({storage:null,ai:null});
+  let servicesBusy=false;
+  let servicesState=$derived(services.storage===false||services.ai===false?'error':services.storage===true&&services.ai===true?'ready':'unknown');
+  const serviceText=(value:boolean|null)=>t(value===true?'serviceReady':value===false?'serviceError':'serviceUnknown');
+  async function checkServices(){
+    if(view!=='main'||servicesBusy||document.hidden)return;
+    servicesBusy=true;try{services=await api.assistant<typeof services>('services');}catch{services={storage:false,ai:false};}finally{servicesBusy=false;}
+  }
   let guide=$state(false);
   let starPrompt=$state(false);
   let sharedPollActive=false;
@@ -101,6 +114,7 @@
       document.documentElement.lang=next;
       error='';
       offerCloud();
+      void checkServices();
     }catch(cause){error=message(cause)}
   }
   $effect(()=>{document.documentElement.lang=locale});
@@ -153,8 +167,9 @@
       }
     },1000);
     const sharedTicker=view==='main'?setInterval(()=>void pollShared(),60000):null;
+    const serviceTicker=view==='main'?setInterval(()=>void checkServices(),120000):null;
     const autoClose=view==='notice'?setTimeout(()=>api.native('close'),8500):null;
-    return()=>{disposed=true;teardown.forEach(fn=>fn());clearInterval(ticker);if(sharedTicker)clearInterval(sharedTicker);if(autoClose)clearTimeout(autoClose);clearTimeout(toastTimer)};
+    return()=>{disposed=true;teardown.forEach(fn=>fn());clearInterval(ticker);if(sharedTicker)clearInterval(sharedTicker);if(serviceTicker)clearInterval(serviceTicker);if(autoClose)clearTimeout(autoClose);clearTimeout(toastTimer)};
   });
   function notify(text:string){
     clearTimeout(toastTimer);toast=ui(text);toastTimer=setTimeout(()=>toast='',2800);
@@ -165,13 +180,22 @@
     }
   }
   async function decideCloud(connect:boolean){
-    if(cloudPromptBusy)return;
+    if(cloudPromptBusy){
+      if(connect||!cloudLoginRequest||cloudCancelling)return;
+      const request=cloudLoginRequest;cloudGeneration++;cloudCancelling=true;
+      try{await api.googleDrive('cancel',request);await api.googleDrive('disconnect');}
+      catch(cause){cloudPromptError=message(cause);cloudPromptBusy=false;cloudLoginRequest=null;cloudCancelling=false;return;}
+      cloudPromptBusy=false;cloudLoginRequest=null;cloudCancelling=false;
+    }
+    const attempt=++cloudGeneration;
     cloudPromptBusy=true;cloudPromptError='';
     try{
       if(connect){
         cloudAttempted=true;
         const google=await api.googleDrive<{connected:boolean}>('status');
-        if(!google.connected)await api.googleDrive('connect');
+        if(!google.connected){cloudLoginRequest=crypto.randomUUID();await api.googleDrive('connect',cloudLoginRequest);}
+        if(attempt!==cloudGeneration)return;
+        cloudLoginRequest=null;
         await api.cloud('enable');
       }
       else if(cloudAttempted){await api.cloud('disable');}
@@ -179,7 +203,7 @@
       if(boot)boot={...boot,cloudPromptDismissed:true};
       cloudPrompt?.close();
       if(connect)await refresh();
-    }catch(cause){cloudPromptError=message(cause)}finally{cloudPromptBusy=false}
+    }catch(cause){if(attempt===cloudGeneration)cloudPromptError=message(cause)}finally{if(attempt===cloudGeneration){cloudPromptBusy=false;cloudLoginRequest=null;}}
   }
   async function updateNow(){
     try{await update('install');offer=null;}catch(cause){error=message(cause);}
@@ -194,7 +218,17 @@
     try{if(openProject)await api.projectLink('project');await api.action('preference',{key:'ui_star_dismissed',value:'1'});starPrompt=false;}
     catch(cause){error=message(cause);}
   }
-  function go(next:string){page=next;error='';form=null;workspaceFade=0;if(next==='goals')sharedPending=0;document.querySelector('.workspace')?.scrollTo(0,0)}
+  function go(next:string,remember=true){
+    if(remember&&next!==page){tabHistory=tabHistory.slice(0,tabIndex+1);tabHistory.push(next);tabIndex=tabHistory.length-1;}
+    page=next;error='';form=null;workspaceFade=0;if(next==='goals')sharedPending=0;document.querySelector('.workspace')?.scrollTo(0,0);
+  }
+  function mouseHistory(event:PointerEvent){
+    if(view!=='main'||!w||![3,4].includes(event.button))return;
+    event.preventDefault();
+    if(event.type!=='pointerup'||document.querySelector('dialog[open]'))return;
+    const next=tabIndex+(event.button===3?-1:1);
+    if(next>=0&&next<tabHistory.length){tabIndex=next;go(tabHistory[next],false);}
+  }
   async function toggleSidebar(){
     const collapsed=!sidebarCollapsed;
     try{
@@ -241,14 +275,15 @@
     catch(cause){error=message(cause)}
   }
 </script>
-<svelte:window onfocus={()=>focused=true} onblur={()=>focused=false}/>
+<svelte:window onfocus={()=>focused=true} onblur={()=>focused=false} onpointerdown={mouseHistory} onpointerup={mouseHistory} onauxclick={event=>{if([3,4].includes(event.button))event.preventDefault();}}/>
 <svelte:document onvisibilitychange={()=>{visible=!document.hidden;if(visible){void refresh();void pollShared()}}}/>
 <LiquidOptics/>
 {#if view==='main'}
   <dialog class="dialog glass" bind:this={cloudPrompt} oncancel={(event)=>{event.preventDefault();void decideCloud(false)}}>
     <header class="dialog-header"><div><h2>{t('cloudPrompt')}</h2><p>{t('cloudPromptText')}</p></div></header>
     {#if cloudPromptError}<p class="notice error" role="alert">{cloudPromptError}</p>{/if}
-    <footer class="dialog-actions"><button class="secondary" disabled={cloudPromptBusy} onclick={()=>decideCloud(false)}>{t('later')}</button>
+    {#if cloudLoginRequest}<p class="muted" role="status">{t('googleWaiting')}</p>{/if}
+    <footer class="dialog-actions"><button class="secondary" disabled={cloudCancelling||(cloudPromptBusy&&!cloudLoginRequest)} onclick={()=>decideCloud(false)}>{t(cloudCancelling?'googleCancelling':'later')}</button>
       <button class="primary" disabled={cloudPromptBusy} onclick={()=>decideCloud(true)}>{t(cloudPromptBusy?'connectingCloud':'connectCloud')}</button></footer>
   </dialog>
 {/if}
@@ -266,6 +301,7 @@
       </div>
     {/if}
     <div class="window-controls">
+      {#if boot?.server&&boot.locale}<button class="icon-button service-indicator" aria-label={t('services')+' · '+serviceText(servicesState==='ready'?true:servicesState==='error'?false:null)} title={'Apps Script · '+serviceText(services.storage)+'\nCloudflare AI · '+serviceText(services.ai)} onclick={()=>void checkServices()}><span class="server-dot" data-state={servicesState}></span></button>{/if}
       {#if boot?.server&&boot.locale}<button class="icon-button" title={t('profile')} aria-label={t('profile')} onclick={()=>go('profile')}><CircleUserRound size={17}/></button>{/if}
       <button class="icon-button" aria-label={t('minimize')} onclick={()=>api.native('minimize')}><Minus size={16}/></button>
       <button class="icon-button" aria-label={t('maximize')} onclick={()=>api.native('maximize')}><Square size={13}/></button>
@@ -319,7 +355,7 @@
             </div>
           {/each}
         </nav>
-        <button class="sidebar-profile" title={t('profile')} onclick={()=>go('profile')}><strong>{w.nickname||w.server}</strong><small><span class="status-dot" class:positive={w.cloudActive}></span>{w.server} · {t(w.cloudActive?'cloud':'local')}</small></button>
+        <button class="sidebar-profile" title={t('profile')} onclick={()=>go('profile')}><strong>{w.nickname||w.server}</strong><small><span class="server-dot" data-state={servicesState}></span>{w.server} · {t(w.cloudActive?'cloud':'local')}</small></button>
       </aside>
       {/if}
       <main class="workspace" class:scroll-fade={workspaceFade>0} style:--workspace-fade={workspaceFade+'px'} onscroll={(event)=>workspaceFade=Math.min(26,event.currentTarget.scrollTop)} aria-label={page==='assistant'?'NEXORA AI':t(page)}>
@@ -346,8 +382,7 @@
           {:else if page==='assistant'}<div class="page-enter"><AssistantCenter {locale} game={w.game}/></div>
           {:else if page==='profile'||page==='about'}{#key page}<div class="page-enter"><ProfileCenter {page} {w} {locale} {saveLocale} {refresh} openSettings={()=>go('settings')}/></div>{/key}
           {:else if page==='settings'||page==='widgets'}{#key page}<div class="page-enter">
-            {#if page==='settings'}<button class="secondary" onclick={()=>go('profile')}>{t('language')} · {languages[locale]}</button>{/if}
-            <Settings {page} {w} {refresh} {locale}/></div>{/key}
+            <Settings {page} {w} {refresh} {locale} {saveLocale}/></div>{/key}
           {:else}{#key page}<div class="page-enter"><Pages {page} {w} {locale} open={(spec)=>form=spec} {run} {revision}/></div>{/key}{/if}
         </div>
       </main>

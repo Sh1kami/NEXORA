@@ -155,7 +155,7 @@
         <select id={fieldId} required={field.required!==false} value={String(values[field.key]??'')}
           onchange={(event)=>{values[field.key]=event.currentTarget.value;change()}}>
           {#if field.required===false}<option value="">{t('Не выбрано')}</option>{:else}<option value="" disabled>{t('Выберите')}</option>{/if}
-          {#each field.options as option}<option value={option.value}>{['reason','priority'].includes(field.key)?t(option.label):option.label}</option>{/each}
+          {#each field.options as option}<option value={option.value}>{['reason','priority','category'].includes(field.key)?t(option.label):option.label}</option>{/each}
         </select>
       {:else if field.type==='textarea'}
         <textarea id={fieldId} value={String(values[field.key]??'')} placeholder={t(field.placeholder??'')} required={field.required!==false}

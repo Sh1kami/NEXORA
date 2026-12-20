@@ -19,6 +19,15 @@
   const ui=(text:string)=>uiText(locale,text);
   let search=$state('');
   let sort=$state('newest');
+  let jobReport=$derived.by(()=>{
+    const groups=new Map<string,{count:number;seconds:number;income:bigint;expense:bigint}>();
+    for(const session of w.farm.filter(item=>item.state==='Finished')){
+      const title=session.title==='Автобусник'?'Водитель автобуса':session.title;
+      const row=groups.get(title)??{count:0,seconds:0,income:0n,expense:0n};
+      row.count++;row.seconds+=session.active_seconds;row.income+=amount(session.income);row.expense+=amount(session.expense);groups.set(title,row);
+    }
+    return [...groups].sort((a,b)=>b[1].seconds-a[1].seconds);
+  });
   let stockSort=$state('name');
   let stockFilter=$state('all');
   let offset=$state(0);
@@ -209,12 +218,12 @@
   {#each w.farm.filter(item=>item.state==='Running'||item.state==='Paused') as item (item.id)}
     <article class="glass card farm-card">
       {#if item.needsConfirmation}
-        <h2>{item.title}</h2><p class="muted">{ui("Работа продолжалась, пока NEXORA была закрыта?")}</p>
+        <h2>{forms.jobLabel(locale,item.title)}</h2><p class="muted">{ui("Работа продолжалась, пока NEXORA была закрыта?")}</p>
         <div class="actions"><button class="primary" onclick={()=>run('farm-confirm',{id:item.id,enabled:true})}>{ui("Учесть прошедшее время")}</button>
           <button class="secondary" onclick={()=>run('farm-confirm',{id:item.id,enabled:false})}>{ui("Поставить на паузу")}</button></div>
       {:else}
 
-      <p class={item.state==='Running'?'positive':'muted'}><span class="status-dot"></span> {item.state==='Running'?ui("Активная сессия"):ui("На паузе")} · {item.title}</p>
+      <p class={item.state==='Running'?'positive':'muted'}><span class="status-dot"></span> {item.state==='Running'?ui("Активная сессия"):ui("На паузе")} · {forms.jobLabel(locale,item.title)}</p>
       <div class="live-numbers"><strong>{duration(item.active_seconds)}</strong><strong class={Number(item.net)<0?'negative':'positive'}>{signed(item.net)}</strong><span>{item.hourly==null?'—':money(item.hourly)+('/'+ui('ч'))}</span></div>
       <div class="actions"><button class="secondary" onclick={()=>run('farm-state',{id:item.id,state:item.state==='Running'?1:0})}>{item.state==='Running'?ui("Пауза"):ui("Продолжить")}</button>
         <button class="primary" onclick={()=>open(forms.finishFarm(w,item))}>{ui("Завершить")}</button>
@@ -226,9 +235,13 @@
     </article>
   {:else}{@render empty(Clock,ui("Активной сессии нет"),ui("Начни сессию, чтобы видеть время и доход в час."))}{/each}
   <FarmCapture {w} {locale}/>
+  {#if jobReport.length}<section class="glass card"><h2>{ui('Отчёт по профессиям')}</h2>
+    {#each jobReport as [title,row]}<div class="row-detail"><div class="between"><strong>{forms.jobLabel(locale,title)}</strong><strong class:positive={row.income>=row.expense} class:negative={row.income<row.expense}>{signed(row.income-row.expense)}</strong></div>
+      <p class="muted">{ui('Сессий')} {row.count} · {duration(row.seconds)} · {ui('Доходы')} {money(row.income)} · {ui('Расходы')} {money(row.expense)}{#if row.seconds>0} · {money((row.income-row.expense)*3600n/BigInt(row.seconds))}/{ui('ч')}{/if}</p></div>{/each}
+  </section>{/if}
   <h2 class="section-title">{ui("Недавние сессии")}</h2>
   {#each w.farm.filter(item=>item.state==='Finished'||item.state==='Cancelled') as item (item.id)}
-    <article class="glass card"><div class="between"><strong>{item.title}</strong><span class="muted">{duration(item.active_seconds)}</span>
+    <article class="glass card"><div class="between"><strong>{forms.jobLabel(locale,item.title)}</strong><span class="muted">{duration(item.active_seconds)}</span>
       <div><small class="muted">{ui('Чистая прибыль')}</small><strong class={Number(item.net)<0?'negative':'positive'} style="display:block">{signed(item.net)}</strong></div><button class="icon-button" aria-label={ui("Изменить сессию")} onclick={()=>open(forms.editFarm(item))}><MoreHorizontal size={20}/></button></div><p class="muted">{ui('Доходы')} {money(item.income)} · {ui('Расходы')} {money(item.expense)}</p>{@render tripDetails(item)}</article>
   {:else}<p class="muted">{ui("Завершённые сессии появятся здесь.")}</p>{/each}
 {:else if page==='accounts'}
@@ -309,6 +322,15 @@
   {#if categories.length}<h2 class="section-title">{ui("По категориям")}</h2>
     {#each categories as [category,income,expense]}<article class="glass list-row"><strong class="item-body">{category||ui("Без категории")}</strong><span class="positive">{money(income)}</span><span class="negative">{money(expense)}</span></article>{/each}
   {/if}
+{:else if page==='assets'}
+  {@render heading(t('assets'),ui('Транспорт, недвижимость и другое имущество.'))}
+  <section class="glass card"><p class="muted">{ui('Стоимость имущества')}</p><h2>{money(w.assets.reduce((total,item)=>total+amount(item.asset.value),0n))}</h2></section>
+  <div class="actions page-actions"><button class="primary" onclick={()=>open(forms.rentalAsset())}><Plus size={17}/>{ui('Добавить имущество')}</button></div>
+  <div class="stack">{#each w.assets as {asset,rentals} (asset.id)}
+    <article class="glass list-row"><Photo {locale} entity="rental" id={asset.id} title={asset.title}/><div class="item-body"><h3>{asset.title}</h3><p class="muted">{ui(asset.category||'Другое')}{rentals.some(item=>!item.ended)?' · '+ui('В аренде'):''}</p></div><strong>{money(asset.value)}</strong>
+      <RowMenu label={ui('Действия имущества')}><button onclick={()=>open(forms.rentalAsset(asset))}>{ui('Изменить')}</button>{#if !rentals.some(item=>!item.ended)}<button onclick={()=>open(forms.rentalStart(asset.id))}>{ui('Сдать в аренду')}</button>{/if}</RowMenu>
+    </article>
+  {:else}{@render empty(Boxes,ui('Имущества пока нет'),ui('Добавьте транспорт, дом или другую собственность.'),ui('Добавить имущество'),()=>open(forms.rentalAsset()))}{/each}</div>
 {:else if page==='rentals'}
   {@render heading(ui("Аренда"),ui("Имущество, действующие договоры и платежи."))}
   <div class="actions page-actions"><button class="primary" onclick={()=>open(forms.rentalAsset())}><Plus size={17}/> {ui("Имущество")}</button></div>

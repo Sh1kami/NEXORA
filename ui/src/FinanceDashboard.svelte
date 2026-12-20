@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, Banknote, Boxes, Clock3, Landmark, PackagePlus, PiggyBank, Shield, Tag, Target, Wallet } from 'lucide-svelte';
   import { api, amount, duration, kinds, message, money, net, progress, signed, type Day, type Row, type Workspace } from './api';
-  import type { FormSpec } from './forms';
+  import {jobLabel,type FormSpec} from './forms';
   import Chart from './Chart.svelte';
   import QuickActions from './QuickActions.svelte';
   import PhotoPreview from './PhotoPreview.svelte';
@@ -155,7 +155,7 @@
       <section class="glass finance-panel">
         <div class="between"><h2><Clock3 size={17}/> {t("Фарм")}</h2><button class="text-button" aria-label={t("Открыть фарм")} onclick={() => go('farm')}><ArrowRight size={17}/></button></div>
         {#if farm}
-          <p class="finance-farm-title"><span class="muted">{t(farm.state === 'Finished' ? 'Последняя сессия' : farm.state === 'Paused' ? 'На паузе' : 'Активная сессия')}</span> · {farm.title}</p>
+          <p class="finance-farm-title"><span class="muted">{t(farm.state === 'Finished' ? 'Последняя сессия' : farm.state === 'Paused' ? 'На паузе' : 'Активная сессия')}</span> · {jobLabel(locale,farm.title)}</p>
           <dl class="finance-pairs">
             <div><dt>{t("Время · чистый итог")}</dt><dd>{duration(farm.active_seconds)} · {signed(farm.net)}</dd></div>
             {#if amount(farm.expense)>0n}<div><dt>{t("Доходы · расходы")}</dt><dd>{money(farm.income)} · {money(farm.expense)}</dd></div>{/if}

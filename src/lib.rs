@@ -258,6 +258,15 @@ impl Ledger {
         Ok(())
     }
 
+    pub fn set_local_settings(&mut self,settings:&[(&str,&str)])->Result<()> {
+        let tx=self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for (key,value) in settings {
+            tx.execute("INSERT INTO local_settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn ensure_local_profile_id(&self) -> Result<String> {
         self.db.execute(
             "INSERT INTO local_settings(key,value) VALUES ('local_profile_id',?1)

@@ -89,7 +89,7 @@ pub async fn action(
     let state = state.inner().clone();
     let update_farm_widget = name == "farm-start" && data["showWidget"].is_boolean();
     let widget_state = update_farm_widget.then(|| state.clone());
-    let appearance_changed = name == "preference" && data["key"].as_str().is_some_and(|key| key.starts_with("ui_") || key == "widgets_layout" || key == "widget_goal");
+    let appearance_changed = name=="reset-appearance" || (name == "preference" && data["key"].as_str().is_some_and(|key| key.starts_with("ui_") || key == "widgets_layout" || key == "widget_goal"));
     let notify = !matches!(
         name.as_str(),
         "advanced"
@@ -200,6 +200,9 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
         "advanced" => ledger
             .set_local_setting("ui_advanced", if enabled { "1" } else { "0" })
             .map_err(err)?,
+        "reset-appearance" => {
+            ledger.set_local_settings(&[("ui_theme","violet"),("ui_background","gradient"),("ui_custom_from","#131722"),("ui_custom_to","#25263a"),("ui_custom_surface","#2e334a"),("ui_custom_accent","#c8b7f4"),("ui_glow_color","#bd9df5"),("ui_neon","0"),("ui_neon_animation","0"),("ui_window_opacity","100"),("ui_zoom","1"),("ui_reduced_motion","0"),("ui_effects","balanced"),("ui_experimental_glass","1"),("ui_glass_adaptive","0"),("ui_glass_system_blur",""),("ui_glass_blur","65"),("ui_backdrop_strength","45"),("ui_sidebar_collapsed","0")]).map_err(err)?;
+        }
         "preference" => {
             let key = text_at("key");
             if ![
@@ -517,6 +520,8 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                 .map_err(err)?;
         }
         "farm-start" => {
+            let capture=data["autoCapture"].as_bool()==Some(true);
+            if capture&&!super::farm_capture::hud_configured(ledger,server)?{return Err("Сначала настройте автоучёт HUD в разделе Фарм".into());}
             if data["favorite"].as_bool() == Some(true) {
                 if title.is_empty() || title.chars().count() > 128 { return Err("Проверьте название работы".into()); }
                 ledger.set_local_setting("favorite_farm", title).map_err(err)?;
@@ -525,7 +530,7 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                 super::native::set_farm_widget(ledger, show)?;
             }
             return ledger
-                .start_farm(server, account.unwrap_or_default(), title, now())
+                .start_farm_with_capture(server, account.unwrap_or_default(), title, now(),capture)
                 .map(|id| json!(id))
                 .map_err(err)
         }
@@ -615,6 +620,7 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                 .add_rental_asset(server, title, text_at("category"), value()?)
                 .map_err(err)?;
         }
+        "rental-asset-edit" => ledger.edit_rental_asset(server,item,title,text_at("category"),value()?).map_err(err)?,
         "rental-start" => {
             let terms = nexora::RentalTerms {
                 renter: text_at("renter"),

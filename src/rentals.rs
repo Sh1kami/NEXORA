@@ -94,6 +94,13 @@ impl Ledger {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn edit_rental_asset(&self,server:&str,id:&str,title:&str,category:&str,value:i64)->Result<()> {
+        let title=title.trim();let category=category.trim();
+        if title.is_empty()||title.chars().count()>128||category.chars().count()>80||value<0{return Err(Error::InvalidEntry);}
+        if self.db.execute("UPDATE rental_assets SET title=?1,category=?2,value=?3 WHERE server=?4 AND id=?5",params![title,category,value,server,id])?!=1{return Err(Error::InvalidEntry);}
+        Ok(())
+    }
+
     pub fn start_rental(
         &self,
         server: &str,
@@ -321,6 +328,11 @@ mod tests {
             (350, 350, Some(300))
         );
         assert!(ledger.rentals("B", &asset)?.is_empty());
+        assert!(ledger.edit_rental_asset("B",&asset,"Other","House",1).is_err());
+        ledger.edit_rental_asset("A",&asset,"Vehicle 2","ТС",55_000)?;
+        let edited=&ledger.rental_assets("A")?[0];
+        assert_eq!((edited.title.as_str(),edited.value),("Vehicle 2",55_000));
+        assert_eq!(ledger.rentals("A",&asset)?.len(),1);
         assert_eq!(ledger.balance("A", &account)?, 350);
         Ok(())
     }

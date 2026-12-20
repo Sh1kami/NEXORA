@@ -236,6 +236,7 @@ pub async fn workspace(state: tauri::State<'_, State>) -> Result<Value> {
             "lastAccount":setting(&ledger,"last_operation_account")?,
             "favoriteFarm":setting(&ledger,"favorite_farm")?,
             "farmWidget":native::farm_widget_enabled(&ledger),
+            "farmCaptureReady":farm_capture::hud_configured(&ledger,&server).unwrap_or(false),
             "templates":setting(&ledger,&format!("expense_templates/{server}"))?.and_then(|value|serde_json::from_str::<Value>(&value).ok()).unwrap_or(json!([])),
             "cloudActive":profile.is_some() && setting(&ledger,"cloud_disabled")?.as_deref()!=Some("1"),
         });

@@ -11,14 +11,36 @@
   let code=$state('');
   let restore=$state(false);
   let busy=$state(false);
+  let waitingGoogle=$state(false);
+  let cancelling=$state(false);
+  let loginRequest:string|null=null;
+  let generation=0;
   let error=$state('');
   let nicknameInput=$state<HTMLInputElement>();
   let googleAvailable=$state(false);
   onMount(()=>{void api.googleDrive<{available:boolean}>('status').then(result=>googleAvailable=result.available).catch(()=>{});});
+  async function connectGoogle(attempt:number){
+    const google=await api.googleDrive<{connected:boolean}>('status');
+    if(attempt!==generation)return false;
+    if(!google.connected){
+      waitingGoogle=true;loginRequest=crypto.randomUUID();
+      await api.googleDrive('connect',loginRequest);
+    }
+    if(attempt!==generation)return false;
+    waitingGoogle=false;loginRequest=null;return true;
+  }
+  async function cancelGoogle(offline=false){
+    if(!waitingGoogle||cancelling||!loginRequest)return;
+    const request=loginRequest;generation++;cancelling=true;error='';
+    try{await api.googleDrive('cancel',request);await api.googleDrive('disconnect');}
+    catch(cause){error=message(cause)}
+    finally{waitingGoogle=false;loginRequest=null;busy=false;cancelling=false;}
+    if(offline&&!error)await start(false);
+  }
   async function restoreGoogle(){
-    error='';busy=true;
-    try{await api.googleDrive('restore');await onDone();}
-    catch(cause){error=message(cause)}finally{busy=false}
+    const attempt=++generation;error='';busy=true;
+    try{if(!await connectGoogle(attempt))return;await api.googleDrive('restore');await onDone();}
+    catch(cause){if(attempt===generation)error=message(cause)}finally{if(attempt===generation){busy=false;waitingGoogle=false;loginRequest=null;}}
   }
   async function start(cloud:boolean) {
     if (!server) { error=t('selectServer'); return; }
@@ -27,28 +49,26 @@
       nicknameInput?.focus();
       return;
     }
-    error='';busy=true;
+    const attempt=++generation;error='';busy=true;
     try {
       if(cloud){
-        const google=await api.googleDrive<{connected:boolean}>('status');
-        if(!google.connected)await api.googleDrive('connect');
+        if(!await connectGoogle(attempt))return;
       }
       const result=await api.action<{cloud:boolean}>('onboard',{server,nickname:nick,enabled:cloud});
       await onDone();
       if(result.cloud) {
         void api.cloud('sync').then(()=>api.googleDrive('backup-linked')).catch(()=>{});
       }
-    } catch (cause) {error=message(cause)} finally {busy=false}
+    } catch (cause) {if(attempt===generation)error=message(cause)} finally {if(attempt===generation){busy=false;waitingGoogle=false;loginRequest=null;}}
   }
   async function restoreProfile(event:SubmitEvent) {
     event.preventDefault();
-    error='';busy=true;
+    const attempt=++generation;error='';busy=true;
     try {
-      const google=await api.googleDrive<{connected:boolean}>('status');
-      if(!google.connected)await api.googleDrive('connect');
+      if(!await connectGoogle(attempt))return;
       await api.cloud('restore',{code});code='';await onDone();
     }
-    catch(cause){error=message(cause)} finally{busy=false}
+    catch(cause){if(attempt===generation)error=message(cause)} finally{if(attempt===generation){busy=false;waitingGoogle=false;loginRequest=null;}}
   }
 </script>
 
@@ -89,8 +109,9 @@
       </form>
     {/if}
     <footer class="welcome-footer">
+      {#if waitingGoogle}<p role="status">{t('googleWaiting')}</p><button type="button" class="secondary" disabled={cancelling} onclick={()=>cancelGoogle()}>{t(cancelling?'googleCancelling':'cancel')}</button>{/if}
       <p><ShieldCheck size={16}/>{boot.cloudAvailable?t('storage'):t('onDevice')}</p>
-      {#if !restore}<button class="text-button local-link" type="button" disabled={busy} onclick={()=>start(false)}>{t('offline')}</button>{/if}
+      {#if !restore}<button class="text-button local-link" type="button" disabled={cancelling||(busy&&!waitingGoogle)} onclick={()=>waitingGoogle?cancelGoogle(true):start(false)}>{t('offline')}</button>{/if}
     </footer>
   </section>
 </main>

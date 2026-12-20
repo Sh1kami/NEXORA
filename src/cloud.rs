@@ -220,6 +220,10 @@ impl Api {
     }
 
     pub fn health(&self) -> Result<()> {
+        self.health_details().map(|_|())
+    }
+
+    pub fn health_details(&self)->Result<serde_json::Value>{
         let value = decode(
             self.client
                 .get(self.endpoint.clone())
@@ -232,7 +236,7 @@ impl Api {
             if value["initialized"] == false {
                 return Err(CloudError::NotInitialized);
             }
-            Ok(())
+            Ok(value)
         } else {
             Err(CloudError::InvalidResponse)
         }

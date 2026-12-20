@@ -316,7 +316,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('button',{name:/^Основные правила проекта\s+\d+$/}).waitFor();
     assert.equal(await page.getByRole('button',{name:/^Уголовный кодекс\s+\d+$/}).count(),0);
     await action('preference',{key:'game_processes',value:'nexora-qa-never-game.exe'});
-    for(const provider of ['local','cloud']){
+    for(const provider of ['local']){
       const direct=await command('assistant',{name:'ask',data:{provider,consent:true,model:'qwen2.5:1.5b',question:'Может ли госник меня кафать по 2.2 дк если я просто рубил дерево?'}});
       assert.equal(direct.reference,true);
       assert.equal(direct.definition,true);
@@ -325,8 +325,10 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
       const civil=await command('assistant',{name:'ask',data:{provider,consent:true,model:'qwen2.5:1.5b',question:'гк 21'}});
       assert.equal(civil.sources[0].section,'ГК · 21');
     }
+    for(const question of ['гк 21','Что означает NRD?'])await assert.rejects(command('assistant',{name:'ask',data:{provider:'cloud',consent:true,model:'qwen2.5:1.5b',question}}),cause=>String(cause).includes('Google'));
     await navigate('NEXORA AI');
     await page.getByRole('combobox').first().waitFor();
+    assert.equal(await page.getByRole('button',{name:'Облако',exact:true}).isDisabled(),true);
     await page.getByRole('button',{name:'Обновить статус'}).waitFor();
     await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='Обновить статус'&&!button.disabled));
     const emit=(event,payload)=>page.evaluate(({event,payload})=>{
@@ -346,6 +348,39 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.locator('.ai-download-progress').getByRole('button',{name:'Отмена',exact:true}).waitFor();
     await screenshot('ai-calibration-progress');
     console.log('Offline corpus contains separate Phoenix criminal and traffic codes and OOC rules');
+  }else if(mode==='rc9-features'){
+    await onboard('NEXORA_QA_RC9');
+    await navigate('Имущество');
+    await page.getByRole('button',{name:'Добавить имущество',exact:true}).first().click();
+    const assetForm=page.getByRole('dialog').filter({hasText:'Добавить имущество'});
+    await assetForm.getByLabel('Название',{exact:true}).fill('QA Sedan');
+    await assetForm.getByLabel('Стоимость, $',{exact:true}).fill('50000');
+    await assetForm.getByLabel('Категория',{exact:true}).selectOption('Транспортное средство');
+    await assetForm.getByRole('button',{name:'Сохранить',exact:true}).click();
+    await page.getByRole('heading',{name:'QA Sedan'}).waitFor();
+    await page.getByRole('button',{name:'Действия имущества'}).click();
+    await page.getByRole('button',{name:'Изменить',exact:true}).click();
+    const edit=page.getByRole('dialog').filter({hasText:'Изменить имущество'});
+    await edit.getByLabel('Стоимость, $',{exact:true}).fill('55000');
+    await edit.getByRole('button',{name:'Сохранить',exact:true}).click();
+    assert.equal(String((await command('workspace')).assets[0].asset.value),'55000');
+    await screenshot('owned-assets');
+    await navigate('Фарм');
+    await page.evaluate(()=>window.dispatchEvent(new PointerEvent('pointerup',{button:3,cancelable:true})));
+    await page.getByRole('main',{name:'Имущество',exact:true}).waitFor();
+    await page.evaluate(()=>window.dispatchEvent(new PointerEvent('pointerup',{button:4,cancelable:true})));
+    await page.getByRole('main',{name:'Фарм',exact:true}).waitFor();
+    await navigate('Настройки');
+    assert.equal(await page.getByLabel('Адрес облачного API').count(),0);
+    await page.getByLabel('Цветовая гамма').selectOption('ocean');
+    await page.getByLabel('Масштаб интерфейса').selectOption('1.15');
+    assert.equal(await page.getByLabel('Масштаб интерфейса').locator('option:checked').innerText(),'115%');
+    await page.getByRole('button',{name:'Сбросить настройки интерфейса'}).click();
+    await page.getByText('Оформление сброшено',{exact:true}).waitFor();
+    assert.equal(await page.getByLabel('Цветовая гамма').inputValue(),'violet');
+    assert.equal(await page.getByLabel('Масштаб интерфейса').inputValue(),'1');
+    await page.getByText('Оформление сброшено',{exact:true}).waitFor({state:'hidden',timeout:7000});
+    await screenshot('settings-reset');
   }else if(mode==='backdrop'){
     await onboard('NEXORA_QA_Backdrop');
     await page.waitForFunction(()=>document.querySelector('.lg-host .lg-pane .lg-view')&&
@@ -373,6 +408,9 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     const sizeBefore=await widget.evaluate(()=>({width:innerWidth,height:innerHeight}));
     await page.getByLabel('Размер виджета').selectOption('1.3');
     await widget.waitForFunction(before=>innerWidth>=before.width*1.25&&innerHeight>=before.height*1.25,sizeBefore);
+    await page.getByLabel('Непрозрачность',{exact:true}).fill('80');
+    await widget.locator('.widget-dark-text').waitFor();
+    await capture(widget,'window-balance-dark-text');
     await page.getByRole('checkbox',{name:'Фон виджета'}).uncheck();
     await page.getByRole('checkbox',{name:'Обводка без фона'}).check();
     await widget.locator('.widget-outline-only').waitFor();
@@ -387,10 +425,12 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await income.click();
     await quick.getByRole('heading',{name:'Быстрый доход'}).waitFor();
     await capture(quick,'window-income');
-    await quick.keyboard.press('Escape');
+    await quick.getByRole('button',{name:'В главное меню'}).click();
     await quick.getByRole('button',{name:'Расход',exact:true}).click();
     await quick.getByRole('heading',{name:'Быстрый расход'}).waitFor();
     await capture(quick,'window-expense');
+    await command('native',{name:'minimize',data:{}});
+    await capture(widget,'window-widget-after-main-minimize');
   }else if(mode.startsWith('updater')){
     const locale=mode==='updater'?'ru':mode.split('-')[1];
     const headings={ru:'Обновление NEXORA',uk:'Оновлення NEXORA',en:'NEXORA update',kk:'NEXORA жаңартуы'};
@@ -500,7 +540,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     assert.deepEqual(await page.getByRole('navigation',{name:'Разделы NEXORA'}).getByRole('button').allTextContents(),
       ['Сегодня','Цели','Перекуп','Фарм','Ещё']);
     const viewport=await page.locator('.workspace').evaluate(node=>({client:node.clientHeight,scroll:node.scrollHeight,dpi:devicePixelRatio}));
-    assert.equal(viewport.dpi,1);
+    assert.ok(Math.abs(viewport.dpi-1)<1e-5);
     assert.ok(viewport.scroll<=viewport.client,JSON.stringify(viewport));
     const balance=await page.locator('.simple-balance .display-money').innerText();
     await screenshot('24-mode-simple');
@@ -511,7 +551,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     assert.equal(await operations.count(),5);
     assert.equal(await page.locator('.finance-metrics dd').nth(1).innerText(),balance);
     const fullNavigation=page.getByRole('navigation',{name:'Разделы NEXORA'});
-    for(const [name,count] of [['Финансы',6],['Игра',5],['Сообщество',3],['Приложение',6]]){
+    for(const [name,count] of [['Финансы',6],['Игра',6],['Сообщество',3],['Приложение',6]]){
       assert.equal(await fullNavigation.getByRole('group',{name,exact:true}).getByRole('button').count(),count);
     }
     const chart=page.getByRole('img',{name:/График/});
@@ -525,6 +565,17 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('button',{name:'7 дн.',exact:true}).click();
     await page.locator('.workspace').evaluate(node=>node.scrollTo(0,0));
     await screenshot('25-mode-advanced');
+    if(!premium){
+      await navigate('Доходы');
+      await page.getByRole('button',{name:'Действия операции'}).first().click();
+      const menu=page.locator('.row-menu-popover:popover-open');
+      await menu.waitFor();
+      assert.ok(await menu.evaluate(node=>{const r=node.getBoundingClientRect();return node.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));}));
+      await screenshot('operation-row-popover');
+      await page.keyboard.press('Escape');
+      await menu.waitFor({state:'hidden'});
+      await navigate('Сегодня');
+    }
     if(premium){
       const keyboard=page.getByRole('button',{name:'Изучить значения графика стрелками'});
       await keyboard.focus();

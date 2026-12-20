@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
-  import { ArrowDownLeft, ArrowRight, ArrowUpRight, Clock3, Gamepad2, X } from 'lucide-svelte';
+  import { ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Clock3, Gamepad2, X } from 'lucide-svelte';
   import { api, amount, duration, message, money, net, progress, signed, type Workspace } from './api';
   import Chart from './Chart.svelte';
   import PhotoPreview from './PhotoPreview.svelte';
   import { backdropStrength } from './appearance';
   import { type Locale } from './i18n';
   import { uiText } from './ui-text';
+  import {jobLabel} from './forms';
   let {view,widget,w,refresh,locale}:{view:string;widget:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale}=$props();
   const ui=(text:string)=>uiText(locale,text);
   let quick=$state<'income'|'expense'|null>(null);
@@ -71,7 +72,7 @@
 </script>
 
 <svelte:window onkeydown={(event)=>{if(event.key==='Escape'){if(quick){quick=null;error=''}else void api.native('close')}}}/>
-<section class="overlay glass" class:widget-overlay={view==='widget'} class:widget-content-only={view==='widget'&&!background} class:widget-outline-only={view==='widget'&&!background&&outline} style:--widget-opacity={view==='widget'?opacity:undefined} style:--widget-scale={scale}>
+<section class="overlay glass" class:widget-overlay={view==='widget'} class:widget-content-only={view==='widget'&&!background} class:widget-outline-only={view==='widget'&&!background&&outline} class:widget-dark-text={view==='widget'&&opacity<.5} style:--widget-text-tone={Math.round(15+opacity*150)} style:--widget-opacity={view==='widget'?opacity:undefined} style:--widget-scale={scale}>
   <header class="overlay-header"><div class="overlay-title" role="presentation" onpointerdown={drag}>
     {#if view==='notice'}<Gamepad2 size={16}/> {ui("NEXORA · Игровой помощник")}
     {:else if view==='quick'}NEXORA
@@ -91,6 +92,7 @@
         {#if quick==='expense'}<div class="actions">{#each ['Заправка','Еда','Ремонт'] as item}<button type="button" class={category===item?'primary':'secondary'} onclick={()=>category=item}>{ui(item)}</button>{/each}</div>{/if}
         <p class="muted">{preferredAccount?.name??ui("Добавьте счёт")} {ui("· сегодня")}</p>
         <button class="primary full" disabled={busy||!preferredAccount}>{ui(quick==='expense'?'Записать расход':'Записать доход')}</button>
+        <button class="secondary full" type="button" disabled={busy} onclick={()=>{quick=null;error=''}}><ArrowLeft size={16}/>{ui('В главное меню')}</button>
       </form>
     {:else}
       <p class="muted">{ui("Доступно")}</p><strong class="overlay-money">{money(w.available)}</strong>
@@ -110,7 +112,7 @@
         {#each w.accounts.slice(0,2) as account}<div class="between muted"><span>{account.name}</span><span>{money(account.balance)}</span></div>{/each}
         {#if w.accounts.length>2}<p class="muted">+{w.accounts.length-2} {ui("счетов")}</p>{/if}
       {:else if widget==='farm'}
-        {#if farm}<p class="positive"><Clock3 size={14}/> {farm.title}</p>
+        {#if farm}<p class="positive"><Clock3 size={14}/> {jobLabel(locale,farm.title)}</p>
           <div class="between"><strong class="overlay-money">{duration(farm.active_seconds)}</strong><strong class="positive">{signed(farm.net)}</strong></div>
           <div class="two"><button class="secondary" onclick={pause}>{farm.state==='Running'?ui("Пауза"):ui("Продолжить")}</button><button class="primary" onclick={()=>navigate('farm')}>{ui("Завершить")}</button></div>
         {:else}<p class="muted">{ui("Активной сессии нет")}</p><button class="primary" onclick={()=>navigate('farm-start')}>{ui("Начать фарм")}</button>{/if}
@@ -129,7 +131,7 @@
         <div class="between"><span>{ui("Расходы")}</span><strong>{money(w.days.at(-1)?.expense)}</strong></div>
         <div class="between"><span>{ui("Результат")}</span><strong>{signed(net(w.days.at(-1)))}</strong></div>
       {:else if widget==='hourly'}
-        {#each w.farm.filter(item=>item.hourly!==null).slice(0,3) as item}<div class="between"><span>{item.title}</span><strong>{money(item.hourly)}{ui("/ч")}</strong></div>{:else}<p class="muted">{ui("Данных пока нет")}</p>{/each}
+        {#each w.farm.filter(item=>item.hourly!==null).slice(0,3) as item}<div class="between"><span>{jobLabel(locale,item.title)}</span><strong>{money(item.hourly)}{ui("/ч")}</strong></div>{:else}<p class="muted">{ui("Данных пока нет")}</p>{/each}
       {:else if widget==='chart'}
         <Chart days={w.days} metric="capital" {locale}/>
       {:else}

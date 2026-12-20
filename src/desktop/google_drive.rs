@@ -25,6 +25,12 @@ const DRIVE: &str = "https://www.googleapis.com/drive/v3/files";
 const UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3/files";
 const LIMIT: u64 = 24_000;
 const FINANCE_LIMIT: u64 = 8_000_000;
+static CANCELLED_LOGIN:std::sync::Mutex<std::collections::VecDeque<Uuid>>=std::sync::Mutex::new(std::collections::VecDeque::new());
+
+fn check_login(request:Option<Uuid>)->Result<()> {
+    if request.is_some_and(|id|CANCELLED_LOGIN.lock().is_ok_and(|items|items.contains(&id))){return Err("Вход Google отменён".into());}
+    Ok(())
+}
 
 fn finance_prefix(owner: Uuid, key: &[u8; 32]) -> String {
     let tag = URL_SAFE_NO_PAD.encode(&Sha256::digest(key)[..12]);
@@ -77,7 +83,8 @@ fn callback_code(target: &str, state: &str) -> Result<Option<Zeroizing<String>>>
         .map(|value| Zeroizing::new(value.to_string())))
 }
 
-fn authorize(client: &Client, id: &str, desktop_secret: &str) -> Result<(Zeroizing<String>, Option<Zeroizing<String>>)> {
+fn authorize(client: &Client, id: &str, desktop_secret: &str,request:Option<Uuid>) -> Result<(Zeroizing<String>, Option<Zeroizing<String>>)> {
+    check_login(request)?;
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(err)?;
     listener.set_nonblocking(true).map_err(err)?;
     let redirect = format!(
@@ -118,8 +125,9 @@ fn authorize(client: &Client, id: &str, desktop_secret: &str) -> Result<(Zeroizi
             return Err("Не удалось открыть страницу входа Google".into());
         }
     }
-    let deadline = Instant::now() + Duration::from_secs(150);
+    let deadline = Instant::now() + Duration::from_secs(300);
     let code = loop {
+        check_login(request)?;
         if Instant::now() >= deadline {
             return Err("Время ожидания входа Google истекло".into());
         }
@@ -177,6 +185,7 @@ fn authorize(client: &Client, id: &str, desktop_secret: &str) -> Result<(Zeroizi
             ])
             .send(),
     )?;
+    check_login(request)?;
     let refresh = token
         .refresh_token
         .take()
@@ -481,13 +490,22 @@ pub fn delete_linked_copies(ledger: &nexora::Ledger) -> Result<()> {
 }
 
 #[tauri::command]
-pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, name: String) -> Result<Value> {
+pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, name: String,request_id:Option<String>) -> Result<Value> {
+    let request=request_id.as_deref().map(Uuid::parse_str).transpose().map_err(err)?;
+    if name=="cancel"{
+        let id=request.ok_or("Неизвестная попытка входа Google")?;
+        let mut cancelled=CANCELLED_LOGIN.lock().map_err(err)?;
+        if cancelled.len()>=64{cancelled.pop_front();}
+        cancelled.push_back(id);
+        return Ok(Value::Null);
+    }
     let state = state.inner().clone();
     blocking(move || {
         if !matches!(name.as_str(),"status"|"connect"|"disconnect"|"revoke"|"backup"|"backup-linked"|"restore"|"publish-finances"|"pull-finances") { return Err("Неизвестное действие Google Drive".into()); }
         let mut ledger = open(&state.path)?;
         if name == "status" { return Ok(json!({"available":configuration().is_some(),"connected":setting(&ledger,CREDENTIAL)?.is_some_and(|value|!value.is_empty())})); }
         let _guard = state.cloud.lock().map_err(err)?;
+        check_login(request)?;
         if name=="restore" { ledger.ensure_empty_cloud().map_err(err)?; }
         if name == "disconnect" {
             ledger.set_local_setting(CREDENTIAL,"").map_err(err)?;
@@ -517,7 +535,7 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
         let (id, desktop_secret) = configuration().ok_or("В этой сборке вход Google ещё не настроен")?;
         let new_connection = name=="connect" || stored.is_none();
         let (refresh,initial_identity) = if new_connection {
-            authorize(&client,id,desktop_secret)?
+            authorize(&client,id,desktop_secret,request)?
         } else {
             (stored_refresh(stored.as_deref().ok_or("Разрешение Google отсутствует")?)?,None)
         };
@@ -534,6 +552,7 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
             return Err("Google отклонил запрос доступа. Попробуйте повторить вход.".into());
         }
         let token = read_token(Ok(response))?;
+        check_login(request)?;
         if let Some(identity)=token.id_token.as_deref().or_else(||initial_identity.as_deref().map(String::as_str)){cache_identity(&ledger,identity)?;}
         else if matches!(name.as_str(),"connect"|"restore"){return Err("Google не подтвердил личность. Повторите вход.".into());}
         let drive = Drive{client:&client,token:&token.access_token};
@@ -563,6 +582,7 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
             // Confirm access to the app data folder before marking the Google account connected.
             // The NEXORA profile and recovery copy can be linked later if its endpoint is offline.
             drive.file()?;
+            check_login(request)?;
             if let Some(ref protected) = protected {
                 ledger.set_local_setting(CREDENTIAL,&STANDARD.encode(protected)).map_err(err)?;
             }
@@ -649,4 +669,14 @@ fn google_callback_requires_the_same_state_and_expected_path() {
             .as_str(),
         "code"
     );
+}
+
+#[cfg(test)]
+#[test]
+fn cancelled_google_attempt_does_not_start_oauth_or_cancel_next_attempt(){
+    let request=Uuid::new_v4();
+    CANCELLED_LOGIN.lock().unwrap().push_back(request);
+    assert!(check_login(Some(request)).is_err());
+    assert!(authorize(&Client::new(),"unused","unused",Some(request)).is_err());
+    assert!(check_login(Some(Uuid::new_v4())).is_ok());
 }

@@ -73,9 +73,13 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
 :root.child-window[data-liquid=on][data-theme=custom][data-background=gradient] .overlay:not(.lg-host):not(.widget-content-only){background:linear-gradient(145deg,rgb(var(--custom-from) / var(--widget-opacity)),rgb(var(--custom-to) / var(--widget-opacity)))}
 :root.child-window .widget-overlay{overflow:hidden}
 :root.child-window .widget-overlay{width:calc(100% / var(--widget-scale,1));height:calc(100% / var(--widget-scale,1));font-size:1rem;transform:scale(var(--widget-scale,1));transform-origin:top left}
+.widget-overlay.widget-dark-text{--text:rgb(var(--widget-text-tone) var(--widget-text-tone) var(--widget-text-tone));--muted:var(--text);--positive:#14533e;--negative:#671c30;color:var(--text);text-shadow:0 1px 3px #fff8}
+.widget-overlay.widget-dark-text :is(.overlay-title,.accent,.muted,.overlay-money){color:var(--text)}
+.overlay .quick-menu button,.overlay .widget-body .two button,.overlay .quick-form>button{background:var(--accent);color:#191629;border-color:var(--line)}
 .widget-overlay .between>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :root.child-window .widget-content-only{background:transparent!important;border-color:transparent!important;box-shadow:none!important;backdrop-filter:none!important;outline:none!important;text-shadow:0 1px 4px #000,0 0 6px #000}
 :root.child-window .widget-content-only.widget-outline-only{border-color:var(--accent)!important;box-shadow:inset 0 0 8px color-mix(in srgb,var(--accent) 20%,transparent)!important}
+:root.child-window .widget-content-only.widget-dark-text{text-shadow:0 1px 3px #fff8!important}
 .widget-content-only .overlay-header .icon-button,.widget-content-only .widget-body .two{opacity:0;transition:opacity .15s}
 .widget-content-only:hover .overlay-header .icon-button,.widget-content-only:focus-within .overlay-header .icon-button,.widget-content-only:hover .widget-body .two,.widget-content-only:focus-within .widget-body .two{opacity:1}
 :root[data-neon=on] :is(.glass,.primary,.secondary,.liquid-surface):not(.widget-content-only){

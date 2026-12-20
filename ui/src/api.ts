@@ -22,7 +22,7 @@ export type Workspace={
   trade:{in_stock:Money;revenue:Money;commission:Money;profit:Money;losses:Money;sales:number;profitable:number};
   farm:Farm[];assets:Asset[];days:Day[];achievements:Achievement[];lastReconciliation:number|null;
   game:boolean;advanced:boolean;lastAccount:string|null;cloudActive:boolean;templates:{title:string;amount:string;category:string;comment:string}[];
-  favoriteFarm?:string|null;farmWidget?:boolean;
+  favoriteFarm?:string|null;farmWidget?:boolean;farmCaptureReady?:boolean;
 };
 export type Boot={locale?:import('./i18n').Locale;server:string|null;nickname:string|null;cloudAvailable:boolean;cloudActive:boolean;cloudPromptDismissed?:boolean;recovery?:string;recoveryWritable?:boolean;backups?:string[]};
 export type Payload=Record<string, unknown>;
@@ -38,7 +38,7 @@ export const api={
   assistant:<T=unknown>(name:string, data:Record<string,unknown>={})=>invoke<T>('assistant',{name,data}),
   speech:<T=unknown>(name:string,data:Record<string,unknown>={})=>invoke<T>('speech',{name,data}),
   farmCapture:<T=unknown>(name:string,data:Payload={})=>invoke<T>('farm_capture',{name,data}),
-  googleDrive:<T=unknown>(name:string)=>invoke<T>('google_drive',{name}),
+  googleDrive:<T=unknown>(name:string,requestId?:string)=>invoke<T>('google_drive',{name,requestId}),
   storage:<T=unknown>(name:string,data:Payload={})=>invoke<T>('storage',{name,data}),
   photo:(name:string,entity:string,id:string,bytes?:string)=>invoke<string|null>('photo',{name,entity,id,bytes}),
   native:(name:string,data:Payload={})=>invoke<void>('native',{name,data}),

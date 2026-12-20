@@ -60,7 +60,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             slots: Vec::new(),
-            interval: 5,
+            interval: 3,
             max_delta: 1_000_000,
             delivery: false,
             report_region: None,
@@ -555,6 +555,7 @@ fn capture_report(
     engine: &OcrEngine,
     numeric: &OcrEngine,
     region: Region,
+    latched:Option<&nexora::TripReport>,
 ) -> Result<Option<nexora::TripReport>> {
     let image = region_image(region)?;
     let header = image.crop_imm(0, 0, image.width(), (image.height()/4).max(1));
@@ -564,6 +565,7 @@ fn capture_report(
     }) {
         return Ok(None);
     }
+    if let Some(report)=latched{return Ok(Some(report.clone()));}
     recognize_report(engine, numeric, &image)
 }
 
@@ -601,6 +603,10 @@ fn config(ledger: &nexora::Ledger, server: &str) -> Result<Config> {
         .map(|value| serde_json::from_str(&value).map_err(err))
         .transpose()
         .map(|value| value.unwrap_or_default())
+}
+
+pub fn hud_configured(ledger:&nexora::Ledger,server:&str)->Result<bool>{
+    Ok(config(ledger,server)?.slots.iter().any(|slot|slot.track))
 }
 
 #[tauri::command]
@@ -693,7 +699,7 @@ pub fn start(app: AppHandle, state: State) {
                 windows::Win32::System::WinRT::RO_INIT_MULTITHREADED,
             )
         };
-        let mut previous = None::<(String, String, String, Config)>;
+        let mut previous = None::<(String, String, String, Config,bool)>;
         let mut readers: Vec<Reader> = Vec::new();
         let mut engine = None;
         let mut numeric_engine = None;
@@ -748,13 +754,14 @@ pub fn start(app: AppHandle, state: State) {
                     if settings.slots.is_empty() && settings.report_region.is_none() && !settings.delivery {
                         return Err("Области HUD не настроены".into());
                     }
-                    Ok((server, current.id, generation, settings))
+                    let truck=current.title.to_lowercase().contains("дальноб");
+                    Ok((server, current.id, generation, settings,truck))
                 })();
                 let active = active.ok();
                 if active != previous {
                     readers = active
                         .as_ref()
-                        .map(|(_, _, _, config)| {
+                        .map(|(_, _, _, config,_)| {
                             config.slots.iter().map(|_| Reader::default()).collect()
                         })
                         .unwrap_or_default();
@@ -776,7 +783,7 @@ pub fn start(app: AppHandle, state: State) {
                     continue;
                 }
             }
-            let Some((server, session, _, settings)) = previous.as_ref() else {
+            let Some((server, session, _, settings,truck)) = previous.as_ref() else {
                 continue;
             };
             if !foreground_game(&names) {
@@ -795,11 +802,11 @@ pub fn start(app: AppHandle, state: State) {
                 }
                 key_down = down;
             }
-            let balance_due = !settings.slots.is_empty()
-                && sample.elapsed() >= Duration::from_secs(settings.interval);
-            let report_region = settings.report_region.or_else(||settings.delivery.then(foreground_monitor).flatten().map(centered_report));
+            let balance_interval=if readers.iter().any(|reader|reader.repeats==1&&!reader.blocked){Duration::from_millis(600)}else{Duration::from_secs(settings.interval)};
+            let balance_due = !settings.slots.is_empty() && sample.elapsed() >= balance_interval;
+            let report_region = if *truck {settings.report_region.or_else(||settings.delivery.then(foreground_monitor).flatten().map(centered_report))}else{None};
             let report_due = report_region.is_some()
-                && report_sample.elapsed() >= Duration::from_secs(2);
+                && report_sample.elapsed() >= if report_candidate.is_some()&&report_repeats==1 {Duration::from_millis(450)}else{Duration::from_secs(1)};
             if !balance_due && !report_due {
                 continue;
             }
@@ -876,7 +883,7 @@ pub fn start(app: AppHandle, state: State) {
             if report_due {
                 report_sample = Instant::now();
                 if let Some(region) = report_region {
-                    match capture_report(engine, numeric, region) {
+                    match capture_report(engine, numeric, region,report_latched.as_ref()) {
                         Ok(Some(report)) => {
                             absent = 0;
                             if report_candidate.as_ref() == Some(&report) {

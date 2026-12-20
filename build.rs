@@ -3,6 +3,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=NEXORA_BUILT_AT");
     println!("cargo:rerun-if-env-changed=NEXORA_BUILD_REVISION");
     println!("cargo:rerun-if-env-changed=NEXORA_CLOUD_ENDPOINT");
+    println!("cargo:rerun-if-env-changed=NEXORA_ALLOW_QA_ENDPOINT_OVERRIDE");
     println!("cargo:rerun-if-env-changed=NEXORA_AI_ENDPOINT");
     println!("cargo:rerun-if-env-changed=NEXORA_GOOGLE_CLIENT_ID");
     println!("cargo:rerun-if-env-changed=NEXORA_GOOGLE_DESKTOP_SECRET");
