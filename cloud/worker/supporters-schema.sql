@@ -42,5 +42,28 @@ CREATE TABLE IF NOT EXISTS support_moderation (
 );
 CREATE TABLE IF NOT EXISTS support_config (key TEXT PRIMARY KEY,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS support_audit (id TEXT PRIMARY KEY,action TEXT NOT NULL,subject TEXT NOT NULL,created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS support_claims (
+  intent TEXT PRIMARY KEY REFERENCES support_intents(id),
+  proof TEXT NOT NULL UNIQUE,
+  expires INTEGER NOT NULL,
+  claimed_by TEXT,
+  claimed_at INTEGER
+);
+CREATE TRIGGER IF NOT EXISTS support_claim_accepted AFTER UPDATE OF claimed_by ON support_claims
+WHEN OLD.claimed_by IS NULL AND NEW.claimed_by IS NOT NULL
+BEGIN
+  UPDATE support_intents SET participant=NEW.claimed_by WHERE id=NEW.intent AND test=1;
+  INSERT INTO support_audit VALUES(lower(hex(randomblob(16))),'test_claim',NEW.intent,NEW.claimed_at);
+END;
+CREATE TRIGGER IF NOT EXISTS support_payment_recorded AFTER INSERT ON support_payments
+WHEN NEW.test=1
+BEGIN
+  INSERT INTO support_audit VALUES(lower(hex(randomblob(16))),'test_payment',NEW.transaction_id,unixepoch());
+END;
+CREATE TRIGGER IF NOT EXISTS support_refund_recorded AFTER INSERT ON support_refunds
+WHEN EXISTS(SELECT 1 FROM support_payments WHERE provider=NEW.provider AND transaction_id=NEW.transaction_id AND test=1)
+BEGIN
+  INSERT INTO support_audit VALUES(lower(hex(randomblob(16))),'test_refund',NEW.transaction_id,unixepoch());
+END;
 CREATE INDEX IF NOT EXISTS support_payments_date ON support_payments(test,paid_at);
 CREATE INDEX IF NOT EXISTS support_refunds_payment ON support_refunds(provider,transaction_id);

@@ -57,3 +57,32 @@ test('cannot fabricate payment or attach another transaction; hidden values and 
   app.env.SUPPORTERS_TEST_MODE='0';assert.equal((await app.call('/test/confirm',payload)).status,403);
   assert.equal((await app.call('/admin/ledger',undefined,false)).status,401);
 });
+
+test('the one-time guest claim requires a confirmed payment and cannot be replayed',async t=>{
+  const app=fixture();t.after(()=>app.db.close());
+  const guest=randomUUID(),owner=randomUUID(),other=randomUUID();
+  const intent=await (await app.call('/test/intent',{participant:guest,nickname:'Guest QA',anonymous:false,hideAmount:false,amount:200,currency:'USD',claimable:true})).json();
+  assert.match(intent.claimCode,/^[a-f0-9]{64}$/);
+  const claim={participant:owner,code:intent.claimCode};
+  assert.equal((await app.call('/test/claim',claim)).status,409);
+  assert.equal((await app.pay(intent.id,'guest-payment')).status,200);
+  assert.equal((await app.call('/test/claim',claim,false)).status,401);
+  assert.equal((await app.call('/test/claim',claim,true,'wrong')).status,404);
+  assert.equal((await app.call('/test/claim',{...claim,code:'f'.repeat(64)})).status,409);
+  assert.equal((await app.call('/test/claim',claim)).status,200);
+  assert.equal((await app.call('/test/claim',{...claim,participant:other})).status,409);
+  const row=app.db.prepare('SELECT participant FROM support_intents WHERE id=?').get(intent.id);
+  assert.equal(row.participant,owner);
+  assert.notEqual(app.db.prepare('SELECT proof FROM support_claims WHERE intent=?').get(intent.id).proof,intent.claimCode);
+  assert.equal(app.db.prepare("SELECT COUNT(*) AS total FROM support_audit WHERE action='test_claim'").get().total,1);
+  assert.equal(app.db.prepare("SELECT COUNT(*) AS total FROM support_audit WHERE action='test_payment'").get().total,1);
+  const expired=await (await app.call('/test/intent',{participant:guest,nickname:'Guest QA',anonymous:true,hideAmount:true,amount:200,currency:'USD',claimable:true})).json();
+  assert.equal((await app.pay(expired.id,'expired-payment')).status,200);
+  app.db.prepare('UPDATE support_claims SET expires=0 WHERE intent=?').run(expired.id);
+  assert.equal((await app.call('/test/claim',{participant:owner,code:expired.claimCode})).status,409);
+  const refunded=await (await app.call('/test/intent',{participant:guest,nickname:'Guest QA',anonymous:true,hideAmount:true,amount:200,currency:'USD',claimable:true})).json();
+  assert.equal((await app.pay(refunded.id,'refunded-payment')).status,200);
+  assert.equal((await app.call('/test/refund',{provider:'fixture',transaction:'refunded-payment',refund:'guest-refund',amount:200})).status,200);
+  assert.equal((await app.call('/test/claim',{participant:owner,code:refunded.claimCode})).status,409);
+  assert.equal((await (await app.call('')).json()).count,0);
+});

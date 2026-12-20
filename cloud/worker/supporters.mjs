@@ -2,7 +2,7 @@ const CURRENCIES=new Set(['USD','EUR','UAH','KZT']);
 const DEFAULT_TIERS=[{name:'Supporter',cents:100},{name:'Silver Supporter',cents:500},{name:'Gold Supporter',cents:1000},{name:'Diamond Supporter',cents:2500},{name:'Legendary Supporter',cents:5000}];
 const encoder=new TextEncoder();
 const integer=(value,min,max)=>Number.isSafeInteger(value)&&value>=min&&value<=max;
-const identity=value=>typeof value==='string'&&/^[a-f0-9-]{36}$/.test(value);
+const identity=value=>typeof value==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
 const reference=value=>typeof value==='string'&&/^[A-Za-z0-9_.:-]{1,120}$/.test(value);
 const nickname=value=>typeof value==='string'&&value.trim().length>0&&[...value].length<=40&&!/[<>\x00-\x1f]/.test(value);
 const now=()=>Math.floor(Date.now()/1000);
@@ -83,12 +83,30 @@ async function hall(db,test,period){
 }
 
 async function createIntent(db,data){
-  if(!identity(data.participant)||!nickname(data.nickname)||!CURRENCIES.has(data.currency)||!integer(data.amount,1,100000000)||typeof data.anonymous!=='boolean'||typeof data.hideAmount!=='boolean')return reply({error:'invalid_request'},400);
+  if(!identity(data.participant)||!nickname(data.nickname)||!CURRENCIES.has(data.currency)||!integer(data.amount,1,100000000)||typeof data.anonymous!=='boolean'||typeof data.hideAmount!=='boolean'||(data.claimable!==undefined&&typeof data.claimable!=='boolean'))return reply({error:'invalid_request'},400);
   const id=crypto.randomUUID();
   await db.prepare('INSERT INTO support_intents VALUES(?,?,?,?,?,?,?,?,?,1)').bind(id,data.participant,data.nickname.trim(),+data.anonymous,+data.hideAmount,data.currency,data.amount,'fixture',now()+3600).run();
-  return reply({id,test:true,expires:now()+3600});
+  if(!data.claimable)return reply({id,test:true,expires:now()+3600});
+  const code=Array.from(crypto.getRandomValues(new Uint8Array(32)),byte=>byte.toString(16).padStart(2,'0')).join('');
+  const expires=now()+30*86400;
+  await db.prepare('INSERT INTO support_claims(intent,proof,expires) VALUES(?,?,?)').bind(id,await claimProof(code),expires).run();
+  return reply({id,test:true,expires:now()+3600,claimCode:code,claimExpires:expires});
 }
 
+async function claimProof(code){
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(code))),byte=>byte.toString(16).padStart(2,'0')).join('');
+}
+
+// Test harness only. A live adapter must supply a server-authenticated profile ID.
+async function claim(db,data){
+  if(!identity(data.participant)||typeof data.code!=='string'||!/^[a-f0-9]{64}$/.test(data.code))return reply({error:'invalid_request'},400);
+  const accepted=await db.prepare(`UPDATE support_claims SET claimed_by=?,claimed_at=?
+    WHERE proof=? AND expires>=? AND claimed_by IS NULL
+      AND EXISTS(SELECT 1 FROM support_payments p WHERE p.intent=support_claims.intent AND p.test=1
+        AND COALESCE((SELECT SUM(r.amount) FROM support_refunds r WHERE r.provider=p.provider AND r.transaction_id=p.transaction_id),0)<p.amount)
+    RETURNING intent`).bind(data.participant,now(),await claimProof(data.code),now()).first();
+  return accepted?reply({claimed:true}):reply({error:'invalid_or_used_claim'},409);
+}
 async function confirm(db,data){
   if(!identity(data.intent)||!reference(data.transaction)||!integer(data.amount,1,100000000)||!CURRENCIES.has(data.currency)||!integer(data.num,1,1000000000)||!integer(data.den,1,1000000000)||!integer(data.paidAt,1,now()+60))return reply({error:'invalid_request'},400);
   const usd=convertMinor(data.amount,data.num,data.den);
@@ -98,7 +116,6 @@ async function confirm(db,data){
     FROM support_intents i WHERE i.id=? AND i.test=1 AND i.provider='fixture' AND i.amount=? AND i.currency=? AND i.expires>=? RETURNING transaction_id`)
     .bind(data.transaction,data.paidAt,data.num,data.den,usd,data.intent,data.amount,data.currency,data.paidAt).first();
   if(!inserted)return reply({error:'invalid_or_used_intent'},409);
-  await audit(db,'test_payment',data.transaction);
   return reply({confirmed:true,usdCents:usd});
 }
 
@@ -110,7 +127,7 @@ async function refund(db,data){
     WHERE p.provider=? AND p.transaction_id=? AND p.test=1 AND COALESCE((SELECT SUM(amount) FROM support_refunds r WHERE r.provider=p.provider AND r.transaction_id=p.transaction_id),0)+?<=p.amount RETURNING refund_id`)
     .bind(data.refund,data.amount,now(),data.provider,data.transaction,data.amount).first();
   if(!inserted)return reply({error:'invalid_refund'},409);
-  await audit(db,'test_refund',data.transaction);return reply({refunded:true});
+  return reply({refunded:true});
 }
 
 export async function supporters(request,env){
@@ -141,9 +158,10 @@ export async function supporters(request,env){
     if(env.SUPPORTERS_TEST_MODE!=='1')return reply({error:'disabled'},403);
     if(path==='/supporters/test/hall'&&request.method==='GET')return reply(await hall(db,1,url.searchParams.get('period')));
     if(request.method!=='POST')return reply({error:'not_found'},404);
-    if(path==='/supporters/test/intent')return createIntent(db,await body(request));
-    if(path==='/supporters/test/confirm'&&await matchesSecret(request.headers.get('x-fixture-secret'),env.SUPPORTERS_FIXTURE_SECRET))return confirm(db,await body(request));
-    if(path==='/supporters/test/refund')return refund(db,await body(request));
+    if(path==='/supporters/test/intent')return await createIntent(db,await body(request));
+    if(path==='/supporters/test/confirm'&&await matchesSecret(request.headers.get('x-fixture-secret'),env.SUPPORTERS_FIXTURE_SECRET))return await confirm(db,await body(request));
+    if(path==='/supporters/test/claim'&&await matchesSecret(request.headers.get('x-fixture-secret'),env.SUPPORTERS_FIXTURE_SECRET))return await claim(db,await body(request));
+    if(path==='/supporters/test/refund')return await refund(db,await body(request));
     return reply({error:'not_found'},404);
   }catch{return reply({error:'invalid_request'},400);}
 }
