@@ -41,6 +41,7 @@ try {
             if (command === 'update_command' && args.name === 'status') return { current_version: '0.6.0-rc.3' };
             if (command === 'update_command' && args.name === 'check') return { status: 'up_to_date', channel: 'stable' };
             if (command === 'cloud' && args.name === 'directory') return { players: [], more: false };
+            if(command==='farm_capture'&&args.name==='status')return {session:null,activeJob:null,ready:false,config:{slots:[],interval:3,maxDelta:1000000,delivery:false,reportRegion:null}};
             return null;
         } };
     }, version);
@@ -95,6 +96,15 @@ try {
         assert.equal(marker.layer,'0');assert.equal(marker.buttonLayer,'1');
         assert.ok(Math.abs(marker.offset)<2&&Math.abs(marker.size)<2,`${name} active marker is misaligned`);
     }
+    await navigation.getByRole('button',{name:'Фарм',exact:true}).click();
+    const job=page.getByLabel('Работа для автоучёта');
+    await job.selectOption('Таксист');
+    await page.getByText('Распознавание отчётов этой работы в разработке',{exact:true}).waitFor();
+    await page.getByText('Распознавание отчётов этой работы в разработке',{exact:true}).click();
+    await page.getByRole('button',{name:'Помочь на GitHub'}).waitFor();
+    assert.equal(await page.getByText('Отчёт дальнобойщика',{exact:true}).count(),0);
+    await job.selectOption('Дальнобойщик');
+    assert.equal(await page.getByText('Отчёт дальнобойщика',{exact:true}).count(),1);
     await page.getByRole('button', { name: 'Ещё', exact: true }).click();
     await page.getByRole('button', { name: 'Игроки', exact: true }).click();
     const selector = page.getByRole('combobox', { name: 'Игровой сервер' });
