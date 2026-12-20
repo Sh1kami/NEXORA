@@ -1,0 +1,58 @@
+name: Isolated cloud client QA
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published preliminary version whose client is being tested
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  qa:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      QA_VERSION: ${{ inputs.version }}
+      NEXORA_CLOUD_ENDPOINT: 'https://script.google.com/macros/s/AKfycbxN_ZeLTHGdt-h2FRD83TUOjBMWIQpobBvooEQdwl0xPLR8IDbEzmZKTMmSOVCX3NnVPA/exec'
+      NEXORA_AI_ENDPOINT: ${{ vars.NEXORA_AI_ENDPOINT }}
+      NEXORA_GOOGLE_CLIENT_ID: ${{ vars.NEXORA_GOOGLE_CLIENT_ID }}
+      NEXORA_GOOGLE_DESKTOP_SECRET: ${{ secrets.NEXORA_GOOGLE_DESKTOP_SECRET }}
+    steps:
+      - name: Validate preliminary version
+        shell: pwsh
+        run: |
+          if ($env:QA_VERSION -notmatch '^\d+\.\d+\.\d+-rc\.\d+$') { throw 'Only a published preview can be built for QA.' }
+          if ($env:NEXORA_CLOUD_ENDPOINT -eq '${{ vars.NEXORA_CLOUD_ENDPOINT }}') { throw 'QA endpoint must be independent.' }
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: rustup update stable --no-self-update
+      - name: Compile with the isolated endpoint and no update signing key
+        shell: pwsh
+        run: |
+          npm --prefix ui ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm --prefix ui run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force target | Out-Null
+          $archive = Join-Path (Resolve-Path target).Path 'protocol-data.zip'
+          Invoke-WebRequest 'https://codeload.github.com/Fox-Cod/Protocol-Data/zip/5318f7dbef9119c68d93fc3151ef7c1c21121a5b' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '8E672E40929B4CEFFA6BB3EA2797AFBC90CA755D7ADE8E28CEDC6C9A80A22373') { throw 'Invalid offline rules archive.' }
+          $env:NEXORA_LEGAL_CORPUS = Join-Path (Resolve-Path target).Path 'legal-corpus-build.json'
+          python packaging/prepare-legal-corpus.py $archive $env:NEXORA_LEGAL_CORPUS
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --release --features custom-protocol --bin nexora
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: isolated-qa-client
+          path: target/release/nexora.exe
+          retention-days: 3
