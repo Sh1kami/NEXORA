@@ -20,6 +20,7 @@ function Wait-Element([string]$Name, [int]$Seconds, [bool]$Enabled = $false) {
 
 function Invoke-Button([string]$Name,[int]$Seconds) {
     $button = Wait-Element $Name $Seconds $true
+    try { $button.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView() } catch {}
     $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
@@ -30,7 +31,12 @@ function Write-UiState {
     }
 }
 
-Invoke-Button 'NEXORA AI' 40
+$null=Wait-Element 'NEXORA AI' 40 $true
+Start-Sleep -Seconds 3
+for($attempt=0;$attempt -lt 3;$attempt++) {
+    Invoke-Button 'NEXORA AI' 10
+    try { $null=Wait-Element 'Локально · Ollama' 6; break } catch { if($attempt -eq 2){throw 'Assistant screen did not open'} }
+}
 $combined=$false
 if (-not (Test-Path -LiteralPath $RuntimePath)) {
     try { $null=Wait-Element 'Установить локальный ИИ' 45; Invoke-Button 'Установить локальный ИИ' 30; $combined=$true }

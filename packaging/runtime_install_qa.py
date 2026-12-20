@@ -54,13 +54,24 @@ def main():
             conn.executemany('INSERT OR REPLACE INTO local_settings(key,value) VALUES(?,?)', [
                 ('ui_locale','ru'), ('cloud_disabled','1'), ('cloud_prompt_dismissed','1'),
                 ('updates_start','0'), ('updates_background','0'), ('ai_compute','cpu'),
-                ('ai_local_model','qwen2.5:1.5b'), ('game_processes','nexora-qa-never-game.exe')])
+                ('ai_local_model','qwen2.5:1.5b'), ('game_processes','nexora-qa-never-game.exe'), ('active_server','Phoenix')])
         with desktop.start(executable, environment=environment) as app:
             hwnd = wait_until(lambda: app.windows().get('NEXORA'), 30, 'NEXORA window unavailable')
             runtime = local / 'Nexora' / 'ai-runtime' / '0.40.22' / 'ollama.exe'
             manifest = models / 'manifests' / 'registry.ollama.ai' / 'library' / 'qwen2.5' / '1.5b'
-            result = subprocess.run(['pwsh','-NoProfile','-NonInteractive','-File',str(Path(__file__).with_name('runtime_install_qa.ps1')),
-                                     '-Handle',str(hwnd),'-RuntimePath',str(runtime),'-ManifestPath',str(manifest)],
+            use_cdp=False
+            if evaluate:
+                try:
+                    wait_until(lambda: check_cdp(port),15,'Hosted WebView2 CDP unavailable')
+                    use_cdp=True
+                except TimeoutError:
+                    pass
+            if use_cdp:
+                wizard=['node',str(Path(__file__).with_name('runtime_install_qa_cdp.mjs')),str(port)]
+            else:
+                wizard=['pwsh','-NoProfile','-NonInteractive','-File',str(Path(__file__).with_name('runtime_install_qa.ps1')),
+                        '-Handle',str(hwnd),'-RuntimePath',str(runtime),'-ManifestPath',str(manifest)]
+            result = subprocess.run(wizard,
                                     capture_output=True, encoding='utf-8', errors='replace', timeout=1100, creationflags=subprocess.CREATE_NO_WINDOW)
             (output / 'wizard.log').write_text(result.stdout + result.stderr, encoding='utf-8')
             if result.returncode:
@@ -68,7 +79,7 @@ def main():
             assert runtime.is_file() and manifest.is_file()
             if evaluate:
                 result_file=output/'assistant-quality.json'
-                if check_cdp(port):
+                if use_cdp:
                     evaluation=['node',str(Path(__file__).with_name('assistant_eval_cdp.mjs')),str(port),str(result_file)]
                 else:
                     evaluation=['pwsh','-NoProfile','-NonInteractive','-File',str(Path(__file__).with_name('assistant_eval_uia.ps1')),'-Handle',str(hwnd),'-Output',str(result_file),'-ManifestPath',str(manifest)]
