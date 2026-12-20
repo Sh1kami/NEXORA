@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>NEXORA — Privacy policy</title>
+  <link rel="icon" href="brand.png">
+  <style>
+    :root{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#f1eff9;background:#11131d;color-scheme:dark;line-height:1.65}
+    *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% 0,#392b595c,transparent 55%),#11131d}
+    header,main{width:min(calc(100% - 36px),820px);margin:auto}header{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:26px 0}
+    .brand{display:flex;align-items:center;gap:10px;font-weight:700;color:#f1eff9;text-decoration:none}.brand img{width:37px;height:37px;border-radius:11px}
+    main{padding:34px 0 72px}h1{font-size:clamp(35px,6vw,57px);margin:0;line-height:1.1;letter-spacing:-.045em}h2{font-size:1.35rem;margin:30px 0 10px}p,li{color:#d3d1e0}a{color:#cbb7ff;text-underline-offset:3px;overflow-wrap:anywhere}a:focus-visible{outline:2px solid #cab6ff;outline-offset:4px}
+    .panel{margin-top:24px;padding:clamp(18px,4vw,34px);background:linear-gradient(145deg,#2c2d46d8,#202331d9);border:1px solid #c1a8fa35;border-radius:24px;box-shadow:inset 0 1px #e3d5ff26,0 18px 50px #07081244}.language{display:flex;gap:16px}.muted{color:#abaabf;font-size:.92rem}ul{padding-left:22px}hr{border:0;border-top:1px solid #bdabef30;margin:30px 0}
+  </style>
+</head>
+<body>
+  <header><a class="brand" href="./"><img src="brand.png" alt="">NEXORA</a><nav class="language" aria-label="Language"><a href="#en">English</a><a href="#ru">Русский</a></nav></header>
+  <main>
+    <h1 id="en">Privacy policy</h1>
+    <p class="muted">NEXORA · Developer: Shikami · Updated 20 December 2026</p>
+    <div class="panel">
+      <p>NEXORA is an optional cloud-connected Windows finance and game-session companion for Majestic RP. You can use its offline financial features without signing in.</p>
+      <h2>Information and permissions</h2>
+      <ul>
+        <li>Local financial records, goals, inventory, photos and settings are stored on your computer. The optional cloud profile synchronizes these records to the NEXORA service operated through Google Apps Script and its Google storage.</li>
+        <li>Google sign-in uses OpenID Connect to verify your identity. The server verifies a Google identity token and stores a derived account identifier for profile association and recovery. Google account credentials are never requested by NEXORA. The Windows application stores OAuth credentials protected by Windows DPAPI.</li>
+        <li>The optional Google Drive permission <code>drive.appdata</code> allows NEXORA to read, create and delete its own application data. It is used for private recovery files and financial journals; the application does not request access to unrelated Drive files. Financial journal copies are encrypted.</li>
+        <li>Public profile statistics and game identifiers are displayed according to your visibility choices. Your Google email address is not used as a public game nickname.</li>
+      </ul>
+      <h2>Local and cloud AI</h2>
+      <p>Local inference is performed on your device. When you choose cloud AI and give consent, your question, limited prior conversation context and relevant game-rule excerpts are sent to Cloudflare Workers AI. The service also uses account-derived identifiers and usage counters to enforce quotas and prevent misuse. Avoid including private information in prompts.</p>
+      <p>Optional microphone dictation and game-screen recognition process selected input locally. Screen recognition tracks balances or supported job reports only when configured; recorded text and resulting financial entries may be saved as part of your NEXORA data.</p>
+      <h2>Data use and sharing</h2>
+      <p>Google API data is used for sign-in, profile association, recovery, and synchronization features requested by the user. It is not sold or used for advertising. NEXORA's use of Google API information is limited to these features and subject to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>.</p>
+      <p>Google, Cloudflare and GitHub provide authentication, storage, optional inference, hosting and software distribution. These services can process technical request metadata according to their own policies. The website displays aggregate download and community counts; it does not require Google sign-in.</p>
+      <h2>Access, retention and deletion</h2>
+      <p>Local records stay on your device until you delete them. Cloud records remain associated with your profile until removal. NEXORA includes options to delete local data and the cloud account, and to disconnect or revoke Google access. Account deletion removes active records and linked Drive copies when the connected account is available. Operational backup copies may persist separately; synchronization revision numbers are retained for other users' consistency.</p>
+      <p>You can also manage the NEXORA connection through <a href="https://myaccount.google.com/connections">your Google Account</a>. Removing access prevents subsequent Google synchronization.</p>
+      <h2>Contact</h2>
+      <p>Questions about privacy or data deletion can be directed to the developer through the <a href="https://github.com/Sh1kami/NEXORA/issues/new">NEXORA project</a>. Do not include tokens, recovery codes, private financial records or Google account details in a public issue.</p>
+      <hr>
+      <div lang="ru" id="ru">
+        <h1>Политика конфиденциальности</h1>
+        <p class="muted">NEXORA · Разработчик Shikami · 20 декабря 2026 года</p>
+        <p>NEXORA — финансовый помощник Windows для Majestic RP с необязательным облачным подключением. Локальные финансовые функции доступны без входа.</p>
+        <h2>Данные и разрешения</h2>
+        <ul>
+          <li>Операции, цели, склад, фотографии и настройки хранятся на компьютере. При подключении облачного профиля данные синхронизируются через Google Apps Script и хранилище NEXORA.</li>
+          <li>Вход Google использует OpenID Connect. Сервер проверяет токен личности и хранит производный идентификатор для привязки и восстановления профиля. Пароль Google приложение не запрашивает. OAuth-разрешения в Windows защищены DPAPI.</li>
+          <li>Разрешение <code>drive.appdata</code> предоставляет доступ к собственной служебной папке приложения на Google Диске для восстановления и финансовых журналов. Доступ к посторонним файлам не запрашивается. Финансовые журналы зашифрованы.</li>
+          <li>Игровые идентификаторы и публичная статистика отображаются согласно выбранной видимости. Почта Google не используется в качестве публичного ника.</li>
+        </ul>
+        <h2>ИИ и распознавание</h2>
+        <p>Локальный ИИ работает на устройстве. При выборе облачного ИИ и согласии пользователя в Cloudflare Workers AI передаются вопрос, ограниченный контекст диалога и выдержки правил игры. Идентификаторы аккаунтов и счётчики используются для контроля квот и защиты от злоупотреблений. Не указывайте личные сведения в вопросах.</p>
+        <p>Голосовой ввод и распознавание выбранных областей экрана работают локально. Результаты распознавания и записанные финансовые операции могут сохраняться в профиле NEXORA.</p>
+        <h2>Использование и хранение</h2>
+        <p>Данные Google используются для авторизации, привязки, восстановления и синхронизации по запросу пользователя. Они не продаются и не используются для рекламы. Использование ограничено указанными функциями с учётом <a href="https://developers.google.com/terms/api-services-user-data-policy">политики данных Google API</a>. Google, Cloudflare и GitHub предоставляют инфраструктуру и могут обрабатывать технические метаданные запросов согласно собственным политикам.</p>
+        <p>Данные остаются на ПК до удаления пользователем. Облачные записи связаны с профилем до удаления. В NEXORA доступны очистка локальных данных, удаление облачного аккаунта и отзыв Google-разрешения. Удаление аккаунта очищает действующие записи и связанные копии Drive при доступном подключении; отдельные резервные копии могут сохраняться. Номера ревизий остаются для согласованности данных других пользователей. Управление разрешениями доступно в <a href="https://myaccount.google.com/connections">аккаунте Google</a>.</p>
+        <h2>Контакт</h2>
+        <p>По вопросам конфиденциальности и удаления данных обращайтесь к разработчику через <a href="https://github.com/Sh1kami/NEXORA/issues/new">проект NEXORA</a>. Не публикуйте в заявке токены, коды восстановления, финансовые записи или данные Google-аккаунта.</p>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

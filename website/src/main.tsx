@@ -161,7 +161,7 @@ function App(){
       </section>
       <Supporters/>
     </main>
-    <footer className="wrap footer"><a className="brand" href="#top"><img src={asset('brand.png')} alt=""/><span>NEXORA</span></a><p>© Shikami · Every step counts</p><a className="support-link" href="#supporters"><Heart size={18}/> Поддержать проект</a><a href={repo}><Github size={19}/> Исходный код</a></footer>
+    <footer className="wrap footer"><a className="brand" href="#top"><img src={asset('brand.png')} alt=""/><span>NEXORA</span></a><p>© Shikami · Every step counts</p><a className="support-link" href="#supporters"><Heart size={18}/> Поддержать проект</a><a href={asset('privacy.html')}>Конфиденциальность</a><a href={repo}><Github size={19}/> Исходный код</a></footer>
   </>;
 }
 
