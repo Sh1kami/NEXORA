@@ -42,6 +42,7 @@ def main():
         subprocess.run([str(voice/'Release'/'whisper-cli.exe'),'-m',str(voice/'model.bin'),'-f',str(converted),'-l','en','-t','2','-ng','-nt','-np','-otxt','-of',str(transcript)],check=True,timeout=90,creationflags=subprocess.CREATE_NO_WINDOW)
         voice_result=transcript.with_suffix('.txt').read_text(encoding='utf-8').strip()
         assert 'park' in voice_result.lower() and 'vehicle' in voice_result.lower(),voice_result
+        (output/'result.json').write_text(json.dumps({'setupVoiceTranscription':voice_result},indent=2),encoding='utf-8')
     if evaluate:
         with socket.socket() as listener:
             listener.bind(('127.0.0.1',0));port=listener.getsockname()[1]
@@ -77,6 +78,8 @@ def main():
             if result.returncode:
                 raise RuntimeError(result.stdout + result.stderr)
             assert runtime.is_file() and manifest.is_file()
+            summary={'runtimeInstalled':True,'modelInstalled':True,'cpuModelTest':True,'setupVoiceTranscription':voice_result,'evaluationComplete':False}
+            (output/'result.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')
             if evaluate:
                 result_file=output/'assistant-quality.json'
                 if use_cdp:
@@ -87,7 +90,8 @@ def main():
                 print(result.stdout,flush=True)
                 if result.returncode:raise RuntimeError(result.stderr)
                 assert len(json.loads(result_file.read_text(encoding='utf-8-sig')))==50 and manifest.is_file()
-            (output/'result.json').write_text(json.dumps({'runtimeInstalled': True,'modelInstalled': True,'cpuModelTest': True,'setupVoiceTranscription':voice_result},indent=2),encoding='utf-8')
+                summary['evaluationComplete']=True
+            (output/'result.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')
             with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute("INSERT OR REPLACE INTO local_settings(key,value) VALUES('close_to_tray','0')")
             check(post_message(hwnd,0x0010,0,0))
