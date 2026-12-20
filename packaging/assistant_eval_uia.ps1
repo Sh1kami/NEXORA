@@ -53,6 +53,17 @@ $deadline=[DateTime]::UtcNow.AddSeconds(60)
 while(Test-Path -LiteralPath $ManifestPath){if([DateTime]::UtcNow -gt $deadline){throw 'Model was not removed'};Start-Sleep -Milliseconds 500}
 $deadline=[DateTime]::UtcNow.AddSeconds(60)
 do{$download=Find-Control 'Скачать модель' 'Button';if($download -and $download.Current.IsEnabled){break};Start-Sleep -Milliseconds 500}while([DateTime]::UtcNow -lt $deadline)
+# After deletion, the application may recommend another model for this runner.
+# Select the exact model whose manifest was deleted before downloading again.
+$selection=$window.FindAll($scope,[System.Windows.Automation.Condition]::TrueCondition)|Where-Object{$_.Current.ControlType -eq [System.Windows.Automation.ControlType]::ComboBox -and $_.Current.Name -like '*Qwen2.5*'}|Select-Object -First 1
+if($selection){
+  $pattern=$selection.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+  $pattern.Expand()
+  $option=$window.FindAll($scope,[System.Windows.Automation.Condition]::TrueCondition)|Where-Object{$_.Current.Name -like 'qwen2.5:1.5b*' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::ListItem}|Select-Object -First 1
+  if(!$option){throw 'Model selection unavailable'}
+  $option.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+  Start-Sleep -Seconds 2
+}
 Invoke-Button 'Скачать модель'
 $deadline=[DateTime]::UtcNow.AddMinutes(8)
 while(!(Test-Path -LiteralPath $ManifestPath)){if([DateTime]::UtcNow -gt $deadline){throw 'Model reinstall timed out'};Start-Sleep -Seconds 1}
