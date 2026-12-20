@@ -3,7 +3,7 @@ const {chromium}=createRequire(new URL('../ui/package.json',import.meta.url))('p
 import assert from 'node:assert/strict';
 import {execFile,execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {mkdirSync,writeFileSync} from 'node:fs';
+import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 const [, , port,mode,output,database,appPid]=process.argv;
 const browser=await chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout:15000});
@@ -316,6 +316,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('button',{name:/^Основные правила проекта\s+\d+$/}).waitFor();
     assert.equal(await page.getByRole('button',{name:/^Уголовный кодекс\s+\d+$/}).count(),0);
     await action('preference',{key:'game_processes',value:'nexora-qa-never-game.exe'});
+    await page.waitForTimeout(3500);
     for(const provider of ['local']){
       const direct=await command('assistant',{name:'ask',data:{provider,consent:true,model:'qwen2.5:1.5b',question:'Может ли госник меня кафать по 2.2 дк если я просто рубил дерево?'}});
       assert.equal(direct.reference,true);
@@ -325,7 +326,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
       const civil=await command('assistant',{name:'ask',data:{provider,consent:true,model:'qwen2.5:1.5b',question:'гк 21'}});
       assert.equal(civil.sources[0].section,'ГК · 21');
     }
-    for(const question of ['гк 21','Что означает NRD?'])await assert.rejects(command('assistant',{name:'ask',data:{provider:'cloud',consent:true,model:'qwen2.5:1.5b',question}}),cause=>String(cause).includes('Google'));
+    for(const question of ['гк 21','Что означает NRD?','Привет, что такое НРП?'])await assert.rejects(command('assistant',{name:'ask',data:{provider:'cloud',consent:true,model:'qwen2.5:1.5b',question}}),cause=>String(cause).includes('Google'));
     await navigate('NEXORA AI');
     await page.getByRole('combobox').first().waitFor();
     assert.equal(await page.getByRole('button',{name:'Облако',exact:true}).isDisabled(),true);
@@ -348,6 +349,76 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.locator('.ai-download-progress').getByRole('button',{name:'Отмена',exact:true}).waitFor();
     await screenshot('ai-calibration-progress');
     console.log('Offline corpus contains separate Phoenix criminal and traffic codes and OOC rules');
+  }else if(mode==='sidebar-profile'){
+    await onboard('NEXORA QA Whitelock');
+    await page.getByRole('button',{name:'Расширенный',exact:true}).click();
+    await page.locator('.sidebar-profile').waitFor();
+    await navigate('Настройки');
+    for(const scale of ['1','1.15','1.3','1.5']){
+      await page.getByLabel('Масштаб интерфейса').selectOption(scale);
+      await page.waitForTimeout(250);
+      const layout=await page.locator('.sidebar-profile').evaluate(profile=>{
+        const name=profile.querySelector('strong'), status=profile.querySelector('small');
+        const nav=profile.parentElement.querySelector('nav');
+        const box=profile.getBoundingClientRect(), text=name.getBoundingClientRect(), detail=status.getBoundingClientRect();
+        return {height:text.height,line:parseFloat(getComputedStyle(name).lineHeight),nameTop:text.top,boxTop:box.top,statusTop:detail.top,nameBottom:text.bottom,statusBottom:detail.bottom,boxBottom:box.bottom,navBottom:nav.getBoundingClientRect().bottom};
+      });
+      assert.ok(layout.height>0&&layout.nameTop>=layout.boxTop&&layout.nameBottom<=layout.statusTop&&layout.statusBottom<=layout.boxBottom&&layout.navBottom<=layout.boxTop+1,JSON.stringify(layout));
+      await screenshot('sidebar-profile-'+scale);
+    }
+    await page.getByLabel('Масштаб интерфейса').selectOption('1');
+    await page.waitForFunction(()=>parseFloat(document.querySelector('.workspace').style.getPropertyValue('--workspace-fade-bottom'))>0);
+    await page.locator('.workspace').evaluate(node=>node.scrollTop=node.scrollHeight);
+    await page.waitForFunction(()=>parseFloat(document.querySelector('.workspace').style.getPropertyValue('--workspace-fade-bottom'))===0&&parseFloat(document.querySelector('.workspace').style.getPropertyValue('--workspace-fade-top'))>0);
+    await screenshot('workspace-fade-bottom');
+    await page.locator('.main-glass-frame.lg-host').waitFor();
+    execFileSync('python',['-c','import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("INSERT OR REPLACE INTO local_settings(key,value) VALUES(\'ui_theme\',\'custom\')"); c.commit()',database],{windowsHide:true});
+    assert.equal((await command('preferences')).ui_theme,'violet');
+    await assert.rejects(action('preference',{key:'ui_theme',value:'custom'}));
+  }else if(mode==='mini-assistant'){
+    await onboard('NEXORA QA Assistant');
+    await action('preference',{key:'game_processes',value:'nexora-qa-never-game.exe'});
+    await page.waitForTimeout(3500);
+    await command('assistant',{name:'ask',data:{provider:'local',model:'qwen2.5:1.5b',question:'ГК 21'}});
+    await action('preference',{key:'ai_hotkey',value:'J'});
+    await assert.rejects(action('preference',{key:'ai_voice_hotkey',value:'J'}));
+    const quickPromise=context.waitForEvent('page');
+    await command('native',{name:'quick',data:{}});
+    const quick=await quickPromise;
+    const assistantPromise=context.waitForEvent('page');
+    await quick.getByRole('button',{name:'NEXORA AI',exact:true}).click();
+    const mini=await assistantPromise;
+    await mini.locator('.assistant-overlay').waitFor();
+    await mini.getByText('История диалога',{exact:false}).waitFor();
+    assert.match(await mini.locator('.legal-article').first().innerText(),/Гражданский кодекс|гражданских прав/);
+    await mini.screenshot({path:resolve(output,'mini-assistant.png'),animations:'disabled',omitBackground:true});
+    await Promise.all([mini.waitForEvent('close'),mini.getByRole('button',{name:'Закрыть',exact:true}).click()]);
+  }else if(mode==='voice-bundle'){
+    await onboard('NEXORA QA Voice');
+    const status=await command('speech',{name:'status',data:{}});assert.equal(status.installed,true);
+    const wav=readFileSync(new URL('../target/whisper-b5907-qa/qa-question.wav',import.meta.url)).toString('base64');
+    const result=await command('speech',{name:'transcribe',data:{wav}});assert.match(result.text,/drivers.*park|park.*vehicles/i);console.log(result.text);
+  }else if(mode==='model-delete'){
+    await onboard('NEXORA QA Models');
+    const initial=await command('assistant',{name:'setup',data:{}});assert.equal(initial.models.find(model=>model.id==='qwen2.5:1.5b').installed,true);assert.equal(initial.models.find(model=>model.id==='qwen2.5:3b').installed,true);
+    await command('assistant',{name:'select_model',data:{model:'qwen2.5:1.5b'}});
+    await assert.rejects(command('assistant',{name:'delete_model',data:{model:'qwen2.5:1.5b'}}));
+    await command('assistant',{name:'delete_model',data:{model:'qwen2.5:1.5b',confirmed:true}});
+    const final=await command('assistant',{name:'setup',data:{}});assert.equal(final.models.find(model=>model.id==='qwen2.5:1.5b').installed,false);assert.equal(final.models.find(model=>model.id==='qwen2.5:3b').installed,true);assert.equal(final.saved,'qwen2.5:3b');
+  }else if(mode==='ai-quality'){
+    await onboard('NEXORA QA AI Quality');
+    execFileSync('python',['-c','import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("INSERT OR REPLACE INTO local_settings(key,value) VALUES(\'ai_backend_v2/qwen2.5:1.5b\',\'CUDA\')"); c.commit()',database],{windowsHide:true});
+    const cases=JSON.parse(readFileSync(new URL('./assistant_eval_cases.json',import.meta.url),'utf8'));
+    const results=[];
+    for(const item of cases){
+      if(!item.followup)await command('assistant',{name:'clear_history',data:{provider:'local'}});
+      const start=performance.now();
+      try{const result=await command('assistant',{name:'ask',data:{provider:'local',model:'qwen2.5:1.5b',question:item.question}});results.push({...item,result,elapsedMs:Math.round(performance.now()-start)});}
+      catch(cause){results.push({...item,error:String(cause),elapsedMs:Math.round(performance.now()-start)});}
+      writeFileSync(resolve(output,'assistant-quality.json'),JSON.stringify(results,null,2));
+      if(results.at(-1)?.error?.includes('GTA'))break;
+    }
+    assert.equal(results.length,cases.length,'Evaluation interrupted');
   }else if(mode==='rc9-features'){
     await onboard('NEXORA_QA_RC9');
     const cancelled=crypto.randomUUID();

@@ -32,6 +32,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 Source: "{#BuildDir}\Nexora.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BuildDir}\update.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BuildDir}\update-recovery.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#VoiceBundleDir}\model.bin"; DestDir: "{app}\voice\b5907"; Flags: ignoreversion
+Source: "{#VoiceBundleDir}\Release\whisper-cli.exe"; DestDir: "{app}\voice\b5907\Release"; Flags: ignoreversion
+Source: "{#VoiceBundleDir}\Release\*.dll"; DestDir: "{app}\voice\b5907\Release"; Flags: ignoreversion
+Source: "third-party\whisper-cpp-LICENSE.txt"; DestDir: "{app}\voice\b5907"; Flags: ignoreversion
+Source: "third-party\whisper-model-LICENSE.txt"; DestDir: "{app}\voice\b5907"; Flags: ignoreversion
 Source: "{#WebViewBootstrap}"; Flags: dontcopy
 
 [INI]

@@ -29,7 +29,7 @@ export type Payload=Record<string, unknown>;
 export const api={
   boot:()=>invoke<Boot>('bootstrap'),
   appDetails:()=>invoke<{version:string;revision:string|null;builtAt:string|null;architecture:string;installed:boolean}>('app_details'),
-  projectLink:(page:'project'|'developer'|'changes'|'issues'|'suggestion')=>invoke<void>('project_link',{page}),
+  projectLink:(page:'project'|'developer'|'changes'|'issues'|'suggestion'|'support')=>invoke<void>('project_link',{page}),
   workspace:()=>invoke<Workspace>('workspace'),
   history:(kind=0,query='',offset=0,sort='newest')=>invoke<Row[]>('history',{kind,query,offset,sort}),
   action:<T=unknown>(name:string,data:Payload={})=>invoke<T>('action',{name,data}),

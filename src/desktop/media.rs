@@ -423,19 +423,19 @@ pub async fn preferences(state: tauri::State<'_, State>) -> Result<Value> {
     blocking(move || {
         let ledger = open(&path)?;
         let mut values = json!({});
+        if setting(&ledger,"ui_theme")?.as_deref()==Some("custom"){
+            ledger.set_local_setting("ui_theme","violet").map_err(err)?;
+        }
         for key in [
             "game_widgets",
             "game_notices",
             "game_hotkey",
+            "ai_hotkey",
+            "ai_voice_hotkey",
             "game_processes",
             "close_to_tray",
             "ui_theme",
             "ui_background",
-            "ui_custom_from",
-            "ui_custom_to",
-            "ui_custom_surface",
-            "ui_custom_accent",
-            "ui_glow_color",
             "ui_neon",
             "ui_neon_animation",
             "ui_window_opacity",

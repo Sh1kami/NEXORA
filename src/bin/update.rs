@@ -85,7 +85,7 @@ fn updater_info(state: tauri::State<'_, Ui>) -> Value {
     if let Ok(path) = paths::data(&o.root) {
         if let Ok(db) = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
             for key in ["ui_theme", "ui_background", "ui_window_opacity", "ui_glass_blur", "ui_backdrop_strength",
-                "ui_glass_system_blur", "ui_experimental_glass", "ui_custom_from", "ui_custom_to", "ui_custom_surface", "ui_custom_accent", "ui_glow_color",
+                "ui_glass_system_blur", "ui_experimental_glass",
                 "ui_neon", "ui_neon_animation", "ui_effects", "ui_reduced_motion", "ui_locale"] {
                 if let Ok(value) = db.query_row("SELECT value FROM local_settings WHERE key=?1", [key], |row| row.get::<_, String>(0)) {
                     appearance[key] = json!(value);

@@ -103,7 +103,7 @@
         <button class="secondary" onclick={()=>navigate('sale')}>{ui("Продажа")}</button><button class="secondary" onclick={()=>navigate(farm?'farm':'farm-start')}>{ui("Фарм")}</button>
       </div>
       <label class="switch-row"><span>{ui("Виджет фарма")}</span><input type="checkbox" role="switch" checked={w.farmWidget??false} onchange={(event)=>toggleFarmWidget(event.currentTarget.checked)}/></label>
-      <button class="text-button" onclick={()=>navigate('home')}>{ui("Открыть приложение")} <ArrowRight size={16}/></button>
+      <div class="two"><button class="secondary" onclick={()=>api.native('assistant')}>NEXORA AI</button><button class="text-button" onclick={()=>navigate('home')}>{ui("Открыть приложение")} <ArrowRight size={16}/></button></div>
     {/if}
   {:else}
     <div class="widget-body">

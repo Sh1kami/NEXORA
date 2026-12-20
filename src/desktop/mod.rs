@@ -51,6 +51,7 @@ pub fn project_link(page: &str) -> Result<()> {
         "changes" => "https://github.com/Sh1kami/NEXORA/releases",
         "issues" => "https://github.com/Sh1kami/NEXORA/issues/new",
         "suggestion" => "https://github.com/Sh1kami/NEXORA/issues/new?title=Feature%20request%3A%20",
+        "support" => "https://sh1kami.github.io/NEXORA/#supporters",
         _ => return Err("Неизвестная ссылка проекта".into()),
     };
     assistant::open_browser(link)

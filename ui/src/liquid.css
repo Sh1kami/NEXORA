@@ -63,14 +63,13 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
 /* The imported glass library paints the refraction and edge in its own layer. */
 :root[data-liquid=on] .lg-host{background:transparent!important;backdrop-filter:none!important}
 :root[data-liquid=on] .lg-host .lg-pane{pointer-events:none}
+.main-glass-frame{position:fixed;inset:0;border-radius:12px;pointer-events:none;z-index:-1}
+:root.main-window #app{isolation:isolate;position:relative}
 :root[data-theme=oled]{--canvas:0 0 0;--material:14 14 18;--glow:128 105 185;--accent:#d4c5fa;--violet:#b7a1e8;--field:#101014;--line:#b5a6de35}
 :root[data-theme=graphite]{--canvas:23 24 28;--material:45 47 53;--glow:150 157 175;--accent:#e2e5f0;--violet:#a5a9bf;--field:#222329;--line:#c5c9d336}
-:root[data-theme=custom]{--canvas:var(--custom-from);--material:var(--custom-surface);--accent:var(--custom-accent);--violet:var(--custom-accent);--field:rgb(var(--custom-surface));--line:color-mix(in srgb,var(--custom-accent) 26%,transparent)}
-:root.main-window[data-theme=custom][data-background=gradient] body{background-color:transparent;background-image:linear-gradient(140deg,rgb(var(--custom-from) / var(--window-alpha)),rgb(var(--custom-to) / var(--window-alpha)))}
 :root.child-window .overlay{--widget-opacity:var(--window-alpha,.73)}
 :root.child-window[data-liquid=on] .overlay.glass:not(.lg-host):not(.widget-content-only),
 :root.child-window[data-liquid=on] .updater-window:not(.lg-host){background:linear-gradient(145deg,rgb(var(--material) / var(--widget-opacity)),rgb(var(--canvas) / var(--widget-opacity)))}
-:root.child-window[data-liquid=on][data-theme=custom][data-background=gradient] .overlay:not(.lg-host):not(.widget-content-only){background:linear-gradient(145deg,rgb(var(--custom-from) / var(--widget-opacity)),rgb(var(--custom-to) / var(--widget-opacity)))}
 :root.child-window .widget-overlay{overflow:hidden}
 :root.child-window .widget-overlay{width:calc(100% / var(--widget-scale,1));height:calc(100% / var(--widget-scale,1));font-size:1rem;transform:scale(var(--widget-scale,1));transform-origin:top left}
 .widget-overlay.widget-dark-text{--text:rgb(var(--widget-text-tone) var(--widget-text-tone) var(--widget-text-tone));--muted:var(--text);--positive:#14533e;--negative:#671c30;color:var(--text);text-shadow:0 1px 3px #fff8}

@@ -14,10 +14,16 @@ use tauri::Emitter;
 const VERSION: &str = "b5907";
 const RUNTIME_SIZE: u64 = 9_168_428;
 const MODEL_SIZE: u64 = 59_707_625;
-const MAX_AUDIO: usize = 44 + 16_000 * 2 * 25;
+const MAX_AUDIO: usize = 44 + 16_000 * 2 * 120;
 static VOICE_JOB: Mutex<()> = Mutex::new(());
 
 fn engine(path: &Path) -> Result<PathBuf> {
+    if let Ok(exe)=std::env::current_exe(){
+        if let Some(root)=exe.parent(){
+            let bundled=root.join("voice").join(VERSION);
+            if installed(&bundled){return Ok(bundled);}
+        }
+    }
     Ok(path
         .parent()
         .ok_or("Не найдена папка данных NEXORA")?
@@ -47,6 +53,31 @@ fn valid_wav(bytes: &[u8]) -> bool {
         && read(32) == 0x00100002
         && read(40) as usize == bytes.len() - 44
         && (bytes.len() - 44) % 2 == 0
+}
+
+pub(super) fn correct_game_speech(text:&str)->String {
+    let mut result=String::new();
+    let mut word=String::new();
+    let flush=|word:&mut String,result:&mut String|{
+        let lower=word.to_lowercase();
+        let replacement=match lower.as_str(){
+            "гостник"=>"госник",
+            "гостника"=>"госника",
+            "гостникам"=>"госникам",
+            "гостники"=>"госники",
+            "кефать"|"кефить"|"кафеть"|"кефеть"=>"кафать",
+            "кефнули"|"кафнули"=>"кафнули",
+            _=>word.as_str(),
+        };
+        if word.chars().next().is_some_and(char::is_uppercase)&&replacement!=word.as_str(){
+            let mut letters=replacement.chars();
+            if let Some(first)=letters.next(){result.extend(first.to_uppercase());result.extend(letters);}
+        }else{result.push_str(replacement);}
+        word.clear();
+    };
+    for c in text.chars(){if c.is_alphabetic(){word.push(c);}else{flush(&mut word,&mut result);result.push(c);}}
+    flush(&mut word,&mut result);
+    result
 }
 
 fn trusted(url: &reqwest::Url) -> bool {
@@ -230,7 +261,9 @@ fn transcribe(state: &State, dir: &Path, wav: &str) -> Result<String> {
     if !valid_wav(&bytes) {
         return Err("Не удалось прочитать запись голоса".into());
     }
-    let temp = dir.join(format!("recording-{}", uuid::Uuid::new_v4()));
+    let recordings=state.path.parent().ok_or("Не найдена папка данных NEXORA")?.join("voice-recordings");
+    fs::create_dir_all(&recordings).map_err(err)?;
+    let temp = recordings.join(format!("recording-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&temp).map_err(err)?;
     let result = (|| -> Result<String> {
         let input = temp.join("voice.wav");
@@ -256,7 +289,7 @@ fn transcribe(state: &State, dir: &Path, wav: &str) -> Result<String> {
             .stderr(std::process::Stdio::null())
             .spawn()
             .map_err(err)?;
-        let until = Instant::now() + Duration::from_secs(90);
+        let until = Instant::now() + Duration::from_secs(240);
         loop {
             if Instant::now() > until {
                 let _ = child.kill();
@@ -276,7 +309,7 @@ fn transcribe(state: &State, dir: &Path, wav: &str) -> Result<String> {
         if text.is_empty() {
             return Err("Речь не распознана. Попробуйте ещё раз".into());
         }
-        Ok(text.chars().take(650).collect())
+        Ok(correct_game_speech(&text).chars().take(1500).collect())
     })();
     let _ = fs::remove_dir_all(temp);
     result
@@ -290,7 +323,7 @@ pub async fn speech(
     name: String,
     data: Value,
 ) -> Result<Value> {
-    if window.label() != "main" {
+    if !matches!(window.label(),"main"|"assistant") {
         return Err("Голосовой ввод доступен в NEXORA AI".into());
     }
     let state = state.inner().clone();
@@ -311,6 +344,10 @@ pub async fn speech(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn corrects_known_roleplay_slang_without_replacing_unrelated_words(){
+        assert_eq!(correct_game_speech("Гостник может меня кефать? Кафе рядом."),"Госник может меня кафать? Кафе рядом.");
+    }
     #[test]
     fn accepts_only_bounded_mono_pcm_wav() {
         let mut bytes = vec![0; 44 + 3200];

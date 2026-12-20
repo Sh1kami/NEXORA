@@ -201,7 +201,7 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
             .set_local_setting("ui_advanced", if enabled { "1" } else { "0" })
             .map_err(err)?,
         "reset-appearance" => {
-            ledger.set_local_settings(&[("ui_theme","violet"),("ui_background","gradient"),("ui_custom_from","#131722"),("ui_custom_to","#25263a"),("ui_custom_surface","#2e334a"),("ui_custom_accent","#c8b7f4"),("ui_glow_color","#bd9df5"),("ui_neon","0"),("ui_neon_animation","0"),("ui_window_opacity","100"),("ui_zoom","1"),("ui_reduced_motion","0"),("ui_effects","balanced"),("ui_experimental_glass","1"),("ui_glass_adaptive","0"),("ui_glass_system_blur",""),("ui_glass_blur","65"),("ui_backdrop_strength","45"),("ui_sidebar_collapsed","0")]).map_err(err)?;
+            ledger.set_local_settings(&[("ui_theme","violet"),("ui_background","gradient"),("ui_neon","0"),("ui_neon_animation","0"),("ui_window_opacity","100"),("ui_zoom","1"),("ui_reduced_motion","0"),("ui_effects","balanced"),("ui_experimental_glass","1"),("ui_glass_adaptive","0"),("ui_glass_system_blur",""),("ui_glass_blur","65"),("ui_backdrop_strength","45"),("ui_sidebar_collapsed","0")]).map_err(err)?;
         }
         "preference" => {
             let key = text_at("key");
@@ -209,6 +209,8 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                 "game_widgets",
                 "game_notices",
                 "game_hotkey",
+                "ai_hotkey",
+                "ai_voice_hotkey",
                 "game_processes",
                 "close_to_tray",
                 "cloud_prompt_dismissed",
@@ -222,11 +224,6 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                 "ui_backdrop_strength",
                 "ui_theme",
                 "ui_background",
-                "ui_custom_from",
-                "ui_custom_to",
-                "ui_custom_surface",
-                "ui_custom_accent",
-                "ui_glow_color",
                 "ui_neon",
                 "ui_neon_animation",
                 "ui_window_opacity",
@@ -250,7 +247,11 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
             }
             let value = text_at("value");
             let allowed = match key {
-                "ui_theme" => matches!(value, "violet" | "ocean" | "forest" | "ember" | "oled" | "graphite" | "custom"),
+                "game_hotkey"|"ai_hotkey"|"ai_voice_hotkey"=> {
+                    (value.is_empty()||value.len()==1&&value.as_bytes()[0].is_ascii_uppercase())&&
+                    (value.is_empty()||["game_hotkey","ai_hotkey","ai_voice_hotkey"].into_iter().filter(|other|*other!=key).all(|other|setting(ledger,other).ok().flatten().as_deref().unwrap_or(if other=="game_hotkey"{"N"}else{""})!=value))
+                }
+                "ui_theme" => matches!(value, "violet" | "ocean" | "forest" | "ember" | "oled" | "graphite"),
                 "ui_background" => matches!(value, "gradient" | "solid"),
                 "ui_window_opacity" => value
                     .parse::<u8>()
@@ -258,8 +259,6 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                 "ui_glass_blur" | "ui_backdrop_strength" => value.parse::<u8>().is_ok_and(|value| value <= 100),
                 "ui_glass_adaptive" | "ui_glass_system_blur" => matches!(value, "0" | "1"),
                 "ui_neon" | "ui_neon_animation" => matches!(value,"0"|"1"),
-                "ui_custom_from" | "ui_custom_to" | "ui_custom_surface" | "ui_custom_accent" | "ui_glow_color" =>
-                    value.len()==7 && value.starts_with('#') && value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit),
                 _ => true,
             };
             if !allowed {

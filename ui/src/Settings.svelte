@@ -6,7 +6,7 @@
   import UpdatePanel from './UpdatePanel.svelte';
   import { languages, tr, type Locale } from './i18n';
   import { uiText } from './ui-text';
-  import { applyAppearance, backdropStrength, customColors, palettes } from './appearance';
+  import { applyAppearance, backdropStrength, palettes } from './appearance';
 
   type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null;background:boolean;outline:boolean;blur:number|null};
   type CloudInfo={available:boolean;enabled:boolean;connected:boolean;staged:boolean;endpoint:string|null;status:{pending:number;conflicts:number};conflicts:{entity:string;id:string;local:string;remote:string}[];stockRejections:[string,string,number][]};
@@ -226,17 +226,8 @@
       {#each Object.entries(palettes) as [id,label]}<option value={id}>{ui(label)}</option>{/each}</select></div>
     <div class="field-line"><label for="background">{ui("Фон окна")}</label><select id="background" value={String(prefs.ui_background??'gradient')} onchange={(event)=>appearance('ui_background',event.currentTarget.value)}>
       <option value="gradient">{ui("Градиент")}</option><option value="solid">{ui("Однотонный")}</option></select></div>
-    {#if prefs.ui_theme==='custom'}
-      {#each Object.entries({ui_custom_from:ui("Фон"),ui_custom_to:ui("Конец градиента"),ui_custom_surface:ui("Поверхности"),ui_custom_accent:ui("Акцент")}) as [key,label]}
-        {#if key!=='ui_custom_to'||prefs.ui_background!=='solid'}<div class="field-line">
-          <label for={key}>{label}</label><input id={key} type="color" value={String(prefs[key]??customColors[key as keyof typeof customColors])}
-            oninput={(event)=>previewAppearance(key,event.currentTarget.value)} onchange={(event)=>appearance(key,event.currentTarget.value)}/>
-        </div>{/if}
-      {/each}
-    {/if}
     <label class="switch-row"><span>{ui("Неоновый контур")}</span><input type="checkbox" role="switch" checked={prefs.ui_neon==='1'} onchange={(event)=>appearance('ui_neon',event.currentTarget.checked?'1':'0')}/></label>
-    {#if prefs.ui_neon==='1'}<div class="field-line"><label for="neon-color">{ui("Цвет свечения")}</label>
-      <input id="neon-color" type="color" value={String(prefs.ui_glow_color??customColors.ui_glow_color)} oninput={(event)=>previewAppearance('ui_glow_color',event.currentTarget.value)} onchange={(event)=>appearance('ui_glow_color',event.currentTarget.value)}/></div>
+    {#if prefs.ui_neon==='1'}
       <label class="switch-row"><span>{ui("Анимированное свечение")}</span><input type="checkbox" role="switch" checked={prefs.ui_neon_animation==='1'} onchange={(event)=>appearance('ui_neon_animation',event.currentTarget.checked?'1':'0')}/></label>
     {/if}
     <div class="field-line"><label for="window-opacity">{ui("Прозрачность фона окна")}</label><input id="window-opacity" type="range" min="0" max="100" step="1" value={100-Number(prefs.ui_window_opacity??100)}
@@ -244,7 +235,7 @@
       onchange={(event)=>appearance('ui_window_opacity',String(100-event.currentTarget.valueAsNumber))}/>
       <output for="window-opacity">{100-Number(prefs.ui_window_opacity??100)}%</output></div>
     <label class="switch-row"><span>{ui("Уменьшить анимацию")}</span><input type="checkbox" role="switch" checked={prefs.ui_reduced_motion==='1'} onchange={(event)=>{document.documentElement.classList.toggle('reduce-motion',event.currentTarget.checked);void set('ui_reduced_motion',event.currentTarget.checked)}}/></label>
-    <label class="switch-row"><span>{ui("Экспериментальный Liquid Glass")}</span><input type="checkbox" role="switch" checked={prefs.ui_experimental_glass!=='0'}
+    <label class="switch-row"><span>{ui("Жидкое стекло")}</span><input type="checkbox" role="switch" checked={prefs.ui_experimental_glass!=='0'}
       onchange={(event)=>changeGlass('ui_experimental_glass',event.currentTarget.checked)}/></label>
     <label class="switch-row"><span>{ui("Размытие рабочего стола и окон Windows")}</span><input type="checkbox" role="switch" checked={prefs.ui_glass_system_blur==='1'}
       onchange={(event)=>changeGlass('ui_glass_system_blur',event.currentTarget.checked)}/></label>
@@ -364,6 +355,8 @@
     <label class="switch-row"><span>{ui("Запускать вместе с Windows")}</span><input type="checkbox" role="switch" checked={Boolean(prefs.autostart)} onchange={(event)=>{const enabled=event.currentTarget.checked;void run(async()=>{await api.native('autostart',{enabled});await preferences()})}}/></label>
     <label class="switch-row"><span>{ui("Показывать виджеты при запуске GTA")}</span><input type="checkbox" role="switch" checked={prefs.game_widgets==='1'} onchange={(event)=>set('game_widgets',event.currentTarget.checked)}/></label>
     <label for="hotkey">{ui("Комбинация Alt +")}</label><input id="hotkey" maxlength="1" value={String(prefs.game_hotkey??'N')} onchange={(event)=>set('game_hotkey',event.currentTarget.value.toUpperCase())}/>
+    <label for="ai-hotkey">{t('aiHotkey')} · Alt +</label><input id="ai-hotkey" maxlength="1" value={String(prefs.ai_hotkey??'')} placeholder="—" onchange={(event)=>set('ai_hotkey',event.currentTarget.value.toUpperCase())}/>
+    <label for="voice-hotkey">{t('voiceHotkey')} · Alt +</label><input id="voice-hotkey" maxlength="1" value={String(prefs.ai_voice_hotkey??'')} placeholder="—" onchange={(event)=>set('ai_voice_hotkey',event.currentTarget.value.toUpperCase())}/>
     <label for="processes">{ui("Игровые процессы")}</label><input id="processes" value={String(prefs.game_processes??'GTA5.exe, GTA5_Enhanced.exe')} onchange={(event)=>set('game_processes',event.currentTarget.value)}/>
     <div class="actions"><button class="secondary" onclick={()=>api.native('quick')}>{ui("Быстрое меню")}</button><button class="primary" onclick={()=>helper?.close()}>{ui("Готово")}</button></div>
   </dialog>

@@ -77,7 +77,19 @@ try {
     if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(CN|O)=Microsoft Corporation') {
         throw 'Подлинность загрузчика Microsoft WebView2 не подтверждена.'
     }
-    & $Iscc "/DAppVersion=$version" "/DNumericVersion=$numericVersion" "/DBuildDir=$destination" "/DWebViewBootstrap=$bootstrap" packaging/nexora.iss
+    $voiceBundle = (New-Item -ItemType Directory -Force target/voice-bundle-b5907).FullName
+    $voiceArchive = Join-Path (Resolve-Path target).Path 'whisper-b5907-x64.zip'
+    $voiceModel = Join-Path $voiceBundle 'model.bin'
+    if (-not (Test-Path -LiteralPath $voiceArchive)) {
+        Invoke-WebRequest -Uri 'https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip' -OutFile $voiceArchive
+    }
+    if (-not (Test-Path -LiteralPath $voiceModel)) {
+        Invoke-WebRequest -Uri 'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin' -OutFile $voiceModel
+    }
+    if ((Get-FileHash -LiteralPath $voiceArchive).Hash -ne 'ECCA07B277D943E9B9F4712856A144B857271A6B333104E511E1988E80DB582B' -or
+        (Get-FileHash -LiteralPath $voiceModel).Hash -ne '422F1AE452ADE6F30A004D7E5C6A43195E4433BC370BF23FAC9CC591F01A8898') { throw 'Голосовой ввод не прошёл SHA-256.' }
+    Expand-Archive -LiteralPath $voiceArchive -DestinationPath $voiceBundle -Force
+    & $Iscc "/DAppVersion=$version" "/DNumericVersion=$numericVersion" "/DBuildDir=$destination" "/DWebViewBootstrap=$bootstrap" "/DVoiceBundleDir=$voiceBundle" packaging/nexora.iss
     if ($LASTEXITCODE -ne 0) { throw 'Сборка установщика завершилась ошибкой.' }
 
     $portable = Join-Path $destination "NEXORA-Portable-$version.zip"

@@ -20,6 +20,8 @@ use windows_sys::Win32::{
 
 const RECONFIGURE: u32 = WM_APP + 17;
 const HOTKEY: i32 = 1;
+const AI_HOTKEY: i32 = 2;
+const VOICE_HOTKEY: i32 = 3;
 pub const GAME_PROCESSES: &str = "GTA5.exe, GTA5_Enhanced.exe";
 
 #[derive(Clone)]
@@ -38,11 +40,14 @@ impl RootWake {
 pub struct Options {
     pub names: Vec<String>,
     pub hotkey: Option<u8>,
+    pub ai_hotkey: Option<u8>,
+    pub voice_hotkey: Option<u8>,
 }
 
 pub enum Event {
     Game(bool),
     QuickMenu,
+    Assistant(bool),
     HotkeyUnavailable,
 }
 
@@ -120,17 +125,19 @@ fn run(
             wake.request();
         }
     };
-    let register = |key: Option<u8>| {
+    let register = |id:i32,key: Option<u8>| {
         if let Some(key) = key {
             // MOD_NOREPEAT prevents holding a shortcut from reopening the menu.
-            if unsafe { RegisterHotKey(null_mut(), HOTKEY, MOD_ALT | MOD_NOREPEAT, u32::from(key)) }
+            if unsafe { RegisterHotKey(null_mut(), id, MOD_ALT | MOD_NOREPEAT, u32::from(key)) }
                 == 0
             {
                 event(Event::HotkeyUnavailable);
             }
         }
     };
-    register(current.hotkey);
+    register(HOTKEY,current.hotkey);
+    register(AI_HOTKEY,current.ai_hotkey);
+    register(VOICE_HOTKEY,current.voice_hotkey);
     let mut running = false;
     let mut sample = |names: &[String]| {
         if let Ok(next) = game_running(names) {
@@ -144,15 +151,14 @@ fn run(
     while unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } > 0 {
         match message.message {
             WM_HOTKEY if message.wParam == HOTKEY as usize => event(Event::QuickMenu),
+            WM_HOTKEY if message.wParam == AI_HOTKEY as usize => event(Event::Assistant(false)),
+            WM_HOTKEY if message.wParam == VOICE_HOTKEY as usize => event(Event::Assistant(true)),
             WM_TIMER if message.wParam == timer => sample(&current.names),
             RECONFIGURE => {
                 if let Some(next) = updates.try_iter().last() {
-                    if next.hotkey != current.hotkey {
-                        // Registration belongs to this thread and must be replaced here.
-                        unsafe {
-                            UnregisterHotKey(null_mut(), HOTKEY);
-                        }
-                        register(next.hotkey);
+                    if (next.hotkey,next.ai_hotkey,next.voice_hotkey)!=(current.hotkey,current.ai_hotkey,current.voice_hotkey) {
+                        for id in [HOTKEY,AI_HOTKEY,VOICE_HOTKEY]{unsafe{UnregisterHotKey(null_mut(),id);}}
+                        register(HOTKEY,next.hotkey);register(AI_HOTKEY,next.ai_hotkey);register(VOICE_HOTKEY,next.voice_hotkey);
                     }
                     current = next;
                     sample(&current.names);
@@ -166,6 +172,8 @@ fn run(
             KillTimer(null_mut(), timer);
         }
         UnregisterHotKey(null_mut(), HOTKEY);
+        UnregisterHotKey(null_mut(), AI_HOTKEY);
+        UnregisterHotKey(null_mut(), VOICE_HOTKEY);
     }
 }
 

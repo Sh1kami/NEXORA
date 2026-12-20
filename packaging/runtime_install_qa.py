@@ -4,11 +4,12 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import socket
 import subprocess
 import sys
 from contextlib import closing
 
-from live_update_windows import RunnerDesktop, wait_until
+from live_update_windows import RunnerDesktop, wait_until, check_cdp
 from smoke_windows import run_app, seed_upgrade_state, check, post_message
 
 
@@ -26,6 +27,11 @@ def main():
     local.mkdir(); models.mkdir()
     environment = {'LOCALAPPDATA': str(local), 'OLLAMA_MODELS': str(models),
                    'WEBVIEW2_USER_DATA_FOLDER': str(output / 'webview')}
+    evaluate=os.environ.get('EVALUATE_ASSISTANT')=='true'
+    if evaluate:
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1',0));port=listener.getsockname()[1]
+        environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS']=f'--remote-debugging-port={port}'
     with RunnerDesktop() as desktop:
         run_app(desktop, executable, environment={**environment, 'HTTPS_PROXY': 'http://127.0.0.1:1'}, measure=False)
         db = installation / 'nexora-data' / 'ledger.sqlite3'
@@ -46,6 +52,16 @@ def main():
             if result.returncode:
                 raise RuntimeError(result.stdout + result.stderr)
             assert runtime.is_file() and manifest.is_file()
+            if evaluate:
+                result_file=output/'assistant-quality.json'
+                if check_cdp(port):
+                    evaluation=['node',str(Path(__file__).with_name('assistant_eval_cdp.mjs')),str(port),str(result_file)]
+                else:
+                    evaluation=['pwsh','-NoProfile','-NonInteractive','-File',str(Path(__file__).with_name('assistant_eval_uia.ps1')),'-Handle',str(hwnd),'-Output',str(result_file)]
+                result=subprocess.run(evaluation,capture_output=True,encoding='utf-8',timeout=2200,creationflags=subprocess.CREATE_NO_WINDOW)
+                print(result.stdout,flush=True)
+                if result.returncode:raise RuntimeError(result.stderr)
+                assert len(json.loads(result_file.read_text(encoding='utf-8-sig')))==50
             (output/'result.json').write_text(json.dumps({'runtimeInstalled': True,'modelInstalled': True,'cpuModelTest': True},indent=2),encoding='utf-8')
             with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute("INSERT OR REPLACE INTO local_settings(key,value) VALUES('close_to_tray','0')")

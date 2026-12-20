@@ -40,11 +40,14 @@ fn runtime_directory() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Nexora/ai-runtime").join(RUNTIME_VERSION))
 }
 
-pub fn model_present(model:&str)->bool {
-    let Some((family,tag))=model.split_once(':') else{return false};
-    if family!="qwen2.5"||!matches!(tag,"1.5b"|"3b"|"7b"|"14b"){return false;}
+pub fn model_size(model:&str)->Option<u64> {
+    let (family,tag)=model.split_once(':')?;
+    if family!="qwen2.5"||!matches!(tag,"1.5b"|"3b"|"7b"|"14b"){return None;}
     let folder=std::env::var_os("OLLAMA_MODELS").map(PathBuf::from).or_else(||std::env::var_os("USERPROFILE").map(|path|PathBuf::from(path).join(".ollama/models")));
-    folder.is_some_and(|folder|folder.join("manifests/registry.ollama.ai/library").join(family).join(tag).is_file())
+    let path=folder?.join("manifests/registry.ollama.ai/library").join(family).join(tag);
+    let manifest:serde_json::Value=serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let layers=manifest["layers"].as_array()?;
+    Some(layers.iter().filter_map(|layer|layer["size"].as_u64()).fold(manifest["config"]["size"].as_u64().unwrap_or(0),u64::saturating_add))
 }
 
 pub fn installed() -> Option<PathBuf> {

@@ -21,6 +21,7 @@
   import { uiText } from './ui-text';
   import LegalCenter from './LegalCenter.svelte';
   import AssistantCenter from './AssistantCenter.svelte';
+  import Supporters from './Supporters.svelte';
   import ProfileCenter from './ProfileCenter.svelte';
   import Guide from './Guide.svelte';
   const params=new URL(location.href).searchParams;
@@ -34,7 +35,21 @@
   let page=$state('home');
   let tabHistory=['home'];
   let tabIndex=0;
-  let workspaceFade=$state(0);
+  function trackWorkspaceFade(node:HTMLElement){
+    const update=()=>{
+      const top=Math.max(0,Math.min(26,node.scrollTop));
+      const bottom=Math.max(0,Math.min(26,node.scrollHeight-node.clientHeight-node.scrollTop));
+      node.style.setProperty('--workspace-fade-top',`${top}px`);
+      node.style.setProperty('--workspace-fade-bottom',`${bottom}px`);
+      node.classList.toggle('scroll-fade',top>0||bottom>0);
+    };
+    const observer=new ResizeObserver(update);
+    observer.observe(node);
+    if(node.firstElementChild)observer.observe(node.firstElementChild);
+    node.addEventListener('scroll',update,{passive:true});
+    update();
+    return {destroy(){observer.disconnect();node.removeEventListener('scroll',update);}};
+  }
   let form=$state<FormSpec|null>(null);
   let multiReconcile=$state(false);
   let revision=$state(0);
@@ -220,7 +235,7 @@
   }
   function go(next:string,remember=true){
     if(remember&&next!==page){tabHistory=tabHistory.slice(0,tabIndex+1);tabHistory.push(next);tabIndex=tabHistory.length-1;}
-    page=next;error='';form=null;workspaceFade=0;if(next==='goals')sharedPending=0;document.querySelector('.workspace')?.scrollTo(0,0);
+    page=next;error='';form=null;if(next==='goals')sharedPending=0;document.querySelector('.workspace')?.scrollTo(0,0);
   }
   function mouseHistory(event:PointerEvent){
     if(view!=='main'||!w||![3,4].includes(event.button))return;
@@ -275,9 +290,10 @@
     catch(cause){error=message(cause)}
   }
 </script>
-<svelte:window onfocus={()=>focused=true} onblur={()=>focused=false} onpointerdown={mouseHistory} onpointerup={mouseHistory} onauxclick={event=>{if([3,4].includes(event.button))event.preventDefault();}}/>
+<svelte:window onfocus={()=>focused=true} onblur={()=>focused=false} onpointerdown={mouseHistory} onpointerup={mouseHistory} onkeydown={event=>{if(view==='assistant'&&event.key==='Escape'&&!document.querySelector('dialog[open]'))void api.native('close');}} onauxclick={event=>{if([3,4].includes(event.button))event.preventDefault();}}/>
 <svelte:document onvisibilitychange={()=>{visible=!document.hidden;if(visible){void refresh();void pollShared()}}}/>
 <LiquidOptics/>
+{#if view==='main'}<div class="main-glass-frame" aria-hidden="true"></div>{/if}
 {#if view==='main'}
   <dialog class="dialog glass" bind:this={cloudPrompt} oncancel={(event)=>{event.preventDefault();void decideCloud(false)}}>
     <header class="dialog-header"><div><h2>{t('cloudPrompt')}</h2><p>{t('cloudPromptText')}</p></div></header>
@@ -289,7 +305,9 @@
 {/if}
 
 {#if view!=='main'}
-  {#if w}<Overlay {view} {widget} {w} {refresh} {locale}/>{:else}<section class="overlay glass"><Logo size={33}/><p>{error||ui("Загрузка…")}</p><button class="secondary" onclick={()=>api.native('close')}>{ui("Закрыть")}</button></section>{/if}
+  {#if w&&view==='assistant'}
+    <section class="overlay glass assistant-overlay"><header class="overlay-header"><strong class="overlay-title" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}>NEXORA AI</strong><button class="icon-button" aria-label={t('close')} onclick={()=>api.native('close')}><X size={18}/></button></header><div class="assistant-overlay-content"><AssistantCenter {locale} game={w.game} compact voiceOnOpen={params.get('voice')==='1'}/></div></section>
+  {:else if w}<Overlay {view} {widget} {w} {refresh} {locale}/>{:else}<section class="overlay glass"><Logo size={33}/><p>{error||ui("Загрузка…")}</p><button class="secondary" onclick={()=>api.native('close')}>{ui("Закрыть")}</button></section>{/if}
 {:else}
   <header class="titlebar">
     <div class="title-drag" role="presentation" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}
@@ -355,10 +373,10 @@
             </div>
           {/each}
         </nav>
-        <button class="sidebar-profile" title={t('profile')} onclick={()=>go('profile')}><strong>{w.nickname||w.server}</strong><small><span class="server-dot" data-state={servicesState}></span>{w.server} · {t(w.cloudActive?'cloud':'local')}</small></button>
+        <button class="sidebar-profile" title={`${w.nickname||w.server} · ${t('profile')}`} onclick={()=>go('profile')}><strong>{w.nickname||w.server}</strong><small><span class="server-dot" data-state={servicesState}></span>{w.server} · {t(w.cloudActive?'cloud':'local')}</small></button>
       </aside>
       {/if}
-      <main class="workspace" class:scroll-fade={workspaceFade>0} style:--workspace-fade={workspaceFade+'px'} onscroll={(event)=>workspaceFade=Math.min(26,event.currentTarget.scrollTop)} aria-label={page==='assistant'?'NEXORA AI':t(page)}>
+      <main class="workspace" use:trackWorkspaceFade aria-label={page==='assistant'?'NEXORA AI':t(page)}>
         <div class="workspace-content" class:finance-home={w.advanced&&page==='home'} class:simple-home={!w.advanced&&page==='home'}>
           {#if page==='home'}
             {#if w.advanced}<FinanceDashboard {w} {locale} open={(spec)=>form=spec} {go}/>
@@ -380,6 +398,7 @@
             <button class="text-button dashboard-shortcut" onclick={()=>api.native('quick')}><kbd>Alt + N</kbd> {ui("Быстрое меню поверх игры")}</button>
           {:else if page==='legal'}{#key w.server}<div class="page-enter"><LegalCenter {locale} server={w.server}/></div>{/key}
           {:else if page==='assistant'}<div class="page-enter"><AssistantCenter {locale} game={w.game}/></div>
+          {:else if page==='supporters'}<div class="page-enter"><Supporters {locale}/></div>
           {:else if page==='profile'||page==='about'}{#key page}<div class="page-enter"><ProfileCenter {page} {w} {locale} {saveLocale} {refresh} openSettings={()=>go('settings')}/></div>{/key}
           {:else if page==='settings'||page==='widgets'}{#key page}<div class="page-enter">
             <Settings {page} {w} {refresh} {locale} {saveLocale}/></div>{/key}

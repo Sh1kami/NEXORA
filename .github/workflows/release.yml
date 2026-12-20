@@ -48,7 +48,7 @@ jobs:
       - run: ./packaging/build.ps1
       - run: npm --prefix ui run check
       - run: npm --prefix cloud ci --no-audit --no-fund
-      - run: node --test cloud/worker/index.test.mjs
+      - run: node --test cloud/worker/index.test.mjs cloud/worker/supporters.test.mjs
       - run: npm --prefix cloud test
       - run: cargo test --locked --all-targets
       - name: Sign the update and distribution checksums

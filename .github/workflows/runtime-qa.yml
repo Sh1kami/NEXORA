@@ -10,6 +10,11 @@ on:
         description: Version to verify
         required: true
         type: string
+      evaluate:
+        description: Evaluate 50 natural and legal questions on the installed model
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,12 +23,13 @@ permissions:
 jobs:
   runtime:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 55
     env:
       NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
       GH_TOKEN: ${{ github.token }}
       CANDIDATE_RUN: ${{ inputs.run_id }}
       CANDIDATE_VERSION: ${{ inputs.version }}
+      EVALUATE_ASSISTANT: ${{ inputs.evaluate }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -50,6 +56,7 @@ jobs:
         run: |
           node packaging/verify-release.mjs candidate --runtime --version $env:CANDIDATE_VERSION
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($env:EVALUATE_ASSISTANT -eq 'true') { npm --prefix ui ci --no-audit --no-fund; if ($LASTEXITCODE) { exit $LASTEXITCODE } }
           python packaging/runtime_install_qa.py candidate target/runtime-install-qa
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
@@ -60,3 +67,4 @@ jobs:
           path: |
             target/runtime-install-qa/wizard.log
             target/runtime-install-qa/result.json
+            target/runtime-install-qa/assistant-quality.json

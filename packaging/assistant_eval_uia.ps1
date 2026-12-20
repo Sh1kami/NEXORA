@@ -1,0 +1,45 @@
+param([long]$Handle,[string]$Output)
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$window=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$Handle)
+$scope=[System.Windows.Automation.TreeScope]::Descendants
+$nameProperty=[System.Windows.Automation.AutomationElement]::NameProperty
+function Find-Control([string]$Name,[string]$Type='') {
+  $condition=[System.Windows.Automation.PropertyCondition]::new($nameProperty,$Name)
+  foreach($element in $window.FindAll($scope,$condition)) {
+    if(!$Type -or $element.Current.ControlType.ProgrammaticName -eq ('ControlType.'+$Type)){return $element}
+  }
+}
+function Invoke-Button([string]$Name) {
+  $element=Find-Control $Name 'Button'
+  if(!$element -or !$element.Current.IsEnabled){throw "Button unavailable: $Name"}
+  $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+$cases=Get-Content -Raw (Join-Path $PSScriptRoot 'assistant_eval_cases.json')|ConvertFrom-Json
+$results=@()
+foreach($case in $cases){
+  $entry=@{category=$case.category;question=$case.question;expect=$case.expect;followup=[bool]$case.followup}
+  $start=[DateTime]::UtcNow
+  try{
+    if(!$case.followup -and (Find-Control 'Очистить диалог' 'Button')){Invoke-Button 'Очистить диалог';Start-Sleep -Milliseconds 400}
+    $edit=Find-Control 'Задать вопрос' 'Edit'
+    if(!$edit){throw 'Question input unavailable'}
+    $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($case.question)
+    Invoke-Button 'Задать вопрос'
+    Start-Sleep -Milliseconds 800
+    $deadline=[DateTime]::UtcNow.AddSeconds(160)
+    do{
+      $answer=Find-Control 'Ответ помощника'
+      $button=Find-Control 'Задать вопрос' 'Button'
+      if($answer -and $button -and $button.Current.IsEnabled){break}
+      Start-Sleep -Milliseconds 400
+    }while([DateTime]::UtcNow -lt $deadline)
+    if(!$answer){throw 'Assistant did not display an answer'}
+    $parts=@($answer.Current.Name)+@($answer.FindAll($scope,[System.Windows.Automation.Condition]::TrueCondition)|ForEach-Object{$_.Current.Name}|Where-Object{$_})
+    $entry.result=@{accessibleText=($parts -join "`n")}
+  }catch{$entry.error=$_.Exception.Message}
+  $entry.elapsedMs=[int]([DateTime]::UtcNow-$start).TotalMilliseconds
+  $results+=,$entry
+  $results|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $Output -Encoding utf8
+  Write-Output "$($results.Count)/$($cases.Count)"
+}

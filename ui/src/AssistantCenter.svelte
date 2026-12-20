@@ -4,11 +4,12 @@
   import { api, message } from './api';
   import { tr, type Locale } from './i18n';
   import VoiceInput from './VoiceInput.svelte';
-  type Setup={ram:number;vram?:number;threads:number;running:boolean;cloud:boolean;cloudAuthenticated:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;managedBackend:boolean;backends:Record<string,string>;models:{id:string;gb:number;min:number;installed:boolean}[]};
+  type Setup={ram:number;vram?:number;threads:number;running:boolean;cloud:boolean;cloudAuthenticated:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;managedBackend:boolean;backends:Record<string,string>;models:{id:string;gb:number;min:number;installed:boolean;bytes?:number|null}[]};
   type Quota={limit:number;remaining:number;reserved:number;used?:number;cost:number;resetsAt:string;available?:boolean};
-  type Answer={answer:string|null;reference?:boolean;definition?:boolean;sources:{id:number;title:string;section:string;source:string}[]};
+  type Answer={answer:string|null;reference?:boolean;definition?:boolean;general?:boolean;guidance?:string|null;sources:{id:number;title:string;section:string;source:string}[]};
+  type Turn={question:string;result:Answer};
   type ModelTest={ok:boolean;loadMs:number|null;contextMs:number|null;firstTokenMs:number|null;elapsedMs:number;tokensPerSecond:number|null};
-  let {locale,game}: {locale:Locale;game:boolean}=$props();
+  let {locale,game,compact=false,voiceOnOpen=false}: {locale:Locale;game:boolean;compact?:boolean;voiceOnOpen?:boolean}=$props();
   const t=(key:string)=>tr(locale,key);
   let setup=$state<Setup|null>(null);
   let quota=$state<Quota|null>(null);
@@ -19,9 +20,13 @@
   let question=$state('');
   let model=$state('');
   let answer=$state<Answer|null>(null);
+  let history=$state<Turn[]>([]);
+  let autoVoice=$state(localStorage.getItem('nexora-auto-voice')==='1');
+  let voiceAnswers=$state(localStorage.getItem('nexora-speak-answer')==='1');
   let sourceArticle=$state<{title:string;section:string;text:string;source:string;server:string}|null>(null);
   let sourceEdition=$state('');
   let sourceDialog=$state<HTMLDialogElement>();
+  let deleteDialog=$state<HTMLDialogElement>();
   let busy=$state(false);
   let voiceBusy=$state(false);
   let calibrating=$state(false);
@@ -47,9 +52,20 @@
   let modelTest=$state<ModelTest|null>(null);
   let selected=$derived(setup?.models.find(entry=>entry.id===model));
   let gameAllowsAnswer=$derived(!game||(setup?.lowGame&&model==='qwen2.5:1.5b'));
+  let canAsk=$derived(provider==='local'?!!(gameAllowsAnswer&&selected?.installed):!!(setup?.cloudAuthenticated&&consent&&quota?.available&&quota.remaining>=quota.cost));
+  async function loadHistory(next=provider){const previous=await api.assistant<Turn[]>('history',{provider:next});if(provider===next){history=previous;answer=previous.at(-1)?.result??null;}}
+  async function changeProvider(next:string){provider=next;consent=false;answer=null;history=[];try{await loadHistory(next);}catch(cause){error=message(cause);}}
+  async function clearHistory(){try{history=await api.assistant<Turn[]>('clear_history',{provider});answer=null;question='';}catch(cause){error=message(cause);}}
+  function speak(text:string){
+    if(!voiceAnswers||!('speechSynthesis' in window))return;
+    const voice=speechSynthesis.getVoices().find(item=>item.localService&&item.lang.toLowerCase().startsWith(locale));
+    if(!voice)return;
+    speechSynthesis.cancel();const utterance=new SpeechSynthesisUtterance(text);utterance.voice=voice;speechSynthesis.speak(utterance);
+  }
+  function voiceText(text:string){question=Array.from(text).slice(0,1500).join('');if(autoVoice&&canAsk&&!busy&&question.trim().length>=3)void command('ask');}
   async function refresh(){
     setup=await api.assistant<Setup>('setup');
-    if(!model)model=setup.saved??setup.recommended??'';
+    if(!model)model=setup.saved||setup.recommended||'';
     if(setup.cloud){
       quotaFailed=false;
       quota=await api.assistant<Quota>('quota').catch(()=>{quotaFailed=true;return null});
@@ -62,6 +78,8 @@
       if(name==='ask'){
         answer=null;
         answer=await api.assistant<Answer>(name,{provider,consent,question,model});
+        await loadHistory();
+        speak(answer?.answer??answer?.guidance??t('noEvidence'));
       }else if(name==='model_test'){
         modelTest=null;
         modelTest=await api.assistant<ModelTest>(name,{model});
@@ -69,11 +87,13 @@
         calibrating=true;calibration=null;attemptedCalibration.add(model);
         await api.assistant(name,{model});
         calibrating=false;calibration=null;
+      }else if(name==='delete_model'){
+        await api.assistant(name,{model,confirmed:true});model='';deleteDialog?.close();
       }else if(name!=='refresh'){
         await api.assistant(name,{model,...options});
       }
       await refresh();
-      if(model&&!game&&setup?.managedBackend&&!setup.cpuOnly&&setup.models.some(entry=>entry.id===model&&entry.installed)&&!setup.backends?.[model]&&!attemptedCalibration.has(model)){
+      if(!compact&&model&&!game&&setup?.managedBackend&&!setup.cpuOnly&&setup.models.some(entry=>entry.id===model&&entry.installed)&&!setup.backends?.[model]&&!attemptedCalibration.has(model)){
         attemptedCalibration.add(model);
         calibrating=true;
         try{await api.assistant('calibrate',{model});await refresh();}finally{calibrating=false;}
@@ -81,10 +101,10 @@
     }catch(cause){error=message(cause)}finally{busy=false;progress=null;speed=null;lastSample=null;calibrating=false;calibration=null;cancelPending=false;}
   }
   onMount(()=>{
-    void command('refresh');
+    void command('refresh');void loadHistory().catch(cause=>error=message(cause));
     const detach=listen<DownloadProgress>('nexora-ai-download',event=>downloadProgress(event.payload));
     const detachCalibration=listen<Calibration>('nexora-ai-calibration',event=>{calibrating=true;calibration=event.payload;});
-    return ()=>{void detach.then(fn=>fn()).catch(()=>{});void detachCalibration.then(fn=>fn()).catch(()=>{});};
+    return ()=>{void detach.then(fn=>fn()).catch(()=>{});void detachCalibration.then(fn=>fn()).catch(()=>{});if('speechSynthesis' in window)speechSynthesis.cancel();};
   });
   async function cancelCalibration(){if(cancelPending)return;cancelPending=true;try{await api.assistant('cancel_calibration');}catch(cause){error=message(cause);cancelPending=false;}}
   async function source(id:number){try{
@@ -93,7 +113,8 @@
   }catch(cause){error=message(cause)}}
   async function openSource(url:string){try{await api.legal('open',{url})}catch(cause){error=message(cause)}}
 </script>
-<header class="page-heading"><h1>NEXORA AI</h1><p>{t('legal')} · Majestic RP</p></header>
+{#if compact}<div class="between"><span class="muted">{t('aiAssistantIntro')}</span><button class="text-button" onclick={()=>api.native('navigate',{mode:'assistant'})}>{t('settings')}</button></div>{:else}
+<header class="page-heading"><h1>NEXORA AI</h1><p>{t('aiAssistantIntro')}</p></header>
 <div class="more-grid legal-grid">
   <section class="glass card" bind:this={localSection} tabindex="-1">
     <h2>{t('local')} · Ollama</h2>
@@ -103,7 +124,7 @@
       <label>Qwen2.5
         <select bind:value={model} disabled={busy} onchange={()=>{modelTest=null;void command('select_model')}}>
           {#each setup.models as item (item.id)}
-            <option value={item.id} disabled={item.min>setup.ram}>{item.id} · ~{item.gb} GB{item.installed?' · '+t('installed'):''}{item.id===setup.recommended?' · '+t('recommended'):''}</option>
+            <option value={item.id} disabled={item.min>setup.ram&&!item.installed}>{item.id} · {item.bytes?formatBytes(item.bytes):`~${item.gb} GB`}{item.installed?' · '+t('installed'):''}{item.id===setup.recommended?' · '+t('recommended'):''}</option>
           {/each}
         </select>
       </label>
@@ -119,6 +140,7 @@
         <button class="secondary" disabled={busy} onclick={()=>command('refresh')}>{t('refresh')}</button>
         <button class="primary" disabled={busy||game||!selected||selected.installed||(setup.freeGiB!==null&&setup.freeGiB<selected.gb)} onclick={()=>command('pull')}>{t(setup.running?'download':'aiDownloadAll')}</button>
         <button class="secondary" disabled={busy||game||!selected?.installed} onclick={()=>command('model_test')}>{t('testModel')}</button>
+        <button class="secondary" disabled={busy||game||!selected?.installed} onclick={()=>deleteDialog?.showModal()}>{t('aiDeleteModel')}</button>
         {#if setup.managedBackend}<button class="secondary" disabled={busy||game||setup.cpuOnly||!selected?.installed} onclick={()=>command('calibrate')}>{t('backendTest')}</button>{/if}
       </div>
       {#if setup.managedBackend}<p class="muted">{t('backendExplanation')}</p>{/if}
@@ -159,22 +181,31 @@
     <button class="secondary" onclick={()=>{localSection?.scrollIntoView({block:'start'});localSection?.focus({preventScroll:true})}}>{t('downloadAssistant')}</button>
   </section>
 </div>
+{/if}
 <form class="glass card" onsubmit={event=>{event.preventDefault();void command('ask')}}>
   <div class="segment" role="group" aria-label="NEXORA AI">
-    <button type="button" class:active={provider==='local'} disabled={busy} onclick={()=>{provider='local';consent=false}}>{t('local')}</button>
-    <button type="button" class:active={provider==='cloud'} disabled={busy||!setup?.cloudAuthenticated||quota?.available!==true} onclick={()=>provider='cloud'}>{t('cloud')}</button>
+    <button type="button" class:active={provider==='local'} disabled={busy||voiceBusy} onclick={()=>changeProvider('local')}>{t('local')}</button>
+    <button type="button" class:active={provider==='cloud'} disabled={busy||voiceBusy||!setup?.cloudAuthenticated||quota?.available!==true} onclick={()=>changeProvider('cloud')}>{t('cloud')}</button>
   </div>
+  {#if history.length}<details class="ai-conversation"><summary>{t('aiConversation')} · {history.length}</summary>
+    {#each history as turn,index (index)}<div class="ai-turn"><strong>{turn.question}</strong><p>{turn.result.answer??turn.result.guidance??t('noEvidence')}</p></div>{/each}
+    </details><button type="button" class="text-button" disabled={busy||voiceBusy} onclick={clearHistory}>{t('aiClearConversation')}</button>{/if}
   {#if setup?.cloud&&!setup.cloudAuthenticated}<p class="muted">{t('aiGoogleRequired')}</p>{/if}
-  <label>{t('ask')}<textarea bind:value={question} minlength="3" maxlength="650" required></textarea></label>
-  <VoiceInput {locale} {game} disabled={busy} onBusy={value=>voiceBusy=value} onText={text=>question=Array.from([question.trim(),text].filter(Boolean).join(' ')).slice(0,650).join('')}/>
+  {#if compact&&setup&&provider==='local'&&!selected?.installed}<p class="muted">{t('aiModelRequired')}</p>{/if}
+  <label>{t('ask')}<textarea bind:value={question} placeholder={t('aiQuestionExample')} minlength="3" maxlength="1500" required></textarea></label>
+  <VoiceInput {locale} {game} disabled={busy} autoStart={voiceOnOpen} onBusy={value=>voiceBusy=value} onText={voiceText}/>
+  <label class="switch-row"><span>{t('voiceAutoSend')}</span><input type="checkbox" role="switch" bind:checked={autoVoice} onchange={()=>localStorage.setItem('nexora-auto-voice',autoVoice?'1':'0')}/></label>
+  <label class="switch-row"><span>{t('voiceSpeakAnswers')}</span><input type="checkbox" role="switch" bind:checked={voiceAnswers} onchange={()=>{localStorage.setItem('nexora-speak-answer',voiceAnswers?'1':'0');if(!voiceAnswers&&'speechSynthesis' in window)speechSynthesis.cancel();}}/></label>
   {#if provider==='cloud'}<label class="switch-row ai-consent"><span>{t('consent')}</span><input type="checkbox" role="switch" bind:checked={consent}/></label>{/if}
-  <button class="primary" disabled={busy||voiceBusy||(provider==='local'?(!gameAllowsAnswer||!selected?.installed):(!setup?.cloudAuthenticated||!consent||!quota||quota.available!==true||quota.remaining<quota.cost))}>{busy?t('loading'):t('ask')}</button>
+  <button class="primary" disabled={busy||voiceBusy||!canAsk}>{busy?t('loading'):t('ask')}</button>
 </form>
 {#if error}<p class="notice error" role="alert">{error}</p>{/if}
 {#if answer}
-  <section class="glass card legal-article" aria-live="polite">
+  <section class="glass card legal-article" aria-label={t('aiAnswer')} aria-live="polite">
     {#if answer.reference}<h2>{t('aiDirectArticle')}</h2>{/if}
+    {#if answer.general}<p class="muted">{t('aiGeneralAnswer')}</p>{/if}
     <p>{answer.answer??t('noEvidence')}</p>
+    {#if answer.guidance}<p class="muted">{t('aiGeneralAnswer')}</p><p>{answer.guidance}</p>{/if}
     {#if answer.definition}<p class="muted">{t('aiDefinitionNote')}</p>{/if}
     {#if !answer.answer&&answer.sources.length}<p class="muted">{t('aiRelatedRules')}</p>{/if}
     {#each answer.sources as item (item.id)}<button class="text-button" onclick={()=>source(item.id)}>{item.title} {item.section}</button>{/each}
@@ -186,4 +217,8 @@
     <p>{sourceArticle.text}</p>
     {#if sourceArticle.source==='https://forum.majestic-rp.ru/'}<p class="muted">{t('aiArchiveOrigin')}</p>{/if}
     <button class="text-button" onclick={()=>sourceArticle&&openSource(sourceArticle.source)}>{t(sourceArticle.source==='https://forum.majestic-rp.ru/'?'aiForumHome':'aiOriginalSource')}</button></article>{/if}
+</dialog>
+<dialog class="dialog glass" bind:this={deleteDialog}>
+  <h2>{t('aiDeleteModel')}?</h2><p>{model} · {t('aiDeleteModelConfirm')}</p>
+  <div class="dialog-actions"><button class="secondary" disabled={busy} onclick={()=>deleteDialog?.close()}>{t('cancel')}</button><button class="danger" disabled={busy} onclick={()=>command('delete_model')}>{t('aiDeleteModel')}</button></div>
 </dialog>

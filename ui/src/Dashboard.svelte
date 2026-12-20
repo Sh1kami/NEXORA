@@ -55,6 +55,7 @@
       <button class="text-button" title={t('quickMenu')} aria-label={t('quickMenu')} onclick={()=>api.native('quick')}><kbd>Alt + N</kbd></button></div>
   </header>
 
+  <div class="simple-overview">
   <section class="glass simple-balance" aria-label={t('available')}>
     <p class="balance-label"><Wallet size={17}/> {t('available')}</p>
     <strong class="display-money" bind:this={balanceText}>{money(w.available,locale)}</strong>
@@ -63,8 +64,8 @@
       <div class="balance-updated">{#if w.lastReconciliation}<small class="muted">{lastCheck}</small>{/if}<button class="secondary" title={lastCheck} onclick={() => open(reconcile(w))}>{t('reconcile')}</button></div>
     </div>
   </section>
-
-  <QuickActions {w} {open} {locale} simple />
+  <section class="simple-action-panel" aria-label={t('quickActions')}><h2>{t('quickActions')}</h2><QuickActions {w} {open} {locale} simple /></section>
+  </div>
 
   <div class="simple-pair">
     <section class="glass simple-card simple-goal">

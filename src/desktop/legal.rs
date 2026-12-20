@@ -530,13 +530,19 @@ pub(super) fn article_reference(query: &str) -> Option<(&'static str, String)> {
 }
 
 pub(super) fn normalize_query(query: &str) -> String {
-    let mut lower = query.to_lowercase();
-    if lower.split(|c:char| !c.is_alphanumeric()).any(|word| matches!(word,"нрд"|"nrd"|"nonrp")) {
+    let mut lower = super::speech::correct_game_speech(query).to_lowercase();
+    if lower.split(|c:char| !c.is_alphanumeric()).any(|word| matches!(word,"нрд"|"nrd")) {
         lower.push_str(" nonRP drive non rp drive");
+    }
+    if lower.split(|c:char| !c.is_alphanumeric()).any(|word| matches!(word,"нрп"|"nrp"|"nonrp"|"нонрп")) {
+        lower.push_str(" nonRP non RP non-roleplay");
     }
     if lower.contains("госник") {lower.push_str(" сотрудник правоохранительных органов");}
     if lower.contains("кафа")||lower.contains("кафн") {lower.push_str(" задержание задерживать");}
-    lower.chars().take(650).collect()
+    if lower.contains("рубил")||lower.contains("лесоруб") {lower.push_str(" рубка лес дерево древесина работа лесоруба");}
+    if lower.contains("остановил")||lower.contains("остановка") {lower.push_str(" остановка транспортного средства проверка документов основание полиция");}
+    if lower.contains("жалоб")||lower.contains("пожаловат") {lower.push_str(" жалоба обжалование прокуратура доказательства сотрудник");}
+    lower.chars().take(1500).collect()
 }
 
 pub fn search(

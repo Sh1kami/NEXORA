@@ -322,6 +322,18 @@ fn overlay(app: &AppHandle, name: &str, width: f64, height: f64) -> Result<()> {
     Ok(())
 }
 
+fn assistant_overlay(app:&AppHandle,voice:bool)->Result<()> {
+    if let Some(window)=app.get_webview_window("assistant"){
+        if voice{window.show().map_err(err)?;window.set_focus().map_err(err)?;window.emit("nexora-voice-start",()).map_err(err)?;return Ok(());}
+        return window.destroy().map_err(err);
+    }
+    let page=format!("index.html?view=assistant&voice={}",if voice{1}else{0});
+    let window=crate::update_paths::auxiliary(app,"assistant",page).title("NEXORA AI").resizable(false)
+        .inner_size(480.0,650.0).skip_taskbar(true).always_on_top(true).focused(true).build().map_err(err)?;
+    crate::update_paths::show_auxiliary(&window).map_err(err)?;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn native(
     app: AppHandle,
@@ -371,6 +383,10 @@ pub async fn native(
         }
         "drag" => window.start_dragging().map_err(err)?,
         "quick" => overlay(&app, "quick", 460.0, 390.0)?,
+        "assistant" => {
+            assistant_overlay(&app,data["voice"].as_bool().unwrap_or(false))?;
+            if window.label()=="quick"{window.destroy().map_err(err)?;}
+        }
         "navigate" => {
             main_window(&app);
             let mode = data["mode"].as_str().unwrap_or("");
@@ -507,6 +523,7 @@ fn monitor(app: AppHandle, state: State, tray_start: bool) {
                     Event::HotkeyUnavailable => {
                         let _ = app.emit("nexora-hotkey-error", ());
                     }
+                    Event::Assistant(voice)=>{let _=assistant_overlay(&app,voice);}
                     Event::Game(running) => {
                         state.game.store(running, Ordering::Relaxed);
                         if running {super::ollama_backend::stop();}
@@ -570,6 +587,7 @@ fn read_options(state: &State) -> crate::game_monitor::Options {
     let names =
         option("game_processes").unwrap_or_else(|| crate::game_monitor::GAME_PROCESSES.into());
     let hotkey = option("game_hotkey").unwrap_or_else(|| "N".into());
+    let key=|name:&'static str|option(name).and_then(|value|value.as_bytes().first().copied().filter(u8::is_ascii_uppercase));
     crate::game_monitor::Options {
         names: crate::game_monitor::process_names(&names),
         hotkey: hotkey
@@ -577,5 +595,7 @@ fn read_options(state: &State) -> crate::game_monitor::Options {
             .first()
             .copied()
             .filter(u8::is_ascii_uppercase),
+        ai_hotkey:key("ai_hotkey"),
+        voice_hotkey:key("ai_voice_hotkey"),
     }
 }

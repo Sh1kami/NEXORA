@@ -1,4 +1,4 @@
-export const MAX_RECORDING_SECONDS=25;
+export const MAX_RECORDING_SECONDS=120;
 const OUTPUT_RATE=16000;
 
 export function encodeVoice(samples:Float32Array,sampleRate:number):string {
@@ -20,7 +20,7 @@ export function encodeVoice(samples:Float32Array,sampleRate:number):string {
   return btoa(binary);
 }
 
-export async function recordVoice(signal:AbortSignal){
+export async function recordVoice(signal:AbortSignal,deviceId=''){
   if(!navigator.mediaDevices?.getUserMedia||!window.AudioContext)throw new Error('Микрофон недоступен');
   const context=new AudioContext();
   let stream:MediaStream|undefined;
@@ -35,7 +35,7 @@ export async function recordVoice(signal:AbortSignal){
   signal.addEventListener('abort',close,{once:true});
   try{
     await context.resume();
-    stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
+    stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true,...(deviceId?{deviceId:{exact:deviceId}}:{})},video:false});
     if(signal.aborted){stream.getTracks().forEach(track=>track.stop());throw new Error('Запись отменена');}
     await context.audioWorklet.addModule(new URL('./voice-worklet.js',location.href));
     if(signal.aborted)throw new Error('Запись отменена');
