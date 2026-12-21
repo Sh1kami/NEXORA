@@ -96,6 +96,13 @@ test('general answers can use no rules, still require authorization, and cannot 
   assert.deepEqual(await legal.json(),{answer:null,citations:[],verdict:'uncertain'});
 });
 
+test('general conversation does not publish unverified server rank or payout numbers',async t=>{
+  const app=fixture(undefined,false,{answer:'На Majestic нужен 5 уровень и зарплата 1000 долларов.',citations:[],general:true});
+  t.after(app.close);
+  const result=await app.ask('one',{question:'Как повысить ранг дальнобойщика?',language:'ru',sources:[],rules_required:false});
+  assert.deepEqual(await result.json(),{answer:null,citations:[]});
+});
+
 test('unknown legal situations can ask for clarification without invented citations',async t=>{
   const app=fixture({prompt_tokens:180,completion_tokens:30},false,{answer:null,citations:[],general:false,guidance:'Which server and what reason did the officer give?'});
   t.after(app.close);

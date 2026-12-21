@@ -8,7 +8,9 @@ smoke=importlib.util.module_from_spec(spec);spec.loader.exec_module(smoke)
 exe_source=Path(sys.argv[1] if len(sys.argv)>1 else root/'dist/Nexora.exe').resolve()
 output=Path(os.environ.get('NEXORA_CAPTURE_DIR',root/'target/tauri-native-shots')).resolve()
 output.mkdir(parents=True,exist_ok=True)
-with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-tauri-',ignore_cleanup_errors=True) as temp:
+scratch=root/'target'
+scratch.mkdir(exist_ok=True)
+with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-tauri-',dir=scratch,ignore_cleanup_errors=True) as temp:
     for mode in (sys.argv[2:] or ['fresh','upgrade','offline','modes','modes-reopen']):
         work=Path(temp)/({'modes-reopen':'modes','premium-reopen':'premium'}.get(mode,mode))
         if mode not in ('modes-reopen','premium-reopen'):
