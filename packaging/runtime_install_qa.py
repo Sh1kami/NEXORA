@@ -29,6 +29,7 @@ def main():
     environment = {'LOCALAPPDATA': str(local), 'OLLAMA_MODELS': str(models),
                    'WEBVIEW2_USER_DATA_FOLDER': str(output / 'webview')}
     evaluate=os.environ.get('EVALUATE_ASSISTANT')=='true'
+    simulate_game=os.environ.get('NEXORA_QA_GAME')=='true'
     model=os.environ.get('NEXORA_QA_MODEL') or 'qwen2.5:1.5b'
     assert model in ('qwen2.5:1.5b','qwen2.5:3b'),model
     model_name,model_tag=model.split(':')
@@ -58,7 +59,8 @@ def main():
             conn.executemany('INSERT OR REPLACE INTO local_settings(key,value) VALUES(?,?)', [
                 ('ui_locale','ru'), ('cloud_disabled','1'), ('cloud_prompt_dismissed','1'),
                 ('updates_start','0'), ('updates_background','0'), ('ai_compute','cpu'),
-                ('ai_local_model',model), ('game_processes','nexora-qa-never-game.exe'), ('active_server','Phoenix')])
+                ('ai_local_model',model), ('game_processes','Nexora.exe' if simulate_game else 'nexora-qa-never-game.exe'),
+                ('ai_game_policy','allow' if simulate_game else 'pause'), ('active_server','Phoenix')])
         with desktop.start(executable, environment=environment) as app:
             hwnd = wait_until(lambda: app.windows().get('NEXORA'), 30, 'NEXORA window unavailable')
             runtime = local / 'Nexora' / 'ai-runtime' / '0.40.22' / 'ollama.exe'
@@ -81,7 +83,7 @@ def main():
             if result.returncode:
                 raise RuntimeError(result.stdout + result.stderr)
             assert runtime.is_file() and manifest.is_file()
-            summary={'runtimeInstalled':True,'model':model,'modelInstalled':True,'cpuModelTest':True,'setupVoiceTranscription':voice_result,'evaluationComplete':False}
+            summary={'runtimeInstalled':True,'model':model,'modelInstalled':True,'cpuModelTest':True,'simulatedGame':simulate_game,'setupVoiceTranscription':voice_result,'evaluationComplete':False}
             (output/'result.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')
             if evaluate:
                 result_file=output/'assistant-quality.json'

@@ -23,6 +23,11 @@ on:
         options:
           - 'qwen2.5:1.5b'
           - 'qwen2.5:3b'
+      simulate_game:
+        description: Verify model installation, inference and reinstall while the client detects a simulated running game
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,6 +44,7 @@ jobs:
       CANDIDATE_VERSION: ${{ inputs.version }}
       EVALUATE_ASSISTANT: ${{ inputs.evaluate }}
       NEXORA_QA_MODEL: ${{ inputs.model }}
+      NEXORA_QA_GAME: ${{ inputs.simulate_game }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -555,18 +555,41 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     assert.equal(exact.verdict,'no');assert.ok(exact.sources.some(item=>item.section==='ДК · 2.2'));
     const unknown=await command('assistant',{name:'ask',data:{provider:'local',question:'Меня кафают по 1.12 УК за то, что я рубил дерево'}});
     assert.equal(unknown.verdict,'uncertain');assert.ok(unknown.missingReference);
+    await action('preference',{key:'ui_experimental_glass',value:'1'});
+    await action('preference',{key:'ui_effects',value:'high'});
+    await navigate('Виджеты');
+    await page.locator('.widget-setting').first().waitFor();
+    await page.waitForFunction(()=>document.documentElement.dataset.liquid==='on');
+    const cardStyles=await page.locator('.widget-setting').evaluateAll(elements=>elements.map(element=>{
+      const style=getComputedStyle(element);return [element.classList.contains('lg-host'),style.backgroundColor,style.backgroundImage,style.borderColor,style.boxShadow];
+    }));
+    assert.ok(cardStyles.length>=10&&cardStyles.every(style=>!style[0]&&JSON.stringify(style)===JSON.stringify(cardStyles[0])));
+    await screenshot('widget-settings-uniform');
     const widgetEvent=context.waitForEvent('page');
     await action('farm-start',{account,title:'Дальнобойщик',showWidget:true,autoCapture:false});
     const widget=await widgetEvent;
     await widget.locator('.farm-widget-controls').waitFor({state:'attached'});
     const collapsed=await widget.evaluate(()=>innerHeight);
     assert.ok(collapsed<=130);
-    await widget.locator('.overlay').dispatchEvent('pointerenter');
+    const sampleMotion=event=>widget.evaluate(async event=>{
+      const pane=document.querySelector('.farm-widget');
+      const frames=[];
+      pane.dispatchEvent(new PointerEvent(event));
+      const start=performance.now();
+      while(performance.now()-start<460){await new Promise(requestAnimationFrame);frames.push([innerHeight,pane.getBoundingClientRect().height]);}
+      return frames;
+    },event);
+    const opening=await sampleMotion('pointerenter');
     await widget.waitForFunction(before=>innerHeight>=before+40,collapsed);
     await widget.locator('.widget-controls-visible').waitFor();
+    const expanded=await widget.evaluate(()=>innerHeight);
+    assert.ok(opening.some(([,height])=>height>collapsed+3&&height<expanded-3),'Widget did not animate its visible height');
+    assert.ok(new Set(opening.map(([height])=>height)).size<=2,'Native window resized repeatedly');
     await widget.screenshot({path:resolve(output,'farm-widget-expanded.png'),animations:'disabled',omitBackground:true});
-    await widget.locator('.overlay').dispatchEvent('pointerleave');
+    const closing=await sampleMotion('pointerleave');
     await widget.waitForFunction(before=>Math.abs(innerHeight-before)<2,collapsed);
+    assert.ok(closing.some(([,height])=>height>collapsed+3&&height<expanded-3),'Widget did not animate its closing height');
+    assert.ok(new Set(closing.map(([height])=>height)).size<=2,'Native window resized repeatedly while closing');
     await widget.screenshot({path:resolve(output,'farm-widget-collapsed.png'),animations:'disabled',omitBackground:true});
   }else if(mode==='auxiliary'){
     await onboard('NEXORA_QA_Windows');

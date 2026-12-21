@@ -33,6 +33,12 @@ function Write-UiState {
 
 $null=Wait-Element 'NEXORA AI' 40 $true
 Start-Sleep -Seconds 3
+if($env:NEXORA_QA_GAME -eq 'true') {
+    Invoke-Button 'Простой' 10
+    $null=Wait-Element 'GTA запущена' 30
+    Invoke-Button 'Расширенный' 10
+    Write-Output 'Game detection is active during managed model installation.'
+}
 for($attempt=0;$attempt -lt 3;$attempt++) {
     Invoke-Button 'NEXORA AI' 10
     try { $null=Wait-Element 'Локально · Ollama' 6; break } catch { if($attempt -eq 2){throw 'Assistant screen did not open'} }
