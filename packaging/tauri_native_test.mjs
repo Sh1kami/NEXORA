@@ -652,7 +652,8 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
       try{
         await session.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:2,mobile:false});
         await target.waitForTimeout(450);
-        await target.screenshot({path:resolve(output,'web-'+name+'.png'),animations:'disabled',omitBackground:false,scale:'device'});
+        const frame=await session.send('Page.captureScreenshot',{format:'png',fromSurface:true,captureBeyondViewport:false});
+        writeFileSync(resolve(output,'web-'+name+'.png'),Buffer.from(frame.data,'base64'));
       }finally{await session.send('Emulation.clearDeviceMetricsOverride');await session.detach();}
     };
     await highResolution(page,'simple',1280,800);
