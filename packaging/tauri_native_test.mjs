@@ -405,6 +405,17 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await assert.rejects(command('assistant',{name:'delete_model',data:{model:'qwen2.5:1.5b'}}));
     await command('assistant',{name:'delete_model',data:{model:'qwen2.5:1.5b',confirmed:true}});
     const final=await command('assistant',{name:'setup',data:{}});assert.equal(final.models.find(model=>model.id==='qwen2.5:1.5b').installed,false);assert.equal(final.models.find(model=>model.id==='qwen2.5:3b').installed,true);assert.equal(final.saved,'qwen2.5:3b');
+  }else if(mode==='ai-calibration'){
+    await onboard('NEXORA QA AI Calibration');
+    const model='qwen2.5:1.5b';
+    const result=await command('assistant',{name:'calibrate',data:{model}});
+    assert.ok(result.scores.length>=1);
+    assert.ok(result.scores.every(score=>score.tokensPerSecond>0&&score.scoreMs>0));
+    assert.equal(result.backend,[...result.scores].sort((a,b)=>a.scoreMs-b.scoreMs)[0].backend);
+    const setup=await command('assistant',{name:'setup',data:{}});
+    assert.equal(setup.backends[model],result.backend);
+    writeFileSync(resolve(output,'actual-calibration.json'),JSON.stringify(result,null,2));
+    console.log(JSON.stringify({calibration:result}));
   }else if(mode==='ai-quality'){
     await onboard('NEXORA QA AI Quality');
     execFileSync('python',['-c','import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("INSERT OR REPLACE INTO local_settings(key,value) VALUES(\'ai_backend_v3/qwen2.5:1.5b\',\'CUDA\')"); c.commit()',database],{windowsHide:true});

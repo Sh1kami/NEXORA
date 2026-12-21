@@ -42,7 +42,7 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
                      'NO_PROXY':'localhost,127.0.0.1'}
         if mode in ('service-live','supporters-live'):
             environment.pop('HTTPS_PROXY');environment.pop('ALL_PROXY');environment.pop('NO_PROXY')
-        if mode in ('ai-quality','model-delete'):
+        if mode in ('ai-quality','model-delete','ai-calibration'):
             runtime=root/'target'/'ollama-qa-0.40.22'
             managed=work/'appdata'/'Nexora'/'ai-runtime'/'0.40.22'
             managed.mkdir(parents=True)
@@ -67,7 +67,7 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
             else: raise RuntimeError(f'WebView2 debugging port unavailable; windows={list(process.windows())}')
             database=work/'nexora-data'/'ledger.sqlite3'
             check=subprocess.run(['node',str(root/'packaging/tauri_native_test.mjs'),str(port),mode,str(output),str(database),str(process.pid)],
-                                 capture_output=True,text=True,timeout=2400 if mode=='ai-quality' else 240,encoding='utf-8',creationflags=subprocess.CREATE_NO_WINDOW)
+                                 capture_output=True,text=True,timeout=2400 if mode=='ai-quality' else 480 if mode=='ai-calibration' else 240,encoding='utf-8',creationflags=subprocess.CREATE_NO_WINDOW)
             print(check.stdout,flush=True,end='')
             if check.returncode!=0: raise RuntimeError(check.stderr)
             windows=process.windows()

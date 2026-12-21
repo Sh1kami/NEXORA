@@ -50,6 +50,16 @@ jobs:
         run: |
           node packaging/verify-release.mjs candidate --runtime --version $env:CANDIDATE_VERSION
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Write-Host (Get-CimInstance Win32_OperatingSystem).Caption
+          $settingsPath='HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+          if (!(Test-Path $settingsPath)) { New-Item -Path $settingsPath -Force | Out-Null }
+          $prior=(Get-ItemProperty -Path $settingsPath -Name EnableTransparency -ErrorAction SilentlyContinue).EnableTransparency
+          Write-Host "Hosted transparency setting before QA: $prior"
+          Set-ItemProperty -Path $settingsPath -Name EnableTransparency -Value 1 -Type DWord
+          try {
+            $ui=[Windows.UI.ViewManagement.UISettings,Windows.UI.ViewManagement,ContentType=WindowsRuntime]::new()
+            Write-Host "Advanced effects: $($ui.AdvancedEffectsEnabled)"
+          } catch { Write-Host 'Advanced effects API unavailable on hosted system.' }
           python -m pip install pillow
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python packaging/native_backdrop_qa.py candidate target/native-backdrop-qa

@@ -83,11 +83,13 @@ def main():
                     else:raise RuntimeError('NEXORA native window not found.')
                     app_width=min(width-48,1280)
                     app_height=min(height-48,800)
-                    check(set_position(hwnd,None,(width-app_width)//2,(height-app_height)//2,app_width,app_height,0x0010))
                     # The background must sit immediately below the client. Other runner windows
                     # may have appeared above it during startup.
                     pattern_window=get_ancestor(background.winfo_id(),2)
                     check(pattern_window)
+                    topmost=c.c_void_p(-1)
+                    check(set_position(pattern_window,topmost,0,0,0,0,0x0013))
+                    check(set_position(hwnd,topmost,(width-app_width)//2,(height-app_height)//2,app_width,app_height,0x0010))
                     check(set_position(pattern_window,hwnd,0,0,0,0,0x0013))
                     bounds=w.RECT()
                     check(get_rect(hwnd,c.byref(bounds)))

@@ -9,6 +9,7 @@ use windows::{
         CompositionEffectBrush, CompositionEffectSourceParameter, CompositionGetValueStatus,
         Compositor, Desktop::DesktopWindowTarget, SpriteVisual,
     },
+    UI::ViewManagement::UISettings,
     Win32::{
         Foundation::{E_INVALIDARG, HWND},
         Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute},
@@ -240,6 +241,17 @@ pub fn set(window: &tauri::WebviewWindow, strength: u8) -> Result<(), String> {
         }
         if !windows.contains_key(label) && strength == 0 {
             return Ok(());
+        }
+        if strength==0 {
+            if let Some((_,backdrop))=windows.remove(label){let _=backdrop.radius(0);}
+            return enable_host_brush(hwnd,false).map_err(|error|error.to_string());
+        }
+        // Windows may render a solid host backdrop when its transparency policy is off.
+        // Keep the ordinary transparent window usable instead of drawing that opaque layer.
+        if UISettings::new().and_then(|settings|settings.AdvancedEffectsEnabled()).is_ok_and(|enabled|!enabled){
+            if let Some((_,backdrop))=windows.remove(label){let _=backdrop.radius(0);}
+            let _=enable_host_brush(hwnd,false);
+            return Err("В Windows отключены эффекты прозрачности. Включите их в системных настройках для размытия фона.".into());
         }
         if !windows.contains_key(label) {
             enable_host_brush(hwnd, true).map_err(|error| error.to_string())?;
