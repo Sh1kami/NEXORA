@@ -21,6 +21,18 @@ const GENERAL_PROMPT: &str = "You are NEXORA, a concise, helpful conversational 
 static LOCAL_JOB: Mutex<()> = Mutex::new(());
 static CHAT_JOB: Mutex<()> = Mutex::new(());
 
+fn cloud_lock(state:&State)->Result<std::sync::MutexGuard<'_,()>>{
+    let until=Instant::now()+Duration::from_secs(6);
+    loop{
+        match state.cloud.try_lock(){
+            Ok(guard)=>return Ok(guard),
+            Err(std::sync::TryLockError::WouldBlock) if Instant::now()<until=>std::thread::sleep(Duration::from_millis(150)),
+            Err(std::sync::TryLockError::WouldBlock)=>return Err("Облако ещё синхронизирует данные. Повторите вопрос через несколько секунд.".into()),
+            Err(error)=>return Err(err(error)),
+        }
+    }
+}
+
 fn chat_key(ledger:&nexora::Ledger,provider:&str)->Result<String>{
     if !matches!(provider,"local"|"cloud"){return Err("Выберите провайдера".into());}
     Ok(format!("ai_chat/{provider}/{}",ledger.active_server().map_err(err)?.unwrap_or_default()))
@@ -51,6 +63,17 @@ fn reference_lookup(question:&str)->bool {
 fn external_law(text:&str)->bool {
     let text=text.to_lowercase();
     ["ук рф","дк рф","гк рф","коап рф","российской федерации","уголовного кодекса россии","законы россии","уголовного кодекса украины","criminal code of russia","russian criminal code"].iter().any(|term|text.contains(term))
+}
+
+fn detention_guidance(question:&str,language:&str)->Option<&'static str>{
+    let query=super::speech::correct_game_speech(question).to_lowercase();
+    if !["кафа","кафн","задерж","арест","посад","затрим","handcuff","detain","arrest","тұтқын","ұста"].iter().any(|term|query.contains(term)){return None;}
+    Some(match language{
+        "uk"=>"Попросіть співробітника назвати точну статтю та підставу затримання. Спокійно поясніть, що саме робили. Не чиніть опору; попросіть адвоката або старшого співробітника. Якщо правила дозволяють, збережіть запис ситуації, час, місце та статик співробітника. Потім перевірте статтю і процедуру у правовому центрі та за потреби подайте скаргу через офіційний канал сервера.",
+        "en"=>"Ask the officer for the exact article and reason for detention. Calmly explain what you were doing. Avoid resisting; request a lawyer or senior officer. If server rules permit, save a recording, time, location and the officer's static ID. Check the article and procedure in the legal centre, then use the official server complaint channel if appropriate.",
+        "kk"=>"Қызметкерден нақты бапты және ұстау себебін сұраңыз. Не істегеніңізді сабырмен түсіндіріңіз. Қарсылық көрсетпей, адвокат немесе аға қызметкер сұраңыз. Сервер ережелері рұқсат етсе, оқиғаның жазбасын, уақытын, орнын және қызметкердің статикалық ID-сін сақтаңыз. Бап пен рәсімді құқықтық орталықтан тексеріп, қажет болса сервердің ресми шағым арнасына жүгініңіз.",
+        _=>"Попроси сотрудника назвать точную статью и основание задержания. Спокойно объясни, что именно делал. Не сопротивляйся; попроси адвоката или старшего сотрудника. Если правила сервера разрешают, сохрани запись ситуации, время, место и статик сотрудника. Затем проверь статью и порядок задержания в правовом центре и при необходимости подай жалобу через официальный канал сервера.",
+    })
 }
 
 fn game_term(question:&str,language:&str)->Option<&'static str>{
@@ -575,7 +598,8 @@ pub async fn assistant(
                     if setting(&ledger,"cloud_disabled")?.as_deref()==Some("1")||!ledger.cloud_profile().map_err(err)?.is_some_and(|profile|profile.owner.is_some()){
                         return Err("Подключите облачный профиль NEXORA через Google".into());
                     }
-                    let _guard=state.cloud.lock().map_err(err)?;
+                    let _=app.emit("nexora-ai-phase","aiCheckingGoogle");
+                    let _guard=cloud_lock(&state)?;
                     super::google_drive::ensure_identity_token(&ledger)?;
                 }
                 let low_game = setting(&ledger,"ai_game_policy")?.as_deref()==Some("low");
@@ -602,11 +626,17 @@ pub async fn assistant(
                     if !followup {if let Some(answer)=game_term(question,&language){return Ok(json!({"answer":answer,"sources":[],"general":true}));}}
                 }
                 let reference=legal::article_reference(question);
+                let guidance=detention_guidance(&search_query,&language);
                 let mut matches=if rules_required{legal::search(&db,&server,&search_query,false,5)?}else{Vec::new()};
                 if let Some((title,number))=&reference {
                     let exact=matches.iter().find(|item|item.section.trim_end_matches('.').rsplit(" · ").next()==Some(number.as_str()));
                     if exact.is_none() && !reference_lookup(question) {
-                        return Ok(json!({"answer":null,"sources":matches,"verdict":"uncertain","missingReference":format!("{title} {number}")}));
+                        if guidance.is_some(){
+                            for item in legal::search(&db,&server,"основание задержания адвокат разъяснение причины",false,3)?{
+                                if !matches.iter().any(|old|old.id==item.id){matches.push(item);}
+                            }
+                        }
+                        return Ok(json!({"answer":null,"sources":matches,"verdict":"uncertain","missingReference":format!("{title} {number}"),"guidance":guidance}));
                     }
                     if let Some(item)=exact {
                     let article=legal::document(&db,&server,item.id)?;
@@ -614,7 +644,10 @@ pub async fn assistant(
                     let query=question.to_lowercase();
                     let definition=text.contains("— это") && !["задерж","арест","лишени","наказан"].iter().any(|term|text.contains(term))
                         && ["кафа","кафн","задерж","арест","посад","посдить"].iter().any(|term|query.contains(term));
-                    if reference_lookup(question)||definition{return Ok(json!({"answer":article.text,"sources":matches,"reference":true,"definition":definition,"verdict":if definition{Some("no")}else{None}}));}
+                    if reference_lookup(question)||definition||guidance.is_some(){
+                        return Ok(json!({"answer":article.text,"sources":[item],"reference":true,"definition":definition,
+                            "verdict":if definition{Some("no")}else if guidance.is_some(){Some("uncertain")}else{None},"guidance":guidance}));
+                    }
                     let context_query=question.split_whitespace().filter(|word|{
                         let word=word.trim_matches(|ch:char|!ch.is_alphanumeric()&&ch!='.').to_lowercase();
                         word!=*number&&!matches!(word.as_str(),"ук"|"дк"|"пк"|"гк"|"ак"|"акшс"|"акшs")
@@ -624,12 +657,16 @@ pub async fn assistant(
                     }
                     }else if reference_lookup(question){return Ok(json!({"answer":null,"sources":matches,"verdict":"uncertain","missingReference":format!("{title} {number}")}));}
                 }
+                if guidance.is_some()&&(provider=="local"&&(game&&(!low_game||model!=MODELS[0].0)||model.is_empty())||
+                    ["что делать","че делать","чё делать","помоги","що робити","what do i do","не істеу"].iter().any(|term|lower.contains(term))){
+                    return Ok(json!({"answer":null,"sources":matches,"verdict":"uncertain","guidance":guidance}));
+                }
                 let evidence: Vec<_> = matches.iter().filter_map(|m| {
                     let document=legal::document(&db,&server,m.id).ok()?;
                     let text=if document.text.chars().count()<=480 {document.text} else {m.text.clone()};
                     Some(json!({"id":m.id,"text":format!("{} {}: {}",m.title,m.section,text).chars().take(550).collect::<String>()}))
                 }).collect();
-                if rules_required&&evidence.is_empty(){return Ok(json!({"answer":null,"sources":[],"verdict":"uncertain"}));}
+                if rules_required&&evidence.is_empty(){return Ok(json!({"answer":null,"sources":[],"verdict":"uncertain","guidance":guidance}));}
                 let normalized=legal::normalize_query(&search_query);
                 let input = json!({"question":question,"language":language,"server":server,"history":context,"sources":evidence,"rules_required":rules_required});
                 let output = if provider=="cloud" {
@@ -638,17 +675,31 @@ pub async fn assistant(
                     let body=serde_json::to_vec(&input).map_err(err)?;
                     let hash=format!("{:x}",Sha256::digest(&body));
                     let grant={
-                        let _guard=state.cloud.lock().map_err(err)?;
-                        let ledger=open(&state.path)?;
-                        super::google_drive::ensure_identity_token(&ledger)?;
-                        ledger.request_ai_grant(&hash).map_err(err)?
+                        let _=app.emit("nexora-ai-phase","aiGettingGrant");
+                        let mut result=None;
+                        for attempt in 0..2{
+                            let response={let _guard=cloud_lock(&state)?;open(&state.path)?.request_ai_grant(&hash)};
+                            match response{
+                                Ok(token)=>{result=Some(token);break;},
+                                Err(nexora::cloud::CloudError::Busy|nexora::cloud::CloudError::Network|nexora::cloud::CloudError::AiIdentityUnavailable) if attempt==0=>{
+                                    std::thread::sleep(Duration::from_millis(900));
+                                },
+                                Err(nexora::cloud::CloudError::Busy|nexora::cloud::CloudError::Network|nexora::cloud::CloudError::AiIdentityUnavailable)=>return Err("Google Apps Script не выдал разрешение для ИИ. Квота ИИ не списана. Повторите запрос.".into()),
+                                Err(error)=>return Err(err(error)),
+                            }
+                        }
+                        result.ok_or("Не удалось получить облачное разрешение для ИИ")?
                     };
+                    let _=app.emit("nexora-ai-phase","aiWaitingForCloud");
                     let result=client(45,false)?.post(base.join("ask").map_err(err)?)
                         .bearer_auth(grant.as_str()).header(reqwest::header::CONTENT_TYPE,"application/json")
                         .body(body).send().map_err(err)?;
                     let status=result.status().as_u16();
                     if status==401 { return Err("Облачный ИИ не подтвердил профиль NEXORA".into()); }
-                    if status==429 { return Err("Достигнут дневной лимит облачного ИИ".into()); }
+                    if status==429 {
+                        let body=result.json::<Value>().unwrap_or(Value::Null);
+                        return Err(if body["error"]=="account_limit"{"Достигнут личный дневной лимит облачного ИИ"}else{"Достигнут общий дневной лимит облачного ИИ"}.into());
+                    }
                     if status==409 { return Err("Запрос уже обработан сервисом".into()); }
                     read_json(result)?
                 } else {
@@ -725,7 +776,7 @@ pub async fn assistant(
                 if answer.is_none(){let related=ranked_evidence(&evidence,&normalized).into_iter().take(2).map(|(_,id,_)|id).collect::<Vec<_>>();sources=matches.iter().filter(|m|related.contains(&m.id)).collect();}
                 let verdict=if rules_required&&(explicit_binary_question(question)||answer.is_none()){Some(if answer.is_some(){output["verdict"].as_str().filter(|value|matches!(*value,"yes"|"no"|"uncertain")).unwrap_or("uncertain")}else{"uncertain"})}else{None};
                 let evidence_quote=if grounded{output["evidence_quote"].as_str().map(str::trim)}else{None};
-                Ok(json!({"answer":answer,"sources":sources,"general":general&&answer.is_some(),"verdict":verdict,"evidenceQuote":evidence_quote}))
+                Ok(json!({"answer":answer,"sources":sources,"general":general&&answer.is_some(),"verdict":verdict,"evidenceQuote":evidence_quote,"guidance":guidance}))
                 })()?;
                 history.push(json!({"question":question,"result":result}));
                 if history.len()>12{history.drain(..history.len()-12);}
@@ -756,6 +807,9 @@ mod tests {
         assert!(!external_law("УК штата San Andreas"));
         assert!(reference_lookup("ДК 2.2 что это"));
         assert!(!reference_lookup("Меня кафают по 1.12 УК"));
+        let advice=detention_guidance("Меня кафают по УК 5.5, что делать?","ru").unwrap();
+        assert!(advice.contains("основание задержания")&&advice.contains("жалобу"));
+        assert!(detention_guidance("Что такое ГК 21?","ru").is_none());
         assert!(game_term("Что такое НРП?","ru").unwrap().contains("вне роли"));
         assert!(general_answer_allowed(&general,false));
         assert!(!general_answer_allowed(&general,true));

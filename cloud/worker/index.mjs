@@ -132,8 +132,9 @@ export default {
         RETURNING id`).bind(grant.id,day,grant.owner,RESERVATION,ACCOUNT_LIMIT,LIMIT).first();
       if (!admitted) {
         const existing=await env.QUOTA.prepare('SELECT id FROM ask_requests WHERE id=?').bind(grant.id).first();
-        return existing ? response({ error: 'already_processed' },409)
-          : response({ error: 'daily_limit', resetsAt },429);
+        if(existing)return response({error:'already_processed'},409);
+        const count=await env.QUOTA.prepare('SELECT COUNT(*) AS count FROM ask_requests WHERE day=? AND owner=?').bind(day,grant.owner).first();
+        return response({error:Number(count?.count)>=ACCOUNT_LIMIT?'account_limit':'daily_limit',resetsAt},429);
       }
 
       const generated = await env.AI.run(MODEL, {

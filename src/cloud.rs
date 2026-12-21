@@ -33,6 +33,10 @@ pub enum CloudError {
     StaticIdUnavailable,
     #[error("Сервер занят или достигнута квота")]
     Busy,
+    #[error("Сервис проверки Google временно недоступен")]
+    AiIdentityUnavailable,
+    #[error("На облачном сервере не настроены разрешения ИИ")]
+    AiUnavailable,
     #[error("Квота облака исчерпана. Локальные изменения сохранены")]
     Quota,
     #[error("Пакет содержит конфликтующие изменения")]
@@ -415,11 +419,9 @@ impl Api {
             google_token:self.google_token.as_deref().map(String::as_str),
             parameters,
         };
-        let response = self
-            .client
-            .post(self.endpoint.clone())
-            .json(&envelope)
-            .send()
+        let mut request=self.client.post(self.endpoint.clone()).json(&envelope);
+        if action=="ai_grant"{request=request.timeout(Duration::from_secs(15));}
+        let response = request.send()
             .map_err(|_| CloudError::Network)?;
         decode(response)
     }
@@ -487,6 +489,8 @@ fn parse_ok<T: DeserializeOwned>(value: serde_json::Value) -> Result<T> {
             Some("static_id_unavailable") => CloudError::StaticIdUnavailable,
             Some("google_mismatch") => CloudError::GoogleMismatch,
             Some("busy" | "temporarily_unavailable") => CloudError::Busy,
+            Some("ai_identity_unavailable")=>CloudError::AiIdentityUnavailable,
+            Some("ai_unavailable")=>CloudError::AiUnavailable,
             Some("quota") => CloudError::Quota,
             Some("conflict") => CloudError::Conflict,
             Some("invalid_stock") => CloudError::StockConflict,

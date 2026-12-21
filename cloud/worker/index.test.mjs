@@ -76,6 +76,7 @@ test('parallel requests share one daily quota and an account cannot consume it a
   const app = fixture(); t.after(app.close);
   const same = await Promise.all(Array.from({length: 18}, () => app.ask('one account')));
   assert.equal(same.filter(value=>value.status===200).length,12);
+  for(const rejected of same.filter(value=>value.status===429))assert.equal((await rejected.json()).error,'account_limit');
   const different = await Promise.all(Array.from({length: 32}, (_,i) => app.ask('198.51.100.'+(i+1))));
   assert.equal(different.filter(value=>value.status===200).length,21);
   const result = await app.quota();

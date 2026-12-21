@@ -380,6 +380,7 @@
       </aside>
       {/if}
       <main class="workspace" use:trackWorkspaceFade aria-label={page==='assistant'?'NEXORA AI':t(page)}>
+        {#if guide}<Guide {locale} {go} close={()=>guide=false}/>{/if}
         <div class="workspace-content" class:finance-home={w.advanced&&page==='home'} class:simple-home={!w.advanced&&page==='home'}>
           {#if page==='home'}
             {#if w.advanced}<FinanceDashboard {w} {locale} open={(spec)=>form=spec} {go}/>
@@ -419,7 +420,6 @@
         </nav>
       {/if}
     </div>
-    {#if guide}<Guide {locale} {go} close={()=>guide=false}/>{/if}
     {#if form}<Operation spec={form} workspace={w} {locale} onClose={()=>form=null} onSaved={saved}
       onMulti={()=>{form=null;multiReconcile=true}}/>{/if}
     {#if multiReconcile}<Reconcile {w} {locale} close={()=>multiReconcile=false} {saved}/>{/if}

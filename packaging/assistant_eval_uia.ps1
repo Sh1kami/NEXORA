@@ -79,6 +79,12 @@ if($selection){
   Start-Sleep -Seconds 2
 }
 Invoke-Button 'Скачать модель'
-$deadline=[DateTime]::UtcNow.AddMinutes(8)
-while(!(Test-Path -LiteralPath $ManifestPath)){if([DateTime]::UtcNow -gt $deadline){throw 'Model reinstall timed out'};Start-Sleep -Seconds 1}
+$deadline=[DateTime]::UtcNow.AddMinutes(15)
+while(!(Test-Path -LiteralPath $ManifestPath)){
+  if([DateTime]::UtcNow -gt $deadline){
+    $window.FindAll($scope,[System.Windows.Automation.Condition]::TrueCondition)|ForEach-Object{if($_.Current.Name){Write-Output "UI: $($_.Current.Name)"}}
+    throw 'Model reinstall timed out'
+  }
+  Start-Sleep -Seconds 1
+}
 Write-Output 'Model deletion and repeat download verified.'

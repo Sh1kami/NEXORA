@@ -9,6 +9,7 @@ function fixture(options = {}) {
   const properties = new Map();
   const files = new Map();
   const cache = new Map();
+  let scriptLocked=false;
   const folder = {
     setSharing() {}, getId: () => 'test-drive-folder',
     getFilesByName(name) {
@@ -74,6 +75,7 @@ function fixture(options = {}) {
       assert.equal(hash,createHash('sha256').update(settings.payload).digest('hex'));
       assert.equal(mac,createHmac('sha256',properties.get('NEXORA_AI_GRANT_KEY')).update([proof,expiry,hash].join('.')).digest('hex'));
       const subject=options.googleSubjects?.[JSON.parse(settings.payload).token];
+      options.onGoogleVerify?.(scriptLocked);
       return {getResponseCode:()=>subject?200:401,getContentText:()=>JSON.stringify({subject,expires:Math.floor(Date.now()/1000)+300})};
     }},
     ScriptApp:{getOAuthToken:()=>'fixture-token'},
@@ -85,7 +87,7 @@ function fixture(options = {}) {
         setProperty: (name, value) => properties.set(name, value)
       })
     },
-    LockService: { getScriptLock: () => ({ tryLock: () => !options.locked, waitLock() {}, releaseLock() {} }) },
+    LockService: { getScriptLock: () => ({tryLock(){if(options.locked||scriptLocked)return false;scriptLocked=true;return true;},waitLock(){scriptLocked=true;},releaseLock(){scriptLocked=false;}}) },
     Utilities: {
       getUuid: randomUUID,
       DigestAlgorithm: { SHA_256: 'sha256' },
@@ -191,6 +193,23 @@ test('AI grants require a real profile, expire, and bind the exact request diges
   assert.equal(mac,createHmac('sha256',key).update([aud,sub,id,exp,digest].join('.')).digest('hex'));
   assert.equal(call('authenticate',alice).error,'google_required');
   assert.equal(call('register',{...bob,google_token:googleToken}).error,'google_already_linked');
+});
+
+test('AI verification releases the sync lock and rechecks a concurrently rotated credential',()=>{
+  const googleToken='a'.repeat(40)+'.b.c';
+  const options={googleSubjects:{[googleToken]:'1'.repeat(64)}};
+  const call=fixture(options);
+  const {owner}=call('register',alice);
+  call.properties.set('NEXORA_AI_GRANT_KEY','a'.repeat(64));
+  let checked=false;
+  options.onGoogleVerify=locked=>{
+    assert.equal(locked,false);checked=true;
+    const users=call.context.SpreadsheetApp.openById('private-test-id').getSheetByName('Users');
+    users.getRange(2,5,1,1).setValue('sha256:'+createHash('sha256').update(bob.secret).digest('hex'));
+  };
+  const result=call('ai_grant',{...alice,owner,body_hash:'b'.repeat(64),google_token:googleToken});
+  assert.equal(checked,true);
+  assert.equal(result.error,'unauthorized');
 });
 
 test('an interrupted commit can be retried without posting twice', () => {

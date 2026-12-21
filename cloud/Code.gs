@@ -115,6 +115,7 @@ function doPost(event) {
     if (raw.length > MAX_BODY && request.action !== 'image_put') {
       return response_({ ok: false, error: 'invalid_request' });
     }
+    if(request.action==='ai_grant')return response_(issueAiGrant_(request));
     const lock = LockService.getScriptLock();
     if (!lock.tryLock(5000)) return response_({ ok: false, error: 'busy' });
     try {
@@ -131,7 +132,36 @@ function doPost(event) {
   }
 }
 
-function dispatch_(db, request) {
+// Check the profile before the remote Google verifier, then release the global
+// sync lock during that network request. Recheck credentials under the lock
+// before issuing a grant, so rotation or deletion cannot race verification.
+function issueAiGrant_(request){
+  if(typeof request.secret!=='string'||!SECRET.test(request.secret))return {ok:false,error:'invalid_credentials'};
+  if(!UUID.test(request.owner||'')||typeof request.body_hash!=='string'||!SECRET.test(request.body_hash))return {ok:false,error:'invalid_request'};
+  const properties=PropertiesService.getScriptProperties();
+  const database=properties.getProperty('DATABASE_ID');
+  const key=properties.getProperty('NEXORA_AI_GRANT_KEY');
+  if(!database)return {ok:false,error:'not_initialized'};
+  if(typeof key!=='string'||!SECRET.test(key))return {ok:false,error:'ai_unavailable'};
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(5000))return {ok:false,error:'busy'};
+  try{
+    const users=SpreadsheetApp.openById(database).getSheetByName('Users');
+    const owner=rows_(users,7).find(row=>row[3]===request.owner);
+    if(!owner||!equalDigest_('sha256:'+digest_(request.secret),owner[4]))return {ok:false,error:'unauthorized'};
+    if(!permit_('ai-grant:'+request.owner,30))return {ok:false,error:'quota'};
+  }finally{lock.releaseLock();}
+  let verified;
+  try{verified=googleSubject_(request.google_token);}catch(_){return {ok:false,error:'ai_identity_unavailable'};}
+  if(!verified)return {ok:false,error:'google_required'};
+  if(!lock.tryLock(5000))return {ok:false,error:'busy'};
+  try{
+    if(properties.getProperty('DATABASE_ID')!==database)return {ok:false,error:'busy'};
+    return dispatch_(SpreadsheetApp.openById(database),request,verified);
+  }finally{lock.releaseLock();}
+}
+
+function dispatch_(db, request, verifiedGoogle) {
   const nickname = typeof request.nickname === 'string' ? request.nickname.normalize('NFKC').trim() : '';
   if (!/^[\p{L}\p{N}_ -]{3,32}$/u.test(nickname) || typeof request.secret !== 'string'
       || !SECRET.test(request.secret)) {
@@ -199,7 +229,7 @@ function dispatch_(db, request) {
   }
   // AI always requires Google identity, including during migration of legacy sync clients.
   if(requireGoogle || person[5] || request.google_token || request.action==='ai_grant'){
-    const linked=googleSubject_(request.google_token);
+    const linked=request.action==='ai_grant'&&typeof verifiedGoogle==='string'&&SECRET.test(verifiedGoogle)?verifiedGoogle:googleSubject_(request.google_token);
     if(!linked)return {ok:false,error:'google_required'};
     if(person[5]&&person[5]!==linked)return {ok:false,error:'google_mismatch'};
     if(!person[5]){

@@ -515,7 +515,15 @@ fn article_number(query: &str) -> Option<&str> {
 
 pub(super) fn article_reference(query: &str) -> Option<(&'static str, String)> {
     let lower = query.to_lowercase();
-    let words: Vec<_> = lower.split(|c: char| !c.is_alphanumeric() && c != '.').filter(|s| !s.is_empty()).collect();
+    let mut separated=String::new();
+    let mut previous=None::<char>;
+    for ch in lower.chars(){
+        if previous.is_some_and(|old|old.is_alphabetic()&&ch.is_ascii_digit()||old.is_ascii_digit()&&ch.is_alphabetic()){
+            separated.push(' ');
+        }
+        separated.push(ch);previous=Some(ch);
+    }
+    let words: Vec<_> = separated.split(|c: char| !c.is_alphanumeric() && c != '.').filter(|s| !s.is_empty()).collect();
     let title = if words.contains(&"дк") || lower.contains("дорожный кодекс") { "Дорожный кодекс" }
         else if words.contains(&"ук") || lower.contains("уголовный кодекс") { "Уголовный кодекс" }
         else if words.contains(&"пк") || lower.contains("процессуальный кодекс") { "Процессуальный кодекс" }
@@ -558,9 +566,9 @@ pub fn search(
 fn search_scoped(db:&Connection,server:&str,query:&str,favorites:bool,limit:usize,scope:u8,title:&str,offset:usize)->Result<Vec<Match>> {
     let limit = limit.min(100);
     let reference=article_reference(query);
-    let (query,title)=match &reference {
-        Some((document,number)) if title.is_empty()||title==*document => (number.as_str(),*document),
-        _ => (query,title),
+    let (query,title,scope)=match &reference {
+        Some((document,number)) => (number.as_str(),*document,2),
+        _ => (query,title,scope),
     };
     if let Some(section) = article_number(query) {
         let scope_clause="retired=0 AND (server='' OR server=?2) AND (?3=0 OR favorite=1)
@@ -789,6 +797,8 @@ fn index_preserves_history_and_server_boundaries() -> Result<()> {
         assert!(search(&db, "Phoenix", "12", false, 10)?.is_empty());
         import(&mut db,vec![Document{server:"Phoenix".into(),title:"Дорожный кодекс".into(),section:"ДК · 987.1".into(),source:SOURCES[0].2.into(),text:"Тест раздела".into()}])?;
         assert!(search(&db,"Phoenix","дк 987",false,10)?.iter().any(|item|item.section=="ДК · 987.1"));
+        assert!(search_scoped(&db,"Phoenix","дк987.1",false,10,1,"Правила",0)?.iter().any(|item|item.section=="ДК · 987.1"));
+        assert_eq!(article_reference("Меня кафают по 5.5УК"),Some(("Уголовный кодекс","5.5".into())));
         assert!(search(&db,"Denver","дк 987",false,10)?.is_empty());
         assert!(document(&db, "Denver", game[0].id).is_err());
         import(&mut db, vec![create("Phoenix", "Парковка разрешена")])?;

@@ -5,7 +5,7 @@
   import { api, message } from './api';
   import { tr, type Locale } from './i18n';
   type Source={title:string;source:string};
-  type Rule=Source&{id:number;section:string;text:string;favorite:boolean};
+  type Rule=Source&{id:number;server:string;section:string;text:string;favorite:boolean};
   type Revision={title:string;text:string;saved:number};
   type Catalog={titles:{server:string;title:string;articles:number}[];snapshots:{server:string;date:string;articles:number}[]};
   let {locale,server}:{locale:Locale;server:string}=$props();
@@ -24,21 +24,30 @@
   let only=$state(false);
   let more=$state(false);
   let busy=$state(false);
+  let searchRequest=0;
   let checking=$state(false);
   let error=$state('');
   let status=$state<{checked:number;unavailable:number;archiveChecked?:number;archiveUnavailable?:number}>({checked:0,unavailable:0});
   let scopedTitles=$derived(catalog.titles.filter(item=>scope==='ooc'?item.server==='':item.server===server));
   let snapshot=$derived(catalog.snapshots.find(item=>scope==='ooc'?item.server==='':item.server===server));
   async function search(input=query,append=false){
-    if(busy)return;
+    const request=++searchRequest;
     query=input;error='';busy=true;
+    if(!append&&/(?:^|[\s\d.])(?:ук|дк|пк|гк|акш[сs]?|ак|ткш[сs]?|тк|скш[сs]?|кэсп)(?=$|[\s\d.])|(?:уголовный|дорожный|процессуальный|гражданский|административный|трудовой|судебный)\s+кодекс/i.test(query)){
+      scope='ic';title='';
+    }
     try{
-      if(!query.trim()&&!title&&!only){matches=[];more=false;history=await api.legal<string[]>('history');return;}
+      if(!query.trim()&&!title&&!only){matches=[];more=false;const next=await api.legal<string[]>('history');if(request===searchRequest)history=next;return;}
       const result=await api.legal<Rule[]>('search',{query,favorites:only,scope,title,offset:append?matches.length:0});
+      if(request!==searchRequest)return;
+      if(query.trim()&&result.length&&result.every(item=>item.server===server)){
+        scope='ic';
+        if(title&&result.some(item=>item.title!==title))title='';
+      }
       matches=append?[...matches,...result]:result;
       more=result.length===75;
-      history=await api.legal<string[]>('history');
-    }catch(cause){error=message(cause)}finally{busy=false}
+      const next=await api.legal<string[]>('history');if(request===searchRequest)history=next;
+    }catch(cause){if(request===searchRequest)error=message(cause)}finally{if(request===searchRequest)busy=false}
   }
   async function show(rule:Rule){
     error='';

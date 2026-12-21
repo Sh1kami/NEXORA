@@ -97,9 +97,12 @@ async function onboard(nickname,walkGuide=false){
   await page.getByLabel('Игровой никнейм').fill(nickname);
   await page.getByRole('button',{name:'Продолжить без облака',exact:true}).click();
   if(walkGuide){
-    const guide=page.locator('dialog.guide');
+    const guide=page.locator('aside.guide');
     for(const heading of ['Сегодня','Цели','Перекуп','Фарм','Правовой центр','Виджеты']){
       await guide.getByRole('heading',{name:heading,exact:true}).waitFor();
+      assert.equal(await page.locator('dialog[open]').count(),0);
+      const bounds=await guide.evaluate(node=>({bottom:node.getBoundingClientRect().bottom,contentTop:document.querySelector('.workspace-content').getBoundingClientRect().top,blur:getComputedStyle(node).backdropFilter}));
+      assert.ok(bounds.contentTop>=bounds.bottom-1&&bounds.blur==='none',JSON.stringify(bounds));
       await guide.getByRole('button',{name:heading==='Виджеты'?'Начать пользоваться':'Продолжить',exact:true}).click();
     }
   }else await page.getByRole('button',{name:'Пропустить обучение',exact:true}).click();
@@ -491,6 +494,26 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     for(const strength of [0,1,2,5,12,20,48,100,0,1,0])await radius(strength);
     await assert.rejects(radius(101));
     console.log('WebView2 applies the imported optical displacement filter; native host backdrop accepted Gaussian blur strengths and disabled at zero');
+  }else if(mode==='rc12-reported-bugs'){
+    await onboard('NEXORA QA Reported Bugs',true);
+    const results=await command('legal',{name:'search',data:{query:'УК5.5',scope:'ooc',title:'Дорожный кодекс',favorites:false}});
+    assert.ok(results.some(item=>item.server==='Phoenix'&&item.title==='Уголовный кодекс'&&item.section.endsWith('5.5')));
+    const ask=question=>command('assistant',{name:'ask',data:{provider:'local',model:'qwen2.5:1.5b',question}});
+    const missing=await ask('Меня кафают по 1.12 УК че делать я просто деревья рубил');
+    assert.ok(missing.missingReference.includes('1.12')&&missing.guidance.includes('основание задержания'));
+    const known=await ask('Меня кафают по УК 5.5 что делать');
+    assert.equal(known.reference,true);assert.ok(known.answer&&known.answer!=='null'&&known.guidance.includes('жалобу'));
+    assert.ok(known.sources.some(item=>item.section.endsWith('5.5')));
+    await navigate('NEXORA AI');
+    await page.getByRole('textbox',{name:'Задать вопрос'}).fill('Меня кафают по УК 5.5 что делать');
+    await page.getByRole('button',{name:'Задать вопрос',exact:true}).click();
+    await page.getByRole('heading',{name:'Что сделать сейчас'}).waitFor();
+    await page.getByRole('heading',{name:'Точная статья из офлайн-архива'}).waitFor();
+    assert.equal(await page.locator('[aria-label="Ответ помощника"]').getByText('null',{exact:true}).count(),0);
+    const voice=await command('speech',{name:'voice_status',data:{locale:'ru'}});
+    assert.equal(typeof voice.available,'boolean');
+    if(!voice.available){await page.getByText('Для языка интерфейса не установлен локальный голос Windows.',{exact:true}).waitFor();assert.equal(await page.getByRole('switch',{name:'Озвучивать ответы (локальный голос Windows)'}).count(),0);}
+    await screenshot('reported-practical-answer');
   }else if(mode==='rc11-farm-and-rules'){
     await onboard('NEXORA_QA_RC11');
     const account=(await command('workspace')).accounts[0].id;

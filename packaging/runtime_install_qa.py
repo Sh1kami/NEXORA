@@ -91,6 +91,10 @@ def main():
                     evaluation=['pwsh','-NoProfile','-NonInteractive','-File',str(Path(__file__).with_name('assistant_eval_uia.ps1')),'-Handle',str(hwnd),'-Output',str(result_file),'-ManifestPath',str(manifest)]
                 result=subprocess.run(evaluation,capture_output=True,encoding='utf-8',errors='replace',timeout=2200,creationflags=subprocess.CREATE_NO_WINDOW)
                 print(result.stdout,flush=True)
+                if result_file.exists():
+                    summary['evaluationComplete']=len(json.loads(result_file.read_text(encoding='utf-8-sig')))==50
+                summary['modelLifecycleComplete']=result.returncode==0 and manifest.is_file()
+                (output/'result.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')
                 if result.returncode:raise RuntimeError(result.stderr)
                 assert len(json.loads(result_file.read_text(encoding='utf-8-sig')))==50 and manifest.is_file()
                 summary['evaluationComplete']=True
