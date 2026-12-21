@@ -56,9 +56,8 @@ pub fn installed() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-pub fn install(app:&tauri::AppHandle,state:&State)->Result<()> {
+pub fn install(app:&tauri::AppHandle)->Result<()> {
     if installed().is_some(){return Ok(());}
-    if state.game.load(Ordering::Relaxed){return Err("Закройте GTA перед скачиванием модели".into());}
     let destination=runtime_directory().ok_or("Не удалось определить папку среды Ollama")?;
     let parent=destination.parent().ok_or("Не удалось определить папку среды Ollama")?;
     fs::create_dir_all(parent).map_err(err)?;
@@ -91,7 +90,6 @@ pub fn install(app:&tauri::AppHandle,state:&State)->Result<()> {
         let mut file=fs::File::create(&archive).map_err(err)?;
         let mut hash=Sha256::new();let mut completed=0_u64;let mut last=Instant::now();let mut buffer=vec![0;256*1024];
         loop {
-            if state.game.load(Ordering::Relaxed){return Err("Загрузка прервана после запуска игры".into());}
             let count=response.read(&mut buffer).map_err(err)?;
             if count==0{break;}
             completed+=count as u64;
@@ -107,7 +105,6 @@ pub fn install(app:&tauri::AppHandle,state:&State)->Result<()> {
         let mut child=Command::new(tar).arg("-xf").arg(&archive).arg("-C").arg(&output).creation_flags(0x08000000)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(err)?;
         loop {
-            if state.game.load(Ordering::Relaxed){let _=child.kill();let _=child.wait();return Err("Загрузка прервана после запуска игры".into());}
             if let Some(status)=child.try_wait().map_err(err)?{if !status.success(){return Err("Не удалось распаковать среду Ollama".into());}break;}
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -177,6 +174,12 @@ pub fn endpoint(path:&PathBuf,backend:&str,model:&str,client:&Client,state:&Stat
 
 pub fn stop(){
     if let Ok(mut active)=ACTIVE_RUNTIME.lock(){*active=None;}
+}
+
+pub fn stop_for_game(){
+    if let Ok(mut active)=ACTIVE_RUNTIME.lock(){
+        if active.as_ref().is_some_and(|runtime|!runtime.allow_game||runtime.backend!="CPU"){*active=None;}
+    }
 }
 
 impl Drop for Runtime {

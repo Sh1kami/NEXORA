@@ -121,6 +121,14 @@ test('fictional server law must not be replaced with criminal law of Russia',asy
   assert.deepEqual(await response.json(),{answer:null,citations:[],verdict:'uncertain'});
 });
 
+test('general conversation cannot return real-world law disguised as game advice',async t=>{
+  const app=fixture(undefined,false,{answer:'Уголовный кодекс (РФ) устанавливает ответственность.',citations:[],general:true});
+  t.after(app.close);
+  const response=await app.ask('one',{...app.good,question:'Что мне делать?',rules_required:false,sources:[]});
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{answer:null,citations:[]});
+});
+
 test('returns a supporting quotation only if the cited source contains it verbatim',async t=>{
   const text='Parking is permitted only within marked parking spaces.';
   const app=fixture(undefined,false,{answer:'You can park in marked parking spaces.',citations:[1],evidence_quote:text,verdict:'yes'});

@@ -6,7 +6,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, atomic::{AtomicU64,Ordering}},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 use tauri::Emitter;
@@ -16,44 +16,6 @@ const RUNTIME_SIZE: u64 = 9_168_428;
 const MODEL_SIZE: u64 = 59_707_625;
 const MAX_AUDIO: usize = 44 + 16_000 * 2 * 120;
 static VOICE_JOB: Mutex<()> = Mutex::new(());
-static TTS_GENERATION: AtomicU64 = AtomicU64::new(0);
-
-#[cfg(windows)]
-fn windows_voice(locale:&str,text:Option<&str>)->Result<bool>{
-    use std::{os::windows::process::CommandExt,process::{Command,Stdio}};
-    if !matches!(locale,"ru"|"uk"|"en"|"kk")||text.is_some_and(|value|value.trim().is_empty()||value.chars().count()>3000){
-        return Err("Проверьте текст и язык озвучки".into());
-    }
-    let generation=text.map(|_|TTS_GENERATION.fetch_add(1,Ordering::AcqRel)+1);
-    let powershell=PathBuf::from(std::env::var_os("WINDIR").ok_or("Windows недоступна")?)
-        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let script=r#"$ErrorActionPreference='Stop'
-[Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
-$data=ConvertFrom-Json ([Console]::In.ReadToEnd())
-Add-Type -AssemblyName System.Speech
-$speaker=New-Object System.Speech.Synthesis.SpeechSynthesizer
-try {
-  $voice=$speaker.GetInstalledVoices() | Where-Object {$_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq $data.locale} | Select-Object -First 1
-  if (!$voice) { exit 2 }
-  if ($data.text) { $speaker.SelectVoice($voice.VoiceInfo.Name); $speaker.Speak([string]$data.text) }
-} finally { $speaker.Dispose() }"#;
-    let mut child=Command::new(powershell).args(["-NoProfile","-NonInteractive","-Command",script])
-        .creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(err)?;
-    if let Some(mut input)=child.stdin.take(){
-        if let Err(error)=input.write_all(&serde_json::to_vec(&json!({"locale":locale,"text":text})).map_err(err)?){
-            let _=child.kill();let _=child.wait();return Err(err(error));
-        }
-    }
-    let until=Instant::now()+Duration::from_secs(if text.is_some(){240}else{10});
-    loop{
-        if generation.is_some_and(|value|TTS_GENERATION.load(Ordering::Acquire)!=value){let _=child.kill();let _=child.wait();return Ok(true);}
-        if let Some(status)=child.try_wait().map_err(err)?{
-            return if status.success(){Ok(true)}else if status.code()==Some(2){Ok(false)}else{Err("Не удалось запустить голос Windows".into())};
-        }
-        if Instant::now()>=until{let _=child.kill();let _=child.wait();return Err("Истекло время озвучки".into());}
-        std::thread::sleep(Duration::from_millis(80));
-    }
-}
 
 fn engine(path: &Path) -> Result<PathBuf> {
     if let Ok(exe)=std::env::current_exe(){
@@ -366,17 +328,6 @@ pub async fn speech(
     }
     let state = state.inner().clone();
     blocking(move||{
-        #[cfg(windows)]
-        match name.as_str(){
-            "voice_status"=>return Ok(json!({"available":windows_voice(data["locale"].as_str().unwrap_or("ru"),None)?})),
-            "speak"=>{
-                let available=windows_voice(data["locale"].as_str().unwrap_or("ru"),Some(data["text"].as_str().ok_or("Проверьте текст озвучки")?))?;
-                return if available{Ok(Value::Null)}else{Err("Для выбранного языка не установлен голос Windows".into())};
-            },
-            "cancel_speak"=>{TTS_GENERATION.fetch_add(1,Ordering::AcqRel);return Ok(Value::Null);},
-            "voice_settings"=>{super::assistant::open_browser("ms-settings:speech")?;return Ok(Value::Null);},
-            _=>{}
-        }
         let dir=engine(&state.path)?;
         if name=="status"{return Ok(json!({"installed":installed(&dir),"size":RUNTIME_SIZE+MODEL_SIZE}));}
         let _job=VOICE_JOB.try_lock().map_err(|_|"Голосовой ввод уже занят")?;

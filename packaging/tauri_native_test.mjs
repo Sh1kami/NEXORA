@@ -318,6 +318,10 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('button',{name:'Общие правила (OOC)',exact:true}).click();
     await page.getByRole('button',{name:/^Основные правила проекта\s+\d+$/}).waitFor();
     assert.equal(await page.getByRole('button',{name:/^Уголовный кодекс\s+\d+$/}).count(),0);
+    await page.getByRole('searchbox').fill('ДК 1');
+    await page.getByRole('button',{name:'Поиск по правилам'}).click();
+    await page.getByRole('button',{name:/Дорожный кодекс.*1\.1/}).first().waitFor();
+    await page.getByRole('button',{name:/Дорожный кодекс.*1\.2/}).first().waitFor();
     await action('preference',{key:'game_processes',value:'nexora-qa-never-game.exe'});
     await page.waitForTimeout(3500);
     for(const provider of ['local']){
@@ -333,8 +337,9 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await navigate('NEXORA AI');
     await page.getByRole('combobox').first().waitFor();
     assert.equal(await page.getByRole('button',{name:'Облако',exact:true}).isDisabled(),true);
-    await page.getByRole('button',{name:'Обновить статус'}).waitFor();
-    await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='Обновить статус'&&!button.disabled));
+    const modelStatus=page.locator('button.secondary').filter({hasText:'Обновить статус'});
+    await modelStatus.waitFor();
+    await page.waitForFunction(()=>[...document.querySelectorAll('button.secondary')].some(button=>button.textContent.trim()==='Обновить статус'&&!button.disabled));
     const emit=(event,payload)=>page.evaluate(({event,payload})=>{
       const listeners=window.__internal_unstable_listeners_object_id__[event];
       if(!listeners)throw new Error('Missing native event listener: '+event);
@@ -504,16 +509,37 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     const known=await ask('Меня кафают по УК 5.5 что делать');
     assert.equal(known.reference,true);assert.ok(known.answer&&known.answer!=='null'&&known.guidance.includes('жалобу'));
     assert.ok(known.sources.some(item=>item.section.endsWith('5.5')));
+    const compact=await ask('Меня кафают по УК5.5 что делать');
+    assert.equal(compact.reference,true);assert.ok(compact.sources.some(item=>item.section.endsWith('5.5')));
     await navigate('NEXORA AI');
     await page.getByRole('textbox',{name:'Задать вопрос'}).fill('Меня кафают по УК 5.5 что делать');
     await page.getByRole('button',{name:'Задать вопрос',exact:true}).click();
     await page.getByRole('heading',{name:'Что сделать сейчас'}).waitFor();
     await page.getByRole('heading',{name:'Точная статья из офлайн-архива'}).waitFor();
     assert.equal(await page.locator('[aria-label="Ответ помощника"]').getByText('null',{exact:true}).count(),0);
-    const voice=await command('speech',{name:'voice_status',data:{locale:'ru'}});
-    assert.equal(typeof voice.available,'boolean');
-    if(!voice.available){await page.getByText('Для языка интерфейса не установлен локальный голос Windows.',{exact:true}).waitFor();assert.equal(await page.getByRole('switch',{name:'Озвучивать ответы (локальный голос Windows)'}).count(),0);}
+    assert.equal(await page.getByRole('switch',{name:'Озвучивать ответы (локальный голос Windows)'}).count(),0);
+    assert.equal(await page.getByRole('button',{name:'Установить голос Windows'}).count(),0);
+    await page.getByRole('button',{name:'Голосовой ввод'}).waitFor();
+    await page.getByRole('heading',{name:'Что сделать сейчас'}).scrollIntoViewIfNeeded();
     await screenshot('reported-practical-answer');
+    await page.getByRole('textbox',{name:'Задать вопрос'}).fill('1.12 УК');
+    await page.getByRole('button',{name:'Задать вопрос',exact:true}).click();
+    await page.getByRole('heading',{name:'Статья не найдена'}).waitFor();
+    assert.equal(await page.getByRole('heading',{name:'Возможно, но не подтверждено'}).count(),0);
+    const gameSwitch=page.getByRole('switch',{name:/Разрешить выбранную модель во время GTA/});
+    await gameSwitch.check();
+    await page.waitForFunction(()=>[...document.querySelectorAll('input[role="switch"]')].some(input=>input.parentElement.textContent.includes('Разрешить выбранную модель')&&input.checked&&!input.disabled));
+    assert.equal((await command('assistant',{name:'setup',data:{}})).allowGame,true);
+    await action('preference',{key:'game_processes',value:'Nexora.exe'});
+    const gameDeadline=Date.now()+12000;
+    while(!(await command('workspace')).game&&Date.now()<gameDeadline)await new Promise(resolve=>setTimeout(resolve,200));
+    assert.equal((await command('workspace')).game,true);
+    const setup=await command('assistant',{name:'setup',data:{}});
+    const downloadable=setup.models.find(item=>item.id!=='qwen2.5:1.5b'&&!item.installed&&item.min<=setup.ram&&(setup.freeGiB===null||setup.freeGiB>=item.gb));
+    if(downloadable){
+      await page.getByLabel('Qwen2.5',{exact:true}).selectOption(downloadable.id);
+      await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(button=>/^(Скачать модель|Установить локальный ИИ)$/.test(button.textContent.trim())&&!button.disabled));
+    }
   }else if(mode==='rc11-farm-and-rules'){
     await onboard('NEXORA_QA_RC11');
     const account=(await command('workspace')).accounts[0].id;

@@ -1,6 +1,6 @@
 {
   "productName": "NEXORA",
-  "version": "0.6.0-rc.12",
+  "version": "0.6.0-rc.13",
   "identifier": "com.nexora.desktop",
   "build": {
     "frontendDist": "ui/dist",

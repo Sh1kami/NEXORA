@@ -22,6 +22,9 @@
   let background=$state(true);
   let outline=$state(false);
   let controlsVisible=$state(false);
+  let controlsRequested=false;
+  let controlsGeneration=0;
+  let collapseTimer:ReturnType<typeof setTimeout>|undefined;
   let capturePulse=$state(false);
   let pulseTimer:ReturnType<typeof setTimeout>|undefined;
   let preferredAccount=$derived(w.accounts.find(account=>account.id===w.lastAccount)??w.accounts[0]);
@@ -39,14 +42,22 @@
     background=row?.background!==false;
     const strength=!background?0:row?.blur??backdropStrength(prefs);
     await api.native('backdrop-radius',{strength});
-    if(widget==='farm'&&controlsVisible)await api.native('widget-expanded',{expanded:true});
+    if(widget==='farm'&&controlsRequested)await api.native('widget-expanded',{expanded:true});
   }
   function controls(show:boolean){
-    if(view!=='widget'||controlsVisible===show)return;
-    controlsVisible=show;
-    if(widget!=='farm')return;
+    if(view!=='widget'||controlsRequested===show)return;
+    controlsRequested=show;
+    if(widget!=='farm'){controlsVisible=show;return;}
+    const generation=++controlsGeneration;
+    clearTimeout(collapseTimer);
     const animate=!document.documentElement.classList.contains('reduce-motion')&&!matchMedia('(prefers-reduced-motion: reduce)').matches;
-    void api.native('widget-expanded',{expanded:show,animate}).catch(cause=>error=message(cause));
+    const resize=(expanded:boolean)=>api.native('widget-expanded',{expanded});
+    if(show){
+      void resize(true).then(()=>{requestAnimationFrame(()=>{if(generation===controlsGeneration)controlsVisible=true;});}).catch(cause=>error=message(cause));
+    }else{
+      controlsVisible=false;
+      collapseTimer=setTimeout(()=>{if(generation===controlsGeneration)void resize(false).catch(cause=>error=message(cause));},animate?250:0);
+    }
   }
   onMount(()=>{
     let unlisten:(()=>void)|undefined;
@@ -59,7 +70,7 @@
     }
     if(['players','rankings'].includes(widget)&&w.cloudActive)
       void api.cloud<{players:Player[]}>('directory',{metric:widget==='rankings'?'capital':null,period:'week'}).then(value=>players=value.players).catch(cause=>error=message(cause));
-    return ()=>{disposed=true;unlisten?.();stopCapture?.();clearTimeout(pulseTimer);};
+    return ()=>{disposed=true;unlisten?.();stopCapture?.();clearTimeout(pulseTimer);clearTimeout(collapseTimer);controlsGeneration++;};
   });
   async function submit(event:SubmitEvent){
     event.preventDefault();
@@ -85,7 +96,7 @@
 </script>
 
 <svelte:window onkeydown={(event)=>{if(event.key==='Escape'){if(quick){quick=null;error=''}else void api.native('close')}}}/>
-<section aria-label={ui(labels[widget]??'NEXORA')} class="overlay glass" class:widget-overlay={view==='widget'} class:widget-content-only={view==='widget'&&!background} class:widget-outline-only={view==='widget'&&!background&&outline} class:widget-low-opacity={view==='widget'&&opacity<.5} class:widget-controls-visible={controlsVisible} style:--widget-opacity={view==='widget'?opacity:undefined} style:--widget-scale={scale} onpointerenter={()=>controls(true)} onpointerleave={()=>controls(false)} onfocusin={()=>controls(true)} onfocusout={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node)&&!event.currentTarget.matches(':hover'))controls(false)}}>
+<section aria-label={ui(labels[widget]??'NEXORA')} class="overlay glass" class:widget-overlay={view==='widget'} class:farm-widget={view==='widget'&&widget==='farm'} class:widget-content-only={view==='widget'&&!background} class:widget-outline-only={view==='widget'&&!background&&outline} class:widget-low-opacity={view==='widget'&&opacity<.5} class:widget-controls-visible={controlsVisible} style:--widget-opacity={view==='widget'?opacity:undefined} style:--widget-scale={scale} onpointerenter={()=>controls(true)} onpointerleave={()=>controls(false)} onfocusin={()=>controls(true)} onfocusout={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node)&&!event.currentTarget.matches(':hover'))controls(false)}}>
   <header class="overlay-header"><div class="overlay-title" role="presentation" onpointerdown={drag}>
     {#if view==='notice'}<Gamepad2 size={16}/> {ui("NEXORA · Игровой помощник")}
     {:else if view==='quick'}NEXORA

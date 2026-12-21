@@ -4,7 +4,7 @@
   import { api, message } from './api';
   import { tr, type Locale } from './i18n';
   import VoiceInput from './VoiceInput.svelte';
-  type Setup={ram:number;vram?:number;threads:number;running:boolean;cloud:boolean;cloudAuthenticated:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;managedBackend:boolean;backends:Record<string,string>;models:{id:string;gb:number;min:number;installed:boolean;bytes?:number|null}[]};
+  type Setup={ram:number;vram?:number;threads:number;running:boolean;cloud:boolean;cloudAuthenticated:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;allowGame:boolean;managedBackend:boolean;backends:Record<string,string>;models:{id:string;gb:number;min:number;installed:boolean;bytes?:number|null}[]};
   type Quota={limit:number;remaining:number;reserved:number;used?:number;cost:number;resetsAt:string;available?:boolean};
   type Answer={answer:string|null;reference?:boolean;definition?:boolean;exemption?:boolean;general?:boolean;guidance?:string|null;verdict?:'yes'|'no'|'uncertain'|null;missingReference?:string;evidenceQuote?:string|null;sources:{id:number;title:string;section:string;source:string}[]};
   type Turn={question:string;result:Answer};
@@ -22,8 +22,6 @@
   let answer=$state<Answer|null>(null);
   let history=$state<Turn[]>([]);
   let autoVoice=$state(localStorage.getItem('nexora-auto-voice')==='1');
-  let voiceAnswers=$state(localStorage.getItem('nexora-speak-answer')==='1');
-  let voiceAvailable=$state<boolean|null>(null);
   let phase=$state('');
   let sourceArticle=$state<{title:string;section:string;text:string;source:string;server:string}|null>(null);
   let sourceEdition=$state('');
@@ -53,7 +51,7 @@
   function formatBytes(value:number){return value>=1e9?`${formatNumber(value/1e9)} ${t('downloadGB')}`:`${formatNumber(value/1e6)} ${t('downloadMB')}`;}
   let modelTest=$state<ModelTest|null>(null);
   let selected=$derived(setup?.models.find(entry=>entry.id===model));
-  let gameAllowsAnswer=$derived(!game||(setup?.lowGame&&model==='qwen2.5:1.5b'));
+  let gameAllowsAnswer=$derived(!game||setup?.allowGame||(setup?.lowGame&&model==='qwen2.5:1.5b'));
   let articleLookup=$derived(/^(?:(?:дк|ук|пк|гк|акш[сs]|ткш[сs])\s*\d+(?:\.\d+)*|\d+(?:\.\d+)*\s*(?:дк|ук|пк|гк|акш[сs]|ткш[сs]))(?:\s+что\s+это)?[.?]?$/i.test(question.trim()));
   let detentionLookup=$derived(/кафа|кафн|кефа|кафе|задерж|арест|посад|затрим|handcuff|detain|arrest|тұтқын|ұста/i.test(question));
   let offlineLookup=$derived(articleLookup||detentionLookup||/^(?:что такое|что означает|объясни|what is|define)\s+(?:нрп|нрд|мг|mg|nrp|nrd|nonrp|metagaming)[.?]?$/i.test(question.trim()));
@@ -61,21 +59,8 @@
   async function loadHistory(next=provider){const previous=await api.assistant<Turn[]>('history',{provider:next});if(provider===next){history=previous;const last=previous.at(-1)?.result;answer=last?{...last,answer:readable(last.answer),guidance:readable(last.guidance)}:null;}}
   async function changeProvider(next:string){provider=next;consent=false;answer=null;history=[];try{await loadHistory(next);}catch(cause){error=message(cause);}}
   async function clearHistory(){try{history=await api.assistant<Turn[]>('clear_history',{provider});answer=null;question='';}catch(cause){error=message(cause);}}
-  async function permitLightModel(){
-    busy=true;error='';
-    try{model='qwen2.5:1.5b';await api.assistant('select_model',{model});await api.assistant('load_options',{lowGame:true});await refresh();}
-    catch(cause){error=message(cause)}finally{busy=false;}
-  }
   function readable(value:string|null|undefined){
     const cleaned=value?.trim();return cleaned&&!['null','none','n/a'].includes(cleaned.toLowerCase())?cleaned:null;
-  }
-  async function checkVoice(){
-    try{voiceAvailable=(await api.speech<{available:boolean}>('voice_status',{locale})).available;}
-    catch{voiceAvailable=false;}
-  }
-  function speak(text:string){
-    if(!voiceAnswers||voiceAvailable!==true)return;
-    void api.speech('speak',{locale,text:Array.from(text).slice(0,3000).join('')}).catch(cause=>error=message(cause));
   }
   function voiceText(text:string){question=Array.from(text).slice(0,1500).join('');if(autoVoice&&canAsk&&!busy&&question.trim().length>=3)void command('ask');}
   async function refresh(){
@@ -83,7 +68,7 @@
     if(!model)model=setup.saved||setup.recommended||'';
     if(setup.cloud){
       quotaFailed=false;
-      quota=await api.assistant<Quota>('quota').catch(()=>{quotaFailed=true;return null});
+      void api.assistant<Quota>('quota').then(value=>quota=value).catch(()=>{quotaFailed=true;quota=null});
     }
   }
   async function command(name:string, options:Record<string,boolean>={}){
@@ -94,7 +79,6 @@
         answer=null;
         answer=await api.assistant<Answer>(name,{provider,consent,question,model});
         answer={...answer,answer:readable(answer.answer),guidance:readable(answer.guidance)};
-        speak([answer.guidance,answer.answer].filter(Boolean).join('\n')||t('noEvidence'));
         void loadHistory().catch(cause=>error=message(cause));
         void refresh().catch(cause=>error=message(cause));
         return;
@@ -106,7 +90,7 @@
         await api.assistant(name,{model});
         calibrating=false;calibration=null;
       }else if(name==='delete_model'){
-        await api.assistant(name,{model,confirmed:true});model='';deleteDialog?.close();
+        await api.assistant(name,{model,confirmed:true});deleteDialog?.close();
       }else if(name!=='refresh'){
         await api.assistant(name,{model,...options});
       }
@@ -120,11 +104,10 @@
   }
   onMount(()=>{
     void command('refresh');void loadHistory().catch(cause=>error=message(cause));
-    void checkVoice();
     const detach=listen<DownloadProgress>('nexora-ai-download',event=>downloadProgress(event.payload));
     const detachCalibration=listen<Calibration>('nexora-ai-calibration',event=>{calibrating=true;calibration=event.payload;});
     const detachPhase=listen<string>('nexora-ai-phase',event=>phase=event.payload);
-    return ()=>{void detach.then(fn=>fn()).catch(()=>{});void detachCalibration.then(fn=>fn()).catch(()=>{});void detachPhase.then(fn=>fn()).catch(()=>{});void api.speech('cancel_speak').catch(()=>{});};
+    return ()=>{void detach.then(fn=>fn()).catch(()=>{});void detachCalibration.then(fn=>fn()).catch(()=>{});void detachPhase.then(fn=>fn()).catch(()=>{});};
   });
   async function cancelCalibration(){if(cancelPending)return;cancelPending=true;try{await api.assistant('cancel_calibration');}catch(cause){error=message(cause);cancelPending=false;}}
   async function source(id:number){try{
@@ -149,7 +132,7 @@
         </select>
       </label>
       <label class="check"><input type="checkbox" checked={setup.cpuOnly} disabled={busy} onchange={event=>command('load_options',{cpuOnly:event.currentTarget.checked})}/> {t('cpuOnly')}</label>
-      <label class="check"><input type="checkbox" checked={setup.lowGame} disabled={busy} onchange={event=>command('load_options',{lowGame:event.currentTarget.checked})}/> {t('gameLow')}</label>
+      <label class="switch-row"><span>{t('gameAllow')}</span><input type="checkbox" role="switch" checked={setup.allowGame} disabled={busy} onchange={event=>command('load_options',{allowGame:event.currentTarget.checked})}/></label>
       {#if game&&!gameAllowsAnswer}<p class="muted">{t('pause')}</p>{/if}
       {#if setup.managedBackend&&!setup.cpuOnly&&setup.backends?.[model]}<p class="muted">{t('backendSelected')} · {setup.backends[model]}</p>{/if}
       {#if calibrating}<div class="ai-download-progress" role="status"><p>{t('backendCalibrating')}</p>
@@ -158,9 +141,10 @@
       {#if model==='qwen2.5:1.5b'}<p class="muted">{t('extractiveModel')}</p>{/if}
       <div class="actions">
         <button class="secondary" disabled={busy} onclick={()=>command('refresh')}>{t('refresh')}</button>
-        <button class="primary" disabled={busy||game||!selected||selected.installed||(setup.freeGiB!==null&&setup.freeGiB<selected.gb)} onclick={()=>command('pull')}>{t(setup.running?'download':'aiDownloadAll')}</button>
-        <button class="secondary" disabled={busy||game||!selected?.installed} onclick={()=>command('model_test')}>{t('testModel')}</button>
-        <button class="secondary" disabled={busy||game||!selected?.installed} onclick={()=>deleteDialog?.showModal()}>{t('aiDeleteModel')}</button>
+        <button class="primary" disabled={busy||!selected||selected.installed||(setup.freeGiB!==null&&setup.freeGiB<selected.gb)} onclick={()=>command('pull')}>{t(setup.running?'download':'aiDownloadAll')}</button>
+        <button class="secondary" disabled={busy||!gameAllowsAnswer||!selected?.installed} onclick={()=>command('model_test')}>{t('testModel')}</button>
+        <button class="secondary" disabled={busy||!selected?.installed} onclick={()=>deleteDialog?.showModal()}>{t('aiDeleteModel')}</button>
+        {#if selected&&!selected.installed&&setup.freeGiB!==null&&setup.freeGiB<selected.gb}<p class="muted">{t('aiInsufficientDisk')}</p>{/if}
         {#if setup.managedBackend}<button class="secondary" disabled={busy||game||setup.cpuOnly||!selected?.installed} onclick={()=>command('calibrate')}>{t('backendTest')}</button>{/if}
       </div>
       {#if setup.managedBackend}<p class="muted">{t('backendExplanation')}</p>{/if}
@@ -212,15 +196,10 @@
     </details><button type="button" class="text-button" disabled={busy||voiceBusy} onclick={clearHistory}>{t('aiClearConversation')}</button>{/if}
   {#if setup?.cloud&&!setup.cloudAuthenticated}<p class="muted">{t('aiGoogleRequired')}</p>{/if}
   {#if setup&&provider==='local'&&!selected?.installed&&!offlineLookup}<p class="muted">{t('aiModelRequired')}</p>{/if}
-  {#if provider==='local'&&game&&!gameAllowsAnswer&&!offlineLookup}<div class="notice"><p>{t('aiGamePaused')}</p>{#if setup?.models.some(item=>item.id==='qwen2.5:1.5b'&&item.installed)}<button type="button" class="secondary" disabled={busy} onclick={permitLightModel}>{t('aiPermitLight')}</button>{/if}</div>{/if}
+  {#if provider==='local'&&game&&!gameAllowsAnswer&&!offlineLookup}<div class="notice"><p>{t('aiGamePaused')}</p><button type="button" class="secondary" disabled={busy} onclick={()=>command('load_options',{allowGame:true})}>{t('aiPermitSelected')}</button></div>{/if}
   <label>{t('ask')}<textarea bind:value={question} placeholder={t('aiQuestionExample')} minlength="3" maxlength="1500" required></textarea></label>
   <VoiceInput {locale} {game} disabled={busy} autoStart={voiceOnOpen} onBusy={value=>voiceBusy=value} onText={voiceText}/>
   <label class="switch-row"><span>{t('voiceAutoSend')}</span><input type="checkbox" role="switch" bind:checked={autoVoice} onchange={()=>localStorage.setItem('nexora-auto-voice',autoVoice?'1':'0')}/></label>
-  {#if voiceAvailable===true}
-    <label class="switch-row"><span>{t('voiceSpeakAnswers')}</span><input type="checkbox" role="switch" bind:checked={voiceAnswers} onchange={()=>{localStorage.setItem('nexora-speak-answer',voiceAnswers?'1':'0');if(!voiceAnswers)void api.speech('cancel_speak').catch(()=>{});}}/></label>
-  {:else if voiceAvailable===false}
-    <p class="muted">{t('voiceUnavailable')}</p><div class="actions"><button type="button" class="secondary" onclick={()=>api.speech('voice_settings').catch(cause=>error=message(cause))}>{t('voiceInstallWindows')}</button><button type="button" class="text-button" onclick={checkVoice}>{t('refresh')}</button></div>
-  {/if}
   {#if provider==='cloud'}<label class="switch-row ai-consent"><span>{t('consent')}</span><input type="checkbox" role="switch" bind:checked={consent}/></label>{/if}
   <button class="primary" disabled={busy||voiceBusy||!canAsk}>{busy?t('loading'):t('ask')}</button>
   {#if busy&&phase}<p class="muted" role="status">{t(phase)}</p>{/if}
@@ -228,11 +207,12 @@
 {#if error}<p class="notice error" role="alert">{error}</p>{/if}
 {#if answer}
   <section class="glass card legal-article" aria-label={t('aiAnswer')} aria-live="polite">
-    {#if answer.verdict}<h2 class:positive={answer.verdict==='yes'} class:negative={answer.verdict==='no'}>{t(answer.verdict==='yes'?'aiVerdictYes':answer.verdict==='no'?'aiVerdictNo':'aiVerdictUncertain')}</h2>{/if}
+    {#if answer.missingReference&&!answer.guidance&&!answer.answer}<h2>{t('aiArticleNotFound')}</h2>
+    {:else if answer.verdict}<h2 class:positive={answer.verdict==='yes'} class:negative={answer.verdict==='no'}>{t(answer.verdict==='yes'?'aiVerdictYes':answer.verdict==='no'?'aiVerdictNo':'aiVerdictUncertain')}</h2>{/if}
     {#if answer.guidance}<h3>{t('aiPracticalGuidance')}</h3><p>{answer.guidance}</p>{/if}
     {#if answer.reference}<h2>{t('aiDirectArticle')}</h2>{/if}
     {#if answer.general}<p class="muted">{t('aiGeneralAnswer')}</p>{/if}
-    {#if answer.answer}<p>{answer.answer}</p>{:else if !answer.guidance}<p>{t('noEvidence')}</p>{/if}
+    {#if answer.answer}<p>{answer.answer}</p>{:else if !answer.guidance&&!answer.missingReference}<p>{t('noEvidence')}</p>{/if}
     {#if answer.evidenceQuote}<p class="muted"><strong>{t('aiEvidencePassage')}</strong></p><blockquote>{answer.evidenceQuote}</blockquote>{/if}
     {#if answer.missingReference}<p class="muted">{t('aiMissingArticle')} · {answer.missingReference}</p>{/if}
     {#if answer.definition}<p class="muted">{t('aiDefinitionNote')}</p>{/if}
