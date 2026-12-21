@@ -13,7 +13,7 @@ import tkinter as tk
 from PIL import ImageChops, ImageGrab, ImageStat
 
 from live_update_windows import RunnerDesktop
-from smoke_windows import c, get_rect, post_message, run_app, seed_upgrade_state, set_position, set_thread_dpi, w, check
+from smoke_windows import c, get_ancestor, get_rect, post_message, run_app, seed_upgrade_state, set_position, set_thread_dpi, w, check
 
 
 def main():
@@ -59,7 +59,7 @@ def main():
         baseline.save(output/'background-original.png')
         if report['backgroundContrast']<50:
             raise RuntimeError('Hosted display capture does not expose the artificial background.')
-        with RunnerDesktop() as desktop,tempfile.TemporaryDirectory(prefix='nexora-native-blur-') as directory:
+        with RunnerDesktop() as desktop,tempfile.TemporaryDirectory(prefix='nexora-native-blur-',ignore_cleanup_errors=True) as directory:
             work=Path(directory)
             exe=work/'Nexora.exe'
             shutil.copy2(args.candidate/'Nexora.exe',exe)
@@ -84,6 +84,11 @@ def main():
                     app_width=min(width-48,1280)
                     app_height=min(height-48,800)
                     check(set_position(hwnd,None,(width-app_width)//2,(height-app_height)//2,app_width,app_height,0x0010))
+                    # The background must sit immediately below the client. Other runner windows
+                    # may have appeared above it during startup.
+                    pattern_window=get_ancestor(background.winfo_id(),2)
+                    check(pattern_window)
+                    check(set_position(pattern_window,hwnd,0,0,0,0,0x0013))
                     bounds=w.RECT()
                     check(get_rect(hwnd,c.byref(bounds)))
                     crop=(bounds.left+30,bounds.top+70,bounds.right-30,bounds.bottom-30)
