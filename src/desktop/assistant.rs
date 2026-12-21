@@ -644,8 +644,9 @@ pub async fn assistant(
                     let query=question.to_lowercase();
                     let definition=text.contains("— это") && !["задерж","арест","лишени","наказан"].iter().any(|term|text.contains(term))
                         && ["кафа","кафн","задерж","арест","посад","посдить"].iter().any(|term|query.contains(term));
+                    let exemption=guidance.is_some()&&text.contains("добровольно")&&text.contains("освобождается от уголовной ответственности");
                     if reference_lookup(question)||definition||guidance.is_some(){
-                        return Ok(json!({"answer":article.text,"sources":[item],"reference":true,"definition":definition,
+                        return Ok(json!({"answer":article.text,"sources":[item],"reference":true,"definition":definition,"exemption":exemption,
                             "verdict":if definition{Some("no")}else if guidance.is_some(){Some("uncertain")}else{None},"guidance":guidance}));
                     }
                     let context_query=question.split_whitespace().filter(|word|{
