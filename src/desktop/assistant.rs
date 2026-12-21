@@ -54,7 +54,7 @@ fn requires_rules(question:&str)->bool {
 }
 
 fn reference_lookup(question:&str)->bool {
-    question.to_lowercase().split(|c:char|!c.is_alphanumeric()&&c!='.').filter(|word|!word.is_empty()).all(|word| {
+    legal::split_article_tokens(question).split(|c:char|!c.is_alphanumeric()&&c!='.').filter(|word|!word.is_empty()).all(|word| {
         word.bytes().all(|byte|byte.is_ascii_digit()||byte==b'.') ||
         ["дк","ук","пк","гк","ак","акшс","акшs","тк","ткшс","ткшs","скшс","скшs","кэсп","ст","ст.","статья","статью","что","это","такое","покажи","прочитай","найди","кодекс","дорожный","уголовный","процессуальный","гражданский","административный","трудовой","судебный","штата","san","andreas"].contains(&word)
     })
@@ -807,6 +807,7 @@ mod tests {
         assert!(external_law("Это регулирует УК РФ"));
         assert!(!external_law("УК штата San Andreas"));
         assert!(reference_lookup("ДК 2.2 что это"));
+        assert!(reference_lookup("УК5.5"));
         assert!(!reference_lookup("Меня кафают по 1.12 УК"));
         let advice=detention_guidance("Меня кафают по УК 5.5, что делать?","ru").unwrap();
         assert!(advice.contains("основание задержания")&&advice.contains("жалобу"));

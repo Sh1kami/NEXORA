@@ -513,16 +513,21 @@ fn article_number(query: &str) -> Option<&str> {
     .then_some(number)
 }
 
-pub(super) fn article_reference(query: &str) -> Option<(&'static str, String)> {
-    let lower = query.to_lowercase();
+pub(super) fn split_article_tokens(query:&str)->String {
     let mut separated=String::new();
     let mut previous=None::<char>;
-    for ch in lower.chars(){
+    for ch in query.to_lowercase().chars(){
         if previous.is_some_and(|old|old.is_alphabetic()&&ch.is_ascii_digit()||old.is_ascii_digit()&&ch.is_alphabetic()){
             separated.push(' ');
         }
         separated.push(ch);previous=Some(ch);
     }
+    separated
+}
+
+pub(super) fn article_reference(query: &str) -> Option<(&'static str, String)> {
+    let lower = query.to_lowercase();
+    let separated=split_article_tokens(query);
     let words: Vec<_> = separated.split(|c: char| !c.is_alphanumeric() && c != '.').filter(|s| !s.is_empty()).collect();
     let title = if words.contains(&"дк") || lower.contains("дорожный кодекс") { "Дорожный кодекс" }
         else if words.contains(&"ук") || lower.contains("уголовный кодекс") { "Уголовный кодекс" }
