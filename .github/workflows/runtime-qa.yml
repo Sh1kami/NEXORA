@@ -15,6 +15,14 @@ on:
         required: false
         type: boolean
         default: false
+      model:
+        description: Model to install and evaluate
+        type: choice
+        required: false
+        default: 'qwen2.5:1.5b'
+        options:
+          - 'qwen2.5:1.5b'
+          - 'qwen2.5:3b'
 
 permissions:
   contents: read
@@ -30,6 +38,7 @@ jobs:
       CANDIDATE_RUN: ${{ inputs.run_id }}
       CANDIDATE_VERSION: ${{ inputs.version }}
       EVALUATE_ASSISTANT: ${{ inputs.evaluate }}
+      NEXORA_QA_MODEL: ${{ inputs.model }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

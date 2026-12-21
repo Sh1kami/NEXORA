@@ -6,7 +6,7 @@
   import VoiceInput from './VoiceInput.svelte';
   type Setup={ram:number;vram?:number;threads:number;running:boolean;cloud:boolean;cloudAuthenticated:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;managedBackend:boolean;backends:Record<string,string>;models:{id:string;gb:number;min:number;installed:boolean;bytes?:number|null}[]};
   type Quota={limit:number;remaining:number;reserved:number;used?:number;cost:number;resetsAt:string;available?:boolean};
-  type Answer={answer:string|null;reference?:boolean;definition?:boolean;general?:boolean;guidance?:string|null;verdict?:'yes'|'no'|'uncertain'|null;missingReference?:string;sources:{id:number;title:string;section:string;source:string}[]};
+  type Answer={answer:string|null;reference?:boolean;definition?:boolean;general?:boolean;guidance?:string|null;verdict?:'yes'|'no'|'uncertain'|null;missingReference?:string;evidenceQuote?:string|null;sources:{id:number;title:string;section:string;source:string}[]};
   type Turn={question:string;result:Answer};
   type ModelTest={ok:boolean;loadMs:number|null;contextMs:number|null;firstTokenMs:number|null;elapsedMs:number;tokensPerSecond:number|null};
   let {locale,game,compact=false,voiceOnOpen=false}: {locale:Locale;game:boolean;compact?:boolean;voiceOnOpen?:boolean}=$props();
@@ -214,6 +214,7 @@
     {#if answer.reference}<h2>{t('aiDirectArticle')}</h2>{/if}
     {#if answer.general}<p class="muted">{t('aiGeneralAnswer')}</p>{/if}
     <p>{answer.answer??t('noEvidence')}</p>
+    {#if answer.evidenceQuote}<p class="muted"><strong>{t('aiEvidencePassage')}</strong></p><blockquote>{answer.evidenceQuote}</blockquote>{/if}
     {#if answer.missingReference}<p class="muted">{t('aiMissingArticle')} · {answer.missingReference}</p>{/if}
     {#if answer.guidance}<p class="muted">{t('aiGeneralAnswer')}</p><p>{answer.guidance}</p>{/if}
     {#if answer.definition}<p class="muted">{t('aiDefinitionNote')}</p>{/if}

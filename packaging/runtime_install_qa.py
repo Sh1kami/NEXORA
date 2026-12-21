@@ -29,6 +29,9 @@ def main():
     environment = {'LOCALAPPDATA': str(local), 'OLLAMA_MODELS': str(models),
                    'WEBVIEW2_USER_DATA_FOLDER': str(output / 'webview')}
     evaluate=os.environ.get('EVALUATE_ASSISTANT')=='true'
+    model=os.environ.get('NEXORA_QA_MODEL') or 'qwen2.5:1.5b'
+    assert model in ('qwen2.5:1.5b','qwen2.5:3b'),model
+    model_name,model_tag=model.split(':')
     voice_result=None
     if evaluate:
         # Setup is exercised only on the disposable hosted Windows machine.
@@ -55,11 +58,11 @@ def main():
             conn.executemany('INSERT OR REPLACE INTO local_settings(key,value) VALUES(?,?)', [
                 ('ui_locale','ru'), ('cloud_disabled','1'), ('cloud_prompt_dismissed','1'),
                 ('updates_start','0'), ('updates_background','0'), ('ai_compute','cpu'),
-                ('ai_local_model','qwen2.5:1.5b'), ('game_processes','nexora-qa-never-game.exe'), ('active_server','Phoenix')])
+                ('ai_local_model',model), ('game_processes','nexora-qa-never-game.exe'), ('active_server','Phoenix')])
         with desktop.start(executable, environment=environment) as app:
             hwnd = wait_until(lambda: app.windows().get('NEXORA'), 30, 'NEXORA window unavailable')
             runtime = local / 'Nexora' / 'ai-runtime' / '0.40.22' / 'ollama.exe'
-            manifest = models / 'manifests' / 'registry.ollama.ai' / 'library' / 'qwen2.5' / '1.5b'
+            manifest = models / 'manifests' / 'registry.ollama.ai' / 'library' / model_name / model_tag
             use_cdp=False
             if evaluate:
                 try:
@@ -78,12 +81,12 @@ def main():
             if result.returncode:
                 raise RuntimeError(result.stdout + result.stderr)
             assert runtime.is_file() and manifest.is_file()
-            summary={'runtimeInstalled':True,'modelInstalled':True,'cpuModelTest':True,'setupVoiceTranscription':voice_result,'evaluationComplete':False}
+            summary={'runtimeInstalled':True,'model':model,'modelInstalled':True,'cpuModelTest':True,'setupVoiceTranscription':voice_result,'evaluationComplete':False}
             (output/'result.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')
             if evaluate:
                 result_file=output/'assistant-quality.json'
                 if use_cdp:
-                    evaluation=['node',str(Path(__file__).with_name('assistant_eval_cdp.mjs')),str(port),str(result_file)]
+                    evaluation=['node',str(Path(__file__).with_name('assistant_eval_cdp.mjs')),str(port),str(result_file),model]
                 else:
                     evaluation=['pwsh','-NoProfile','-NonInteractive','-File',str(Path(__file__).with_name('assistant_eval_uia.ps1')),'-Handle',str(hwnd),'-Output',str(result_file),'-ManifestPath',str(manifest)]
                 result=subprocess.run(evaluation,capture_output=True,encoding='utf-8',errors='replace',timeout=2200,creationflags=subprocess.CREATE_NO_WINDOW)

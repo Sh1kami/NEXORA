@@ -72,7 +72,8 @@ $selection=$window.FindAll($scope,[System.Windows.Automation.Condition]::TrueCon
 if($selection){
   $pattern=$selection.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
   $pattern.Expand()
-  $option=$window.FindAll($scope,[System.Windows.Automation.Condition]::TrueCondition)|Where-Object{$_.Current.Name -like 'qwen2.5:1.5b*' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::ListItem}|Select-Object -First 1
+  $modelName='qwen2.5:'+(Split-Path -Leaf $ManifestPath)
+  $option=$window.FindAll($scope,[System.Windows.Automation.Condition]::TrueCondition)|Where-Object{$_.Current.Name -like "$modelName*" -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::ListItem}|Select-Object -First 1
   if(!$option){throw 'Model selection unavailable'}
   $option.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
   Start-Sleep -Seconds 2

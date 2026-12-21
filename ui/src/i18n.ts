@@ -159,6 +159,7 @@ const strings = {
   aiVerdictYes:['Да','Так','Yes','Иә'],
   aiVerdictNo:['Нет','Ні','No','Жоқ'],
   aiVerdictUncertain:['Возможно, но не подтверждено','Можливо, але не підтверджено','Possible, but unverified','Мүмкін, бірақ расталмаған'],
+  aiEvidencePassage:['Цитата из сохранённой редакции','Цитата зі збереженої редакції','Quotation from the saved edition','Сақталған нұсқадан дәйексөз'],
   aiMissingArticle:['Эта статья не найдена в сохранённой редакции выбранного сервера','Цю статтю не знайдено в збереженій редакції вибраного сервера','This article is missing from the selected server’s saved edition','Бұл бап таңдалған сервердің сақталған нұсқасында табылмады'],
   supporters:['Поддержать проект','Підтримати проєкт','Support the project','Жобаны қолдау'],
   supportDescription:['NEXORA остаётся бесплатной. Спасибо всем, кто помогает проекту развиваться.','NEXORA залишається безплатною. Дякуємо всім, хто допомагає проєкту розвиватися.','NEXORA remains free. Thank you to everyone helping it grow.','NEXORA тегін болып қалады. Жобаны қолдағандарға рақмет.'],

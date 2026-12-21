@@ -113,6 +113,16 @@ test('fictional server law must not be replaced with criminal law of Russia',asy
   assert.deepEqual(await response.json(),{answer:null,citations:[],verdict:'uncertain'});
 });
 
+test('returns a supporting quotation only if the cited source contains it verbatim',async t=>{
+  const text='Parking is permitted only within marked parking spaces.';
+  const app=fixture(undefined,false,{answer:'You can park in marked parking spaces.',citations:[1],evidence_quote:text,verdict:'yes'});
+  t.after(app.close);
+  const supported=await app.ask('one',{...app.good,sources:[{id:1,text}]});
+  assert.equal((await supported.json()).evidence_quote,text);
+  const unsupported=await app.ask('two',{...app.good,sources:[{id:1,text:'Do not obstruct the road.'}]});
+  assert.equal((await unsupported.json()).evidence_quote,undefined);
+});
+
 test('a completed request with token usage returns the unused reservation', async (t) => {
   const app = fixture({ prompt_tokens: 1000, completion_tokens: 100 });
   t.after(app.close);
