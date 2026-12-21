@@ -295,7 +295,7 @@ pub fn benchmark(
         if state.game.load(Ordering::Relaxed) {
             return Err("GTA запущена. Локальный тест остановлен".into());
         }
-        let trial = (|| -> Result<(u128, u128, u128, u64)> {
+        let trial = (|| -> Result<(u128, u128, u128, u64, f64, u128)> {
             app.emit("nexora-ai-calibration",json!({"backend":backend,"trial":0,"completed":index*4,"total":12})).map_err(err)?;
             let start = Instant::now();
             let runtime = Runtime::start(path, backend, client, state,false,true)?;
@@ -307,8 +307,12 @@ pub fn benchmark(
                 json!({"id":4,"text":"Article 14.1. The transport office issues parking permits during normal working hours. Applicants must provide their vehicle registration details."}),
             ];
             let input = json!({"question":"Where must a driver park on Tuesday?","language":"en","sources":sources});
-            let format = super::assistant::selection_format(&sources);
+            let mut format = super::assistant::selection_format(&sources);
+            format["properties"]["quote"]=json!({"type":"string","enum":sources.iter().filter_map(|source|source["text"].as_str()).chain([""]).collect::<Vec<_>>()});
+            format["required"]=json!(["source_id","quote"]);
             let mut times = [0; 3];
+            let mut generation_ns = 0u64;
+            let mut generated_tokens = 0u64;
             for (trial,time) in times.iter_mut().enumerate() {
                 if CANCEL_CALIBRATION.load(Ordering::Acquire){return Err("Подбор вычислительного режима отменён".into());}
                 app.emit("nexora-ai-calibration",json!({"backend":backend,"trial":trial+1,"completed":index*4+trial+1,"total":12})).map_err(err)?;
@@ -318,13 +322,17 @@ pub fn benchmark(
                 let start = Instant::now();
                 let reply:Value=probe.post(format!("{}/api/chat",runtime.endpoint)).json(&json!({
                     "model":model,"stream":false,"keep_alive":"90s","format":format,
-                    "messages":[{"role":"system","content":super::assistant::EXTRACTIVE_PROMPT},{"role":"user","content":input.to_string()}],
+                    "messages":[{"role":"system","content":"Select the quoted rule that directly answers the question. Return its source_id and the entire selected text in quote, verbatim. If none answers, return source_id 0 and an empty quote. Do not invent anything."},{"role":"user","content":input.to_string()}],
                     "options":{"temperature":0,"num_ctx":4096,"num_predict":160,"num_thread":2,"num_gpu":if backend=="CPU"{0}else{-1}}
                 })).send().and_then(|r|r.error_for_status()).and_then(|r|r.json()).map_err(err)?;
                 let decoded:Value=serde_json::from_str(reply["message"]["content"].as_str().unwrap_or("")).map_err(err)?;
-                if reply["done"] != true || !super::assistant::verified_extract(&decoded,&sources,"Where must a driver park on Tuesday?")
+                if reply["done"] != true || decoded["source_id"]!=1 || decoded["quote"]!=sources[0]["text"] || !super::assistant::verified_extract(&decoded,&sources,"Where must a driver park on Tuesday?")
                     .is_some_and(|(quote,id)|id==1&&quote.contains("blue lot")) {
                     return Err("Модель не прошла контрольный запрос".into());
+                }
+                if trial>0{
+                    generation_ns=generation_ns.saturating_add(reply["eval_duration"].as_u64().unwrap_or(0));
+                    generated_tokens=generated_tokens.saturating_add(reply["eval_count"].as_u64().unwrap_or(0));
                 }
                 *time = start.elapsed().as_millis();
             }
@@ -342,10 +350,17 @@ pub fn benchmark(
             if (backend == "CPU") != (vram == 0) {
                 return Err("Выбранный режим не подтверждён использованием VRAM".into());
             }
-            Ok((runtime_ms, times[0], (times[1]+times[2])/2, vram))
+            if generation_ns==0||generated_tokens<30{return Err("Недостаточно данных для оценки скорости генерации".into());}
+            let tok_s=generated_tokens as f64*1e9/generation_ns as f64;
+            // Estimate one cold and two follow-up answers of typical length using actual token throughput.
+            let warm=(times[1]+times[2])/2;
+            let warm_generation=(generation_ns/2/1_000_000) as u128;
+            let projected_generation=(128_000.0/tok_s).ceil() as u128;
+            let score=runtime_ms+times[0].saturating_sub(warm_generation)+2*warm.saturating_sub(warm_generation)+3*projected_generation;
+            Ok((runtime_ms, times[0], warm, vram, tok_s, score))
         })();
-        if let Ok((runtime, cold, warm, vram)) = trial {
-            scores.push((backend, runtime, cold, warm, vram));
+        if let Ok((runtime, cold, warm, vram, tok_s, score)) = trial {
+            scores.push((backend, runtime, cold, warm, vram, tok_s, score));
         }
     }
     if CANCEL_CALIBRATION.load(Ordering::Acquire){return Err("Подбор вычислительного режима отменён".into());}
@@ -354,14 +369,14 @@ pub fn benchmark(
     }
     let best = scores
         .iter()
-        .min_by_key(|(_, runtime, cold, warm, _)| runtime + cold + warm * 2)
-        .map(|(backend, _, _, _, _)| *backend)
+        .min_by_key(|(_, _, _, _, _, _, score)| *score)
+        .map(|(backend, _, _, _, _, _, _)| *backend)
         .ok_or("Ни один backend не прошёл контрольные запросы")?;
     Ok((
         best,
         scores
             .into_iter()
-            .map(|(backend, runtime, cold, warm, vram)| json!({"backend":backend,"runtimeMs":runtime,"coldMs":cold,"warmMs":warm,"vramBytes":vram}))
+            .map(|(backend, runtime, cold, warm, vram, tok_s, score)| json!({"backend":backend,"runtimeMs":runtime,"coldMs":cold,"warmMs":warm,"vramBytes":vram,"tokensPerSecond":tok_s,"scoreMs":score}))
             .collect(),
     ))
 }

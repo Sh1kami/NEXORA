@@ -27,7 +27,7 @@ test('Google identity verifies RSA signature, issuer, audience, expiry and autho
   assert.equal(reply.status,401);
 });
 
-function fixture(usage, failInference = false, modelAnswer = {answer:'Sample',citations:[1,1,999]}) {
+function fixture(usage, failInference = false, modelAnswer = {answer:'Park in marked spaces only.',citations:[1,1,999],evidence_quote:'Parking is permitted only in marked spaces.'}) {
   const db = new DatabaseSync(':memory:');
   db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
   const env = {
@@ -42,7 +42,7 @@ function fixture(usage, failInference = false, modelAnswer = {answer:'Sample',ci
       return { usage, choices: [{ message: { content: JSON.stringify(modelAnswer) } }] };
     }},
   };
-  const good = { question: 'Where can I park?', language: 'en', sources: [{id:1,text:'Fixture rules'}] };
+  const good = { question: 'Where can I park?', language: 'en', sources: [{id:1,text:'Parking is permitted only in marked spaces.'}] };
   function token(identity, data=good, lifetime=60) {
     const owner=createHash('sha256').update(identity).digest('hex').slice(0,32)
       .replace(/^(........)(....)(....)(....)(............)$/,'$1-$2-$3-$4-$5');
@@ -68,7 +68,7 @@ test('rejects invalid requests before reserving and filters duplicate or unknown
   assert.equal((await app.quota()).reserved,0);
   const accepted = await app.ask('192.0.2.1');
   assert.equal(accepted.status,200);
-  assert.deepEqual(await accepted.json(), { answer: 'Sample', citations: [1], verdict:'uncertain' });
+  assert.deepEqual(await accepted.json(), { answer: 'Park in marked spaces only.', citations: [1], evidence_quote:'Parking is permitted only in marked spaces.', verdict:'uncertain' });
   assert.equal((await app.quota()).reserved,300);
 });
 
@@ -120,7 +120,7 @@ test('returns a supporting quotation only if the cited source contains it verbat
   const supported=await app.ask('one',{...app.good,sources:[{id:1,text}]});
   assert.equal((await supported.json()).evidence_quote,text);
   const unsupported=await app.ask('two',{...app.good,sources:[{id:1,text:'Do not obstruct the road.'}]});
-  assert.equal((await unsupported.json()).evidence_quote,undefined);
+  assert.deepEqual(await unsupported.json(),{answer:null,citations:[],verdict:'uncertain'});
 });
 
 test('a completed request with token usage returns the unused reservation', async (t) => {

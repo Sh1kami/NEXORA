@@ -133,9 +133,12 @@
     }catch(cause){error=message(cause)}
   }
   $effect(()=>{document.documentElement.lang=locale});
+  let appearanceRequest=0;
   async function showPreferences(){
     if(!boot?.server||boot.recovery)return;
+    const request=++appearanceRequest;
     const options=await api.preferences();
+    if(request!==appearanceRequest)return;
     applyAppearance(options);
     document.documentElement.dataset.liquid=options.ui_experimental_glass==='0'?'off':'on';
     document.documentElement.dataset.glassAdaptive=options.ui_glass_adaptive==='1'?'1':'0';

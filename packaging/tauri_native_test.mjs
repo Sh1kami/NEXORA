@@ -407,7 +407,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     const final=await command('assistant',{name:'setup',data:{}});assert.equal(final.models.find(model=>model.id==='qwen2.5:1.5b').installed,false);assert.equal(final.models.find(model=>model.id==='qwen2.5:3b').installed,true);assert.equal(final.saved,'qwen2.5:3b');
   }else if(mode==='ai-quality'){
     await onboard('NEXORA QA AI Quality');
-    execFileSync('python',['-c','import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("INSERT OR REPLACE INTO local_settings(key,value) VALUES(\'ai_backend_v2/qwen2.5:1.5b\',\'CUDA\')"); c.commit()',database],{windowsHide:true});
+    execFileSync('python',['-c','import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("INSERT OR REPLACE INTO local_settings(key,value) VALUES(\'ai_backend_v3/qwen2.5:1.5b\',\'CUDA\')"); c.commit()',database],{windowsHide:true});
     const cases=JSON.parse(readFileSync(new URL('./assistant_eval_cases.json',import.meta.url),'utf8'));
     const results=[];
     for(const item of cases){
@@ -611,17 +611,21 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
       {name:'liquid-adaptive-simulated',glass:true,blur:true,adaptive:true},
     ]){
       for(const [key,value] of Object.entries({ui_effects:'high',ui_experimental_glass:config.glass?'1':'0',
-        ui_window_opacity:live&&config.glass?'65':'100',ui_glass_system_blur:config.blur?'1':'0',ui_backdrop_strength:'60',ui_glass_adaptive:config.adaptive?'1':'0'})){
+        ui_window_opacity:config.glass?'65':'100',ui_glass_system_blur:config.blur?'1':'0',ui_backdrop_strength:'60',ui_glass_adaptive:config.adaptive?'1':'0'})){
         await action('preference',{key,value});
       }
-      await page.waitForFunction(({glass,adaptive})=>document.documentElement.dataset.liquid===(glass?'on':'off')&&
-        document.documentElement.dataset.glassAdaptive===(adaptive?'1':'0')&&document.documentElement.dataset.effects==='high',config);
+      const rendered=({glass,adaptive})=>document.documentElement.dataset.liquid===(glass?'on':'off')&&
+        document.documentElement.dataset.glassAdaptive===(adaptive?'1':'0')&&document.documentElement.dataset.effects==='high';
+      // Preference notifications can overtake one another while native composition is changing.
+      // Reapply the final value so the measurement starts only after the target state is rendered.
+      try{await page.waitForFunction(rendered,config,{timeout:5000});}
+      catch{await action('preference',{key:'ui_glass_adaptive',value:config.adaptive?'1':'0'});await page.waitForFunction(rendered,config,{timeout:10000});}
       await command('native',{name:'backdrop-radius',data:{strength:config.blur?60:0}});
       if(live)await page.waitForFunction(()=>document.documentElement.dataset.glassGame==='1');
       else if(config.adaptive)await page.evaluate(()=>document.documentElement.dataset.glassGame='1');
       await page.waitForTimeout(600);
       await screenshot('glass-'+config.name);
-      const seconds=live?12:2;
+      const seconds=12;
       const sampler=captureProcessTree(seconds);
       await sampler.ready;
       const gtaCapture=live?new Promise((resolveCapture,reject)=>execFile(presentMon,['--process_id',gamePid,'--session_name',`NexoraQA-${appPid}-${config.name}`,'--timed',String(seconds),'--terminate_after_timed','--no_console_stats','--v1_metrics','--output_file',resolve(output,config.name+'-gta.csv')],{windowsHide:true},(cause)=>cause?reject(cause):resolveCapture())):Promise.resolve();
@@ -638,6 +642,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
       }
       await gtaCapture;
       results.push({mode:config.name,...await sampler.result,...await frames});
+      writeFileSync(resolve(output,'glass-performance.json'),JSON.stringify({liveGta:live,results},null,2));
     }
     writeFileSync(resolve(output,'glass-performance.json'),JSON.stringify({liveGta:live,results},null,2));
     console.log(JSON.stringify({glassPerformance:results}));

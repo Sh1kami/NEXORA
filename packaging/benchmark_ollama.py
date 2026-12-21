@@ -23,6 +23,18 @@ QUESTION = {
     "stream": True,
     "keep_alive": "2m",
 }
+CALIBRATION_SOURCES = [
+    {"id":1,"text":"Article 12.1. On weekdays, drivers must park vehicles in the blue lot. The public lot may only be used by service staff. Overnight parking requires a permit."},
+    {"id":2,"text":"Article 12.2. On Saturdays and Sundays visitors may use the green lot. Drivers must display a weekend pass. The entrance is located next to the main gate."},
+    {"id":3,"text":"Article 13.1. Emergency vehicles may wait in marked areas when attending an incident. Entry to the depot is restricted to authorized personnel."},
+    {"id":4,"text":"Article 14.1. The transport office issues parking permits during normal working hours. Applicants must provide their vehicle registration details."},
+]
+CALIBRATION = {
+    'messages':[{"role":"system","content":"Select the quoted rule that directly answers the question. Return its source_id and the entire selected text in quote, verbatim. If none answers, return source_id 0 and an empty quote. Do not invent anything."},
+        {"role":"user","content":json.dumps({"question":"Where must a driver park on Tuesday?","language":"en","sources":CALIBRATION_SOURCES})}],
+    'format':{'type':'object','properties':{'source_id':{'type':'integer','enum':[0,1,2,3,4]},'quote':{'type':'string','enum':[item['text'] for item in CALIBRATION_SOURCES]+['']}},'required':['source_id','quote'],'additionalProperties':False},
+    'stream':True,'keep_alive':'90s',
+}
 kernel = c.WinDLL("kernel32", use_last_error=True)
 psapi = c.WinDLL("psapi", use_last_error=True)
 
@@ -159,7 +171,7 @@ def legal_correct(rows,questions,extractive):
             and unknown.get('answer') is None and unknown.get('citations')==[])
 
 
-def trial(runtime,model_dir,backend,model,trial_no,logs,questions=None,extractive=False):
+def trial(runtime,model_dir,backend,model,trial_no,logs,questions=None,extractive=False,representative=False):
     if game_active():
         raise RuntimeError("Close GTA before starting a benchmark.")
     with socket.socket() as sock:
@@ -202,8 +214,8 @@ def trial(runtime,model_dir,backend,model,trial_no,logs,questions=None,extractiv
             runtime_ms=(time.perf_counter()-start)*1000
             with opener.open(base+"/api/tags",timeout=5) as response:
                 assert any(x["name"]==model for x in json.load(response)["models"]),model
-            options={"num_ctx":4096 if questions else 2048,"num_predict":160 if questions else 64,"num_thread":2 if questions else 4,"num_gpu":0 if backend=="cpu" else -1,"temperature":0,"seed":27}
-            payload={**(questions[0] if questions else QUESTION),"model":model,"options":options}
+            options={"num_ctx":4096 if questions or representative else 2048,"num_predict":160 if questions or representative else 64,"num_thread":2 if questions or representative else 4,"num_gpu":0 if backend=="cpu" else -1,"temperature":0,"seed":27}
+            payload={**(questions[0] if questions else CALIBRATION if representative else QUESTION),"model":model,"options":options}
             cold=ask(opener,base,payload)
             hot=ask(opener,base,payload)
             legal=[cold,*(ask(opener,base,{**question,"model":model,"options":options}) for question in questions[1:])] if questions else []
@@ -225,6 +237,11 @@ def trial(runtime,model_dir,backend,model,trial_no,logs,questions=None,extractiv
                 result['legal']=legal
                 try: result['legalCorrect']=legal_correct(legal,questions,extractive)
                 except (ValueError,TypeError,KeyError): result['legalCorrect']=False
+            if representative:
+                result['calibrationCorrect']=all(json.loads(run['answer'])=={'source_id':1,'quote':CALIBRATION_SOURCES[0]['text']} for run in (cold,hot))
+                if result['calibrationCorrect'] and hot['tokS']>0:
+                    warm_generation=hot['generatedTokens']*1000/hot['tokS']
+                    result['projectedScoreMs']=round(runtime_ms+max(0,cold['wallMs']-warm_generation)+2*max(0,hot['wallMs']-warm_generation)+3*128000/hot['tokS'],1)
             return result
         finally:
             done.set()
@@ -242,10 +259,12 @@ def main():
     parser.add_argument("--trials",type=int,default=3,choices=range(2,8))
     parser.add_argument("--legal-corpus",type=Path,help="Run grounded legal QA from an imported catalogue instead of the synthetic color question.")
     parser.add_argument("--extractive",action='store_true',help="Test exact quotation mode and the same citation gate used by NEXORA for 1.5B.")
+    parser.add_argument("--representative",action='store_true',help='Measure the verbatim multi-token calibration used by the client.')
     args=parser.parse_args()
     if game_active():
         parser.exit(2,"GTA is running. Benchmark skipped.\n")
     if args.extractive and not args.legal_corpus: parser.error('--extractive requires --legal-corpus')
+    if args.representative and args.legal_corpus: parser.error('--representative and --legal-corpus are mutually exclusive')
     questions=legal_questions(args.legal_corpus,args.extractive) if args.legal_corpus else None
     args.output.mkdir(parents=True,exist_ok=False)
     rows=[]
@@ -253,7 +272,7 @@ def main():
         rotated=CATEGORIES[index%3:]+CATEGORIES[:index%3]
         for backend in rotated:
             try:
-                item=trial(args.runtime.resolve(strict=True),args.model_dir.resolve(strict=True),backend,args.model,index,args.output,questions,args.extractive)
+                item=trial(args.runtime.resolve(strict=True),args.model_dir.resolve(strict=True),backend,args.model,index,args.output,questions,args.extractive,args.representative)
             except Exception as error:
                 item={"backend":backend,"trial":index,"failure":str(error)}
             rows.append(item)
@@ -264,9 +283,9 @@ def main():
     result={}
     for backend in CATEGORIES:
         valid=[item for item in rows if item["backend"]==backend and "cold" in item]
-        if len(valid)==args.trials and (all(run.get('legalCorrect') for run in valid) if questions else all(run[phase]["answer"].lower().rstrip(".") == "blue"
-                                            for run in valid for phase in ("cold","warm"))):
-            score=statistics.median(run["cold"]["firstTokenMs"] for run in valid)+statistics.median(run["warm"]["wallMs"] for run in valid)
+        correct=all(run.get('calibrationCorrect') for run in valid) if args.representative else all(run.get('legalCorrect') for run in valid) if questions else all(run[phase]["answer"].lower().rstrip(".") == "blue" for run in valid for phase in ("cold","warm"))
+        if len(valid)==args.trials and correct:
+            score=statistics.median(run['projectedScoreMs'] for run in valid) if args.representative else statistics.median(run["cold"]["firstTokenMs"] for run in valid)+statistics.median(run["warm"]["wallMs"] for run in valid)
             result[backend]={"scoreMs":round(score,1),
                              "medianGenerationTokS":statistics.median(run["warm"]["tokS"] for run in valid)}
     recommended=min(result,key=lambda backend:result[backend]["scoreMs"]) if result else None

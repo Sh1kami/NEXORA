@@ -1,13 +1,11 @@
 import { money, type Workspace, type Account, type Money, type Row, type Stock, type Goal, type Farm, type Trade, type Rental } from './api';
 import {uiText} from './ui-text';
 import type {Locale} from './i18n';
+import jobCatalog from '../../assets/majestic-jobs.json';
 
 export type Option={value:string;label:string};
 export type Field={key:string;label:string;type?:'number'|'date'|'check'|'textarea'|'farm-job';options?:Option[];value?:string|boolean;required?:boolean;half?:boolean;placeholder?:string};
-export const farmJobs=[
-  {label:'Легальные работы',jobs:[['Шахтёр',1],['Строитель',1],['Собиратель',1],['Рыбак',2],['Таксист',2],['Кладоискатель',2],['Повар',2],['Мусорщик',3],['Фермер',3],['Грибник',4],['Карьерщик',5],['Водитель автобуса',5],['Охотник',5],['Лесоруб',6],['Почтальон',7],['Электрик',8],['Инкассатор',9],['Пожарный',9],['Дальнобойщик',10]]},
-  {label:'Нелегальные работы',jobs:[['Закладчик',4],['Сыщик',6],['Грабитель домов',7],['Угонщик',8]]}
-] as const;
+export const farmJobs=jobCatalog as {label:string;jobs:[string,number][]}[];
 export const isFarmJob=(name:string)=>farmJobs.some(group=>group.jobs.some(([job])=>job===name));
 export function jobLabel(locale:Locale,name:string){const canonical=name==='Автобусник'?'Водитель автобуса':name;return isFarmJob(canonical)?uiText(locale,canonical):name;}
 export type FormSpec={name:string;title:string;description?:string;fields:Field[];extra?:Field[];values?:Record<string,string|boolean>;submit?:string;danger?:boolean};
