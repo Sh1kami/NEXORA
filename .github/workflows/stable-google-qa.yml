@@ -187,7 +187,6 @@ jobs:
             WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $null
           }
           $previous = @{}
-          $active = $null
           try {
             foreach ($key in $envs.Keys) {
               $previous[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
@@ -213,24 +212,84 @@ jobs:
               assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
           '@ | python - $dbPath $env:NEXORA_CLOUD_ENDPOINT
             if ($LASTEXITCODE) { throw 'Synthetic QA ledger fixture failed.' }
-            foreach ($cycle in @(1,2)) {
-              $active = Start-Process -FilePath $fixtureExe -WorkingDirectory $session -PassThru
-              $deadline = [DateTime]::UtcNow.AddSeconds(45)
-              do {
-                Start-Sleep -Milliseconds 250
-                $active.Refresh()
-                if ($active.HasExited) { throw "QA cycle $cycle exited early (code $($active.ExitCode))." }
-              } while ($active.MainWindowHandle -eq [IntPtr]::Zero -and [DateTime]::UtcNow -lt $deadline)
-              if ($active.MainWindowHandle -eq [IntPtr]::Zero -or $active.MainWindowTitle -cne 'NEXORA · GOOGLE QA — NOT A RELEASE') {
-                throw "QA cycle $cycle main window not found."
-              }
-              Start-Sleep -Seconds 2
-              # WM_CLOSE must exit even with a linked/active profile and
-              # close_to_tray=1. A hidden process is a real failure.
-              if (-not $active.CloseMainWindow() -or -not $active.WaitForExit(20000) -or $active.ExitCode -ne 0) {
-                throw "QA cycle $cycle failed to exit normally."
-              }
-            }
+            # The .NET Process.MainWindowHandle can select a transient,
+            # untitled Tauri/WebView window. Reuse the reviewed native test's
+            # private Win32 desktop and await exactly the visible QA window
+            # of this spawned process; never close an unrelated window.
+            @'
+          import sys, time
+          from pathlib import Path
+          sys.path.insert(0, str(Path.cwd() / "packaging"))
+          from smoke_windows import (Desktop, c, w, check, enum_callback,
+              enumerate_windows, pid_for_window, window_visible, window_title,
+              wait_process, exit_code, post_message)
+
+          expected = "NEXORA \u00b7 GOOGLE QA \u2014 NOT A RELEASE"
+
+          def scan(child):
+              handles = []
+              counts = {"owned": 0, "visible": 0, "untitled": 0, "exact": 0}
+
+              @enum_callback
+              def collect(hwnd, _):
+                  pid = w.DWORD()
+                  pid_for_window(hwnd, c.byref(pid))
+                  if pid.value != child.pid:
+                      return True
+                  counts["owned"] += 1
+                  if not window_visible(hwnd):
+                      return True
+                  counts["visible"] += 1
+                  title = c.create_unicode_buffer(256)
+                  window_title(hwnd, title, len(title))
+                  if not title.value:
+                      counts["untitled"] += 1
+                  if title.value == expected:
+                      counts["exact"] += 1
+                      handles.append(hwnd)
+                  return True
+
+              check(enumerate_windows(child.desktop, collect, 0))
+              return handles, counts
+
+          def require_alive(child, cycle):
+              state = wait_process(child.process, 0)
+              if state == 0:
+                  code = w.DWORD()
+                  check(exit_code(child.process, c.byref(code)))
+                  raise RuntimeError(f"QA cycle {cycle}: exited before expected window (startup code {code.value})")
+              if state != 258:
+                  raise RuntimeError(f"QA cycle {cycle}: unexpected native process wait state {state}")
+
+          exe = Path(sys.argv[1]).resolve(strict=True)
+          with Desktop() as desktop:
+              for cycle in (1, 2):
+                  with desktop.start(exe) as child:
+                      deadline = time.monotonic() + 60
+                      counts = {}
+                      while True:
+                          require_alive(child, cycle)
+                          handles, counts = scan(child)
+                          if len(handles) > 1:
+                              raise RuntimeError(f"QA cycle {cycle}: ambiguous exact windows; counts={counts}")
+                          if len(handles) == 1:
+                              hwnd = handles[0]
+                              break
+                          if time.monotonic() >= deadline:
+                              raise RuntimeError(f"QA cycle {cycle}: exact visible window not found; counts={counts}")
+                          time.sleep(.25)
+                      time.sleep(2)
+                      require_alive(child, cycle)
+                      handles, counts = scan(child)
+                      if handles != [hwnd]:
+                          raise RuntimeError(f"QA cycle {cycle}: exact window changed before close; counts={counts}")
+                      # WM_CLOSE must exit when close_to_tray=1. A hidden live
+                      # process is a real failure; Child cleans only this fixture.
+                      check(post_message(hwnd, 0x0010, 0, 0))
+                      child.wait(20000)
+                      print(f"QA cycle {cycle}: exact native window found and closed normally")
+          '@ | python - $fixtureExe
+            if ($LASTEXITCODE) { throw 'Native QA close/reopen cycle failed.' }
             @'
           import json, sqlite3, sys
           from contextlib import closing
@@ -246,7 +305,6 @@ jobs:
             if ($LASTEXITCODE) { throw 'QA close/reopen did not preserve the fixture.' }
             Write-Host 'Exact packaged QA closed and reopened twice with linked profile/static fixture retained.'
           } finally {
-            if ($active -and -not $active.HasExited) { Stop-Process -Id $active.Id -Force -ErrorAction SilentlyContinue }
             foreach ($key in $previous.Keys) {
               [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process')
             }
