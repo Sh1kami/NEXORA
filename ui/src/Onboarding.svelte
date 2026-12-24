@@ -8,8 +8,9 @@
   let { boot, locale, onDone }: {boot:Boot;locale:Locale;onDone:()=>Promise<void>}=$props();
   const t=(key:string)=>tr(locale,key);
   const u=(key:StaticText)=>identityText(locale,key);
-  let step=$state<'choose'|'details'|'review'|'existing'|'unknown'|'file'>('choose');
+  let step=$state<'choose'|'details'|'review'|'existing'|'unknown'|'file'|'recover-key'>('choose');
   let cloudMode=$state(false);
+  let backupFailed=$state(false);
   let server=$state('');let nick=$state('');let staticId=$state('');let code=$state('');
   let draft=$state<{server:string;nickname:string;staticId:string;cloud:boolean}|null>(null);
   let busy=$state(false);let waitingGoogle=$state(false);let cancelling=$state(false);
@@ -36,7 +37,7 @@
       cloudMode=true;
       try{
         const result=await api.cloud<{existing:boolean}>('google-profile-status');
-        if(attempt===generation)step=result.existing?'existing':'details';
+        if(attempt===generation){backupFailed=false;step=result.existing?'existing':'details';}
       }catch{if(attempt===generation)step='unknown';} // Older/unavailable server: do not assume new profile.
     }catch(cause){if(attempt===generation)error=message(cause)}finally{if(attempt===generation){busy=false;waitingGoogle=false;loginRequest=null;}}
   }
@@ -59,8 +60,14 @@
     }catch(cause){if(attempt===generation)error=message(cause)}finally{if(attempt===generation){busy=false;waitingGoogle=false;loginRequest=null;}}
   }
   async function restoreGoogle(){
-    const attempt=++generation;error='';busy=true;
+    const attempt=++generation;error='';busy=true;backupFailed=false;
     try{if(!await connectGoogle(attempt))return;await api.googleDrive('restore');await onDone();}
+    catch(cause){if(attempt===generation){error=message(cause);backupFailed=true;}}finally{if(attempt===generation){busy=false;waitingGoogle=false;loginRequest=null;}}
+  }
+  async function recoverWithNewKey(){
+    if(step!=='recover-key'||!backupFailed||busy)return;
+    const attempt=++generation;error='';busy=true;
+    try{if(!await connectGoogle(attempt))return;await api.googleDrive('recover-identity',undefined,true);await onDone();}
     catch(cause){if(attempt===generation)error=message(cause)}finally{if(attempt===generation){busy=false;waitingGoogle=false;loginRequest=null;}}
   }
   async function restoreProfile(event:SubmitEvent){
@@ -75,8 +82,8 @@
   <section class="welcome-shell" aria-labelledby="welcome-title">
     <header class="welcome-brand"><Logo/><div class="wordmark">NEXORA</div><div class="tagline">Every step counts</div></header>
     <div class="welcome-intro">
-      <h1 id="welcome-title">{step==='existing'?u('existing'):step==='file'?t('restore'):step==='review'?u('review'):step==='details'?u('create'):t('welcome')}</h1>
-      <p>{step==='choose'?u('signInHint'):step==='existing'?u('recoverHint'):step==='review'?u('hint'):step==='unknown'?u('unknown'):step==='file'?t('restoreHint'):t('subtitle')}</p>
+      <h1 id="welcome-title">{step==='existing'?u('existing'):step==='recover-key'?u('recoverKey'):step==='file'?t('restore'):step==='review'?u('review'):step==='details'?u('create'):t('welcome')}</h1>
+      <p>{step==='choose'?u('signInHint'):step==='existing'?u('recoverHint'):step==='recover-key'?u('recoverKeyHint'):step==='review'?u('hint'):step==='unknown'?u('unknown'):step==='file'?t('restoreHint'):t('subtitle')}</p>
     </div>
     {#if step==='choose'}
       <section class="welcome-card glass">
@@ -94,9 +101,15 @@
     {:else if step==='existing'}
       <section class="welcome-card glass">
         <button class="primary full" disabled={busy} onclick={restoreGoogle}>{busy?t('restoring'):t('restore')} <ArrowRight size={17}/></button>
+        {#if backupFailed}<button class="secondary full" disabled={busy} onclick={()=>{step='recover-key';error=''}}>{u('recoverKey')}</button>{/if}
         <button class="text-button recovery-link" disabled={busy} onclick={()=>step='file'}>{t('file')}</button>
         <button class="text-button" disabled={busy} onclick={()=>signIn(true)}>{u('googleRetry')}</button>
         <button class="text-button back" disabled={busy} onclick={back}><ArrowLeft size={16}/> {t('back')}</button>
+      </section>
+    {:else if step==='recover-key'}
+      <section class="welcome-card glass">
+        <button class="primary full" disabled={busy} onclick={recoverWithNewKey}>{busy?t('restoring'):u('recoverKeyConfirm')} <ArrowRight size={17}/></button>
+        <button class="secondary full" disabled={busy} onclick={()=>{step='existing';error=''}}>{t('cancel')}</button>
       </section>
     {:else if step==='file'}
       <form class="welcome-card glass" onsubmit={restoreProfile}>

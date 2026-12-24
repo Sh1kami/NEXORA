@@ -150,6 +150,10 @@ impl Ledger {
             [&remote.server],
         )?;
         tx.execute("INSERT INTO local_settings(key,value) VALUES('profile_nickname',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[&remote.nickname])?;
+        // Only an otherwise-empty, unbound database may reach this point.
+        // Discard abandoned signup drafts so their unverified static cannot
+        // become a claim for the different, recovered owner.
+        tx.execute("DELETE FROM local_settings WHERE key LIKE 'static_identity_v1/%'",[])?;
         tx.commit()?;
         self.observe_static_identity(remote)?;
         Ok(())
@@ -163,7 +167,18 @@ impl Ledger {
 fn ensure_empty(db: &rusqlite::Connection) -> Result<()> {
     let empty: bool = db.query_row(
         "SELECT NOT(EXISTS(SELECT 1 FROM cloud_identity) OR EXISTS(SELECT 1 FROM accounts)
-         OR EXISTS(SELECT 1 FROM goals))",
+         OR EXISTS(SELECT 1 FROM goals) OR EXISTS(SELECT 1 FROM entries)
+         OR EXISTS(SELECT 1 FROM outbox) OR EXISTS(SELECT 1 FROM entry_revisions)
+         OR EXISTS(SELECT 1 FROM deposit_terms) OR EXISTS(SELECT 1 FROM trades)
+         OR EXISTS(SELECT 1 FROM trade_costs) OR EXISTS(SELECT 1 FROM rental_assets)
+         OR EXISTS(SELECT 1 FROM rentals) OR EXISTS(SELECT 1 FROM rental_entries)
+         OR EXISTS(SELECT 1 FROM rental_photos) OR EXISTS(SELECT 1 FROM farm_sessions)
+         OR EXISTS(SELECT 1 FROM farm_entries) OR EXISTS(SELECT 1 FROM farm_trips)
+         OR EXISTS(SELECT 1 FROM local_images) OR EXISTS(SELECT 1 FROM reconciliations)
+         OR EXISTS(SELECT 1 FROM sync_queue) OR EXISTS(SELECT 1 FROM sync_heads)
+         OR EXISTS(SELECT 1 FROM sync_pending) OR EXISTS(SELECT 1 FROM sync_conflicts)
+         OR EXISTS(SELECT 1 FROM sync_photo_refs) OR EXISTS(SELECT 1 FROM stock_sync_rejections)
+         OR EXISTS(SELECT 1 FROM local_settings WHERE key IN ('active_server','profile_nickname','local_profile_id')))",
         [],
         |row| row.get(0),
     )?;
@@ -237,6 +252,27 @@ fn unseal(file: &[u8], code: &str) -> Result<Data> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn google_recovery_refuses_any_local_data_before_contacting_server() -> Result<()> {
+        let mut ledger=Ledger::open(":memory:")?;
+        assert!(ledger.ensure_empty_cloud().is_ok());
+        // A rental asset need not reference an account or goal, so checking
+        // only those two tables would allow unsafe profile attachment.
+        ledger.add_rental_asset("QA","Synthetic asset","QA",1)?;
+        assert!(matches!(ledger.ensure_empty_cloud(),Err(CloudError::RecoveryRequiresEmptyDatabase)));
+        assert!(matches!(ledger.restore_google_profile("https://script.google.com/macros/s/qa/exec"),Err(CloudError::RecoveryRequiresEmptyDatabase)));
+        assert_eq!(ledger.rental_assets("QA")?.len(),1);
+        assert!(ledger.cloud_profile()?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn google_recovery_requires_identity_token_before_network_or_key_rotation() -> Result<()> {
+        let api=crate::cloud::Api::new("https://script.google.com/macros/s/qa/exec")?;
+        assert!(matches!(api.recover_google(&Secret::generate()?),Err(CloudError::GoogleRequired)));
+        Ok(())
+    }
 
     #[test]
     fn recovery_requires_correct_code_and_authentic_file() -> Result<()> {

@@ -99,14 +99,20 @@ async function authorizedGrant(header, key, body, now) {
   return await crypto.subtle.verify('HMAC', secret, unhex(mac), encode.encode(proof)) ? {owner,id} : null;
 }
 
-export async function verifyGoogleToken(token,audience,keys=googleKeys) {
+export async function verifyGoogleToken(token,audience,keys=googleKeys,strict=false) {
   if(typeof token!=='string'||token.length>10000||typeof audience!=='string'||!audience.endsWith('.apps.googleusercontent.com'))return null;
   try {
     const {payload}=await jwtVerify(token,keys,{algorithms:['RS256'],issuer:['https://accounts.google.com','accounts.google.com'],
       audience,requiredClaims:['sub','exp','iat'],clockTolerance:5});
     if(typeof payload.sub!=='string'||!payload.sub||payload.azp&&payload.azp!==audience)return null;
+    if(strict){
+      const now=Math.floor(Date.now()/1000);
+      if(payload.aud!==audience||(payload.azp!==undefined&&payload.azp!==audience)||
+        !Number.isSafeInteger(payload.exp)||payload.exp<=now||
+        !Number.isSafeInteger(payload.iat)||payload.iat>now+5)return null;
+    }
     return {subject:hex(await crypto.subtle.digest('SHA-256',encode.encode('nexora-google-v1:'+payload.sub))),
-      expires:payload.exp};
+      expires:payload.exp,...(strict?{strict:true}:{})};
   } catch {return null;}
 }
 
@@ -119,7 +125,12 @@ async function googleIdentity(request,env) {
   if(!await crypto.subtle.verify('HMAC',secret,unhex(fields[4]),encode.encode(fields[1])))return response({error:'unauthorized'},401);
   const raw=await request.text();
   if(raw.length>12000||hex(await crypto.subtle.digest('SHA-256',encode.encode(raw)))!==fields[3])return response({error:'invalid_request'},400);
-  const result=await verifyGoogleToken(JSON.parse(raw).token,env.NEXORA_GOOGLE_CLIENT_ID);
+  let input;
+  try{input=JSON.parse(raw);}catch{return response({error:'invalid_request'},400);}
+  if(!input||typeof input!=='object'||Array.isArray(input)||
+    Object.keys(input).some(key=>key!=='token'&&key!=='strict')||
+    (input.strict!==undefined&&input.strict!==true))return response({error:'invalid_request'},400);
+  const result=await verifyGoogleToken(input.token,env.NEXORA_GOOGLE_CLIENT_ID,googleKeys,input.strict===true);
   return result?response(result):response({error:'unauthorized'},401);
 }
 

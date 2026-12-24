@@ -1,3 +1,4 @@
+import {verifyAdminSession, permitsAdminSession, admitAdminSession, revokeAdminSession} from './admin-sessions.mjs';
 import {profileLink} from './supporters-badges.mjs';
 // Private server-side admin routes. No administrative credentials or data belong
 // in the public desktop or website bundles. All writes leave an atomic audit row.
@@ -216,20 +217,32 @@ async function moderate(db, request) {
 }
 
 export async function supportersAdmin(request, env, {matchesSecret, tiers}) {
-  // Do not accept a bare key, query parameter, body secret, or public-user token.
-  // Only a valid configured administrative Bearer credential authorizes access.
+  // Two disjoint credential types: the old private operator key (unchanged)
+  // and an explicitly enabled, short-lived Google/profile-backed read scope.
+  // Neither public-user tokens, cosmetics nor query/body secrets authorize.
   const token = /^Bearer ([^\s,]{1,256})$/i.exec(request.headers.get('authorization') || '')?.[1];
-  if (!token || !await matchesSecret(token, env.SUPPORTERS_ADMIN_KEY)) {
-    return response({error: 'unauthorized'}, 401, {'WWW-Authenticate': 'Bearer'});
-  }
-  const db = env.SUPPORTERS;
-  if (!db) return response({error: 'unconfigured'}, 503);
   const url = new URL(request.url);
   const paths = {'/supporters/admin/ledger': 'GET', '/supporters/admin/provider-events': 'GET',
-    '/supporters/admin/tiers': 'POST', '/supporters/admin/moderate': 'POST', '/supporters/admin/profile-link': 'POST'};
-  if (!Object.hasOwn(paths, url.pathname)) return response({error: 'not_found'}, 404);
-  if (request.method !== paths[url.pathname]) return response({error: 'method_not_allowed'}, 405, {Allow: paths[url.pathname]});
+    '/supporters/admin/tiers': 'POST', '/supporters/admin/moderate': 'POST', '/supporters/admin/profile-link': 'POST',
+    '/supporters/admin/session/revoke': 'POST'};
+  const unauthorized = () => response({error:'unauthorized'},401,{'WWW-Authenticate':'Bearer'});
   try {
+    const legacy = Boolean(token && !token.startsWith('nexora-admin-v1.') &&
+      await matchesSecret(token,env.SUPPORTERS_ADMIN_KEY));
+    const session = !legacy && token ? await verifyAdminSession(token,env) : null;
+    if (!legacy && !session) return unauthorized();
+    if (session && !permitsAdminSession(session,url.pathname)) return response({error:'insufficient_scope'},403);
+    if (legacy && url.pathname==='/supporters/admin/session/revoke') return response({error:'not_found'},404);
+    const db = env.SUPPORTERS;
+    if (!db) return response({error:'unconfigured'},503);
+    if (!Object.hasOwn(paths,url.pathname)) return response({error:'not_found'},404);
+    if (request.method!==paths[url.pathname]) return response({error:'method_not_allowed'},405,{Allow:paths[url.pathname]});
+    if (session) {
+      const revoking=url.pathname==='/supporters/admin/session/revoke';
+      if (revoking&&(url.search||request.body)) return response({error:'invalid_request'},400);
+      if (!await admitAdminSession(db,session)) return unauthorized();
+      if (revoking) return await revokeAdminSession(db,session)?response({ok:true,revoked:true}):unauthorized();
+    }
     if (url.pathname === '/supporters/admin/ledger') return await ledger(db, url, tiers);
     if (url.pathname === '/supporters/admin/provider-events') return await providerEvents(db, url);
     if (url.pathname === '/supporters/admin/profile-link') return await profileLink(request, env);

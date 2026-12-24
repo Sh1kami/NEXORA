@@ -1,11 +1,21 @@
 name: Signed Windows release
 on:
-  push:
-    tags: ['v[0-9]*']
   workflow_dispatch:
+    inputs:
+      candidate_channel:
+        description: Preview (default RC) or explicitly gated unpublished stable
+        type: choice
+        options: [preview, stable]
+        default: preview
+        required: false
+      stable_marker_sha:
+        description: SHA-256 of the exact reviewed stable gate marker
+        type: string
+        required: false
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: signed-release-${{ github.ref }}
@@ -16,20 +26,26 @@ env:
 
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || !contains(github.ref_name, '-rc.')
+    if: github.repository == 'Sh1kami/NEXORA' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     env:
       NEXORA_CLOUD_ENDPOINT: ${{ vars.NEXORA_CLOUD_ENDPOINT }}
       NEXORA_AI_ENDPOINT: ${{ vars.NEXORA_AI_ENDPOINT }}
       NEXORA_GOOGLE_CLIENT_ID: ${{ vars.NEXORA_GOOGLE_CLIENT_ID }}
       NEXORA_GOOGLE_DESKTOP_SECRET: ${{ secrets.NEXORA_GOOGLE_DESKTOP_SECRET }}
+      NEXORA_CANDIDATE_CHANNEL: ${{ inputs.candidate_channel || 'preview' }}
+      NEXORA_STABLE_MARKER_SHA: ${{ inputs.stable_marker_sha }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
       - name: Check release configuration
         env:
           GOOGLE_OAUTH_CONFIGURED: ${{ vars.NEXORA_GOOGLE_CLIENT_ID != '' && secrets.NEXORA_GOOGLE_DESKTOP_SECRET != '' }}
@@ -39,11 +55,23 @@ jobs:
           $tauriVersion = (Get-Content tauri.conf.json -Raw | ConvertFrom-Json).version
           $cargoVersion = (cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages[0].version
           if ($tauriVersion -cne $version -or $cargoVersion -cne $version) { throw 'Release versions differ.' }
-          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
-            if ($env:GITHUB_REF_NAME -ne 'main' -or $version -notmatch '^\d+\.\d+\.\d+-rc\.\d+$') { throw 'Use main and an rc version for an unpublished candidate.' }
-          } elseif ($env:GITHUB_REF_NAME -cne "v$version") { throw 'The release tag and version differ.' }
+          if ($env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF_NAME -cne 'main') { throw 'Unpublished main candidates only.' }
+          if ($env:NEXORA_CANDIDATE_CHANNEL -ceq 'stable') {
+            if ($version -cne '0.6.0' -or $env:NEXORA_STABLE_MARKER_SHA -cnotmatch '^\A[0-9a-f]{64}\z' -or $env:GOOGLE_OAUTH_CONFIGURED -ne 'true' -or -not $env:NEXORA_CLOUD_ENDPOINT -or -not $env:NEXORA_AI_ENDPOINT) { throw 'Incomplete stable release configuration or approval.' }
+          } elseif ($env:NEXORA_CANDIDATE_CHANNEL -ceq 'preview') {
+            if ($version -notmatch '^\d+\.\d+\.\d+-rc\.\d+$' -or $env:NEXORA_STABLE_MARKER_SHA) { throw 'Use an rc version for an unpublished preview candidate.' }
+          } else { throw 'Unknown release channel.' }
           if ([Convert]::FromBase64String($env:NEXORA_UPDATE_PUBLIC_KEY).Length -ne 32) { throw 'Missing or invalid Ed25519 public key.' }
           Write-Host "Google OAuth configured: $env:GOOGLE_OAUTH_CONFIGURED"
+      - name: Verify reviewed stable gate before build
+        if: inputs.candidate_channel == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONOPTIMIZE: '0'
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+        shell: pwsh
+        run: python packaging/stable_release_gate.py preflight --marker-sha $env:NEXORA_STABLE_MARKER_SHA
       - run: rustup update stable --no-self-update
       - name: Prepare the pinned VEXORA sidecar when integrated
         id: vexora
@@ -57,6 +85,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $entry = Get-Item -LiteralPath $pin -Force -ErrorAction SilentlyContinue
           if ($tracked.Count -eq 0 -and $null -eq $entry) {
+            if ($env:NEXORA_CANDIDATE_CHANNEL -ceq 'stable') { throw 'Stable requires the independently pinned VEXORA sidecar.' }
             if (Test-Path -LiteralPath packaging/prepare-vexora.ps1 -PathType Leaf) { throw 'Integrated source requires its pinned VEXORA artifact.' }
             'enabled=false' | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
             exit 0
@@ -70,10 +99,6 @@ jobs:
           "path=$($verified.Path)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
           "sha256=$($verified.Sha256)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
           'enabled=true' | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
-      - uses: actions/setup-python@v5
-        if: steps.vexora.outputs.enabled == 'true'
-        with:
-          python-version: '3.13'
       - name: Build Windows package
         shell: pwsh
         run: |
@@ -89,12 +114,17 @@ jobs:
           VEXORA_EMBED_REQUIRED: ${{ steps.vexora.outputs.enabled }}
           VEXORA_VERIFIED_PATH: ${{ steps.vexora.outputs.path }}
           VEXORA_VERIFIED_SHA256: ${{ steps.vexora.outputs.sha256 }}
-      - run: npm --prefix ui run check
-      - run: node --experimental-strip-types --test ui/tests/identity-cosmetics.test.mjs
+      - name: Check interface types
+        run: npm --prefix ui run check
+      - name: Check identity cosmetics
+        run: node --experimental-strip-types --test ui/tests/identity-cosmetics.test.mjs
       - run: npm --prefix cloud ci --no-audit --no-fund
-      - run: node --test cloud/worker/*.test.mjs
-      - run: npm --prefix cloud test
-      - run: cargo test --locked --all-targets
+      - name: Test Cloudflare Worker
+        run: node --test cloud/worker/*.test.mjs
+      - name: Test Apps Script cloud contracts
+        run: npm --prefix cloud test
+      - name: Test Rust implementation
+        run: cargo test --locked --all-targets
       - name: Verify packaged NEXORA and standalone VEXORA lifecycle on Windows
         if: steps.vexora.outputs.enabled == 'true'
         shell: pwsh
@@ -105,11 +135,14 @@ jobs:
           NEXORA_GOOGLE_DESKTOP_SECRET: ''
         run: |
           if (-not $env:VEXORA_VERIFIED_PATH) { throw 'Missing pinned VEXORA for native smoke.' }
+          $nativeBefore = (Get-FileHash -LiteralPath dist/Nexora.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           python packaging/vexora_native_smoke.py dist/Nexora.exe target/vexora-release-qa/native-report.json --standalone $env:VEXORA_VERIFIED_PATH
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path -LiteralPath target/vexora-release-qa/native-report.json -PathType Leaf)) { throw 'Native VEXORA smoke report missing.' }
           $report = Get-Content -LiteralPath target/vexora-release-qa/native-report.json -Raw | ConvertFrom-Json
           if ($report.bundled -ne $true -or $report.standaloneHandoffVerified -ne $true) { throw 'Standalone handoff evidence missing.' }
+          if ((Get-FileHash -LiteralPath dist/Nexora.exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $nativeBefore) { throw 'Tested executable was changed.' }
+          $nativeBefore | Set-Content -LiteralPath target/vexora-release-qa/native-binary.sha256 -Encoding ascii
       - uses: actions/upload-artifact@v4
         if: always() && steps.vexora.outputs.enabled == 'true'
         with:
@@ -126,51 +159,33 @@ jobs:
           Copy-Item dist/update-package/update-manifest.json,dist/update-package/update-manifest.sig dist
           node packaging/sign-update.mjs dist --checksums
       - name: Verify production signature and reject a different signing key
+        env:
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
         run: node packaging/verify-release.mjs dist --runtime
-      - name: Verify original RC13 updater accepts the signed candidate
+      - name: Bind stable candidate evidence
+        if: inputs.candidate_channel == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONOPTIMIZE: '0'
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
         shell: pwsh
         run: |
-          node --test packaging/verify-rc13-compat.test.mjs
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $version = (Get-Content ui/package.json -Raw | ConvertFrom-Json).version
-          node packaging/verify-rc13-compat.mjs dist $version target/rc13-compatibility.json
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python packaging/stable_release_gate.py evidence --marker-sha $env:NEXORA_STABLE_MARKER_SHA --directory dist --report target/vexora-release-qa/native-report.json --native-binary-hash target/vexora-release-qa/native-binary.sha256 --output target/stable-candidate-proof.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
+        if: inputs.candidate_channel == 'stable'
         with:
-          name: rc13-updater-compatibility-report
-          path: target/rc13-compatibility.json
+          name: stable-release-candidate-proof
+          path: target/stable-candidate-proof.json
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ github.event_name == 'workflow_dispatch' && 'signed-release-candidate' || 'signed-release' }}
+          name: ${{ inputs.candidate_channel == 'stable' && 'signed-stable-candidate' || 'signed-release-candidate' }}
           if-no-files-found: error
           path: |
             dist/*.exe
             dist/update-manifest.*
             dist/SHA256SUMS.*
-
-  publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: windows-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - uses: actions/download-artifact@v4
-        with:
-          name: signed-release
-          path: dist
-      - name: Stage release, verify uploaded assets, and publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          node packaging/verify-release.mjs dist
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node packaging/publish-release.mjs $env:GITHUB_REF_NAME dist

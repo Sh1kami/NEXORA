@@ -5,6 +5,7 @@
   import Logo from './Logo.svelte';
   import StaticIdentityEditor from './StaticIdentityEditor.svelte';
   import IdentityCosmeticsEditor from './IdentityCosmeticsEditor.svelte';
+  import OwnerAdminPanel from './OwnerAdminPanel.svelte';
   import { identityText, type StaticText } from './static-identity';
   import { api, message, type Workspace } from './api';
   import { languages, tr, type Locale } from './i18n';
@@ -54,6 +55,11 @@
       if(loginRequest!==request)return;
       loginRequest=null;
       google=await api.googleDrive<{available:boolean;connected:boolean}>('status');
+      const current=await api.cloud<{staged:boolean}>('status');
+      if(!current.staged){
+        const discovered=await api.cloud<{existing:boolean}>('google-profile-status');
+        if(discovered.existing){error=idText('linkedLocal');return;}
+      }
       await api.cloud('enable');await refresh();toast=idText('googleLinked');
     }catch(cause){if(loginRequest===request||loginRequest===null)error=message(cause)}
     finally{if(loginRequest===request||loginRequest===null){loginRequest=null;busy=false;}}
@@ -116,6 +122,7 @@
       {#if loginRequest}<button class="secondary" onclick={cancelSignIn}>{t('cancel')}</button>{/if}</div>{/if}
     <p class="muted">{idText('recoverHint')}</p>
   </section>
+  <OwnerAdminPanel active={w.cloudActive&&google?.connected===true&&!busy} identityKey={profile?.id??''} {locale}/>
   <IdentityCosmeticsEditor nickname={w.nickname??w.server} {locale} active={w.cloudActive} identityKey={w.server}/>
   <section class="glass card">
     <div class="field-line"><label for="profile-language">{t('language')}</label>

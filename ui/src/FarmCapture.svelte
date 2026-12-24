@@ -1,20 +1,29 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import {Camera, ScanLine, X, Github} from 'lucide-svelte';
+  import {Camera, ScanLine, Clock3, X} from 'lucide-svelte';
   import {api,message,money,type Workspace} from './api';
   import {tr,type Locale} from './i18n';
   import {uiText} from './ui-text';
-  import {farmJobs, isFarmJob, jobLabel} from './forms';
+  import {farmJobs, isFarmJob, jobLabel, startFarm, type FormSpec} from './forms';
+  import {farmCapability, canCapture, farmJobGuidance, farmText, type FarmCapability} from './farm-mode';
   type Region={x:number;y:number;width:number;height:number};
   type Slot={account:string;region:Region|null;track:boolean};
   type Config={slots:Slot[];interval:number;maxDelta:number;delivery:boolean;reportRegion:Region|null};
   type Observation={account:string;value?:string;stable?:boolean;review?:boolean;unreadable?:boolean;error?:string};
-  type CaptureStatus={config:Config;session:string|null;activeJob:string|null;ready:boolean;status?:{rows?:Observation[];error?:string;trip?:{recorded?:boolean;error?:string}}};
+  type HunterPayout={id:string;session:string;amount:string;observedAt:number;format:'hunter';recorded:boolean;pending?:number};
+  type CaptureStatus={config:Config;session:string|null;activeJob:string|null;ready:boolean;capability:FarmCapability;status?:{rows?:Observation[];error?:string;trip?:{recorded?:boolean;error?:string};payout?:HunterPayout|null}};
   type Preview={region:Region;image:string};
 
-  let {w,locale}:{w:Workspace;locale:Locale}=$props();
+  let {w,locale,open,onCaptureSession}:{w:Workspace;locale:Locale;open:(spec:FormSpec)=>void;onCaptureSession:(session:string)=>void}=$props();
   const t=(key:string)=>tr(locale,key);
-  let config=$state<Config>({slots:[],interval:3,maxDelta:1_000_000,delivery:false,reportRegion:null});
+  const defaults=():Config=>({slots:[],interval:3,maxDelta:1_000_000,delivery:false,reportRegion:null});
+  let config=$state<Config>(defaults());
+  let verified=$state(false);
+  let loading=$state(false);
+  let payout=$state<HunterPayout|null>(null);
+  let hunterMethod=$state<'hud'|'report'>('hud');
+  let statusRequest=0;
+  let poll:ReturnType<typeof setInterval>|undefined;
   let active=$state('');
   let selectedSession=$state('');
   let job=$state('');
@@ -33,35 +42,64 @@
   let sessions=$derived(w.farm.filter(item=>item.state==='Running'&&!item.needsConfirmation));
   let jobSessions=$derived(sessions.filter(item=>item.title===job));
   let customJobs=$derived([...new Set([...sessions.map(item=>item.title),w.favoriteFarm??''].filter(name=>name&&!isFarmJob(name)))]);
-  let truck=$derived(job.toLowerCase().includes('дальноб'));
-  let ready=$derived(config.slots.some(slot=>slot.track&&slot.region)||truck&&(config.delivery||!!config.reportRegion));
+  let capability=$derived(farmCapability(job));
+  let truck=$derived(capability.mode==='truck_report');
+  let hunter=$derived(capability.mode==='hunter_report');
+  let configLocked=$derived(hunter&&!!active&&activeJob===job);
+  let ready=$derived(verified&&(config.slots.some(slot=>slot.track&&slot.region)||truck&&(config.delivery||!!config.reportRegion)||hunter&&hunterMethod==='report'&&!!config.reportRegion));
 
   async function status(initial=false){
+    const requested=job;
+    if(!canCapture(requested))return;
+    const request=++statusRequest;loading=true;
     try{
-      const requested=job;
       const result=await api.farmCapture<CaptureStatus>('status',{job:requested});
+      if(request!==statusRequest||job!==requested)return;
+      if(result.capability?.mode!==farmCapability(requested).mode){verified=false;onCaptureSession('');return;}
+      const loadConfig=initial||!verified&&!dirty;
+      verified=true;
       active=result.session??'';activeJob=result.activeJob??'';
-      if(initial&&requested===job){config=result.config;selectedSession=activeJob===job?active:jobSessions[0]?.id??'';dirty=false;}
+      onCaptureSession(active);
+      if(loadConfig){
+        config=result.config;hunterMethod=config.reportRegion?'report':'hud';
+        selectedSession=activeJob===job?active:jobSessions[0]?.id??'';dirty=false;
+      }
       observations=activeJob===job?result.status?.rows??[]:[];
+      const candidate=result.status?.payout;
+      payout=hunter&&activeJob===job&&candidate?.format==='hunter'&&candidate.session===active&&typeof candidate.amount==='string'?candidate:null;
       if(activeJob===job&&result.status?.error)error=message(result.status.error);
       if(truck&&activeJob===job&&result.status?.trip?.error)error=message(result.status.trip.error);
-    }catch(cause){error=message(cause);}
+    }catch(cause){if(request===statusRequest){verified=false;onCaptureSession('');error=message(cause);}}
+    finally{if(request===statusRequest)loading=false;}
+  }
+  function selectJob(next:string){
+    clearInterval(poll);statusRequest++;job=next;config=defaults();verified=false;loading=false;
+    active='';activeJob='';selectedSession='';observations=[];payout=null;error='';dirty=false;
+    onCaptureSession('');
+    if(!canCapture(next))return;
+    void status(true);
+    poll=setInterval(()=>{if(!document.hidden&&!busy&&!loading)void status()},2000);
   }
   onMount(()=>{
-    job=sessions[0]?.title??w.favoriteFarm??'';
-    void status(true);
-    const timer=setInterval(()=>{if(!document.hidden&&!busy)void status()},2000);
-    return()=>clearInterval(timer);
+    selectJob(sessions[0]?.title??(w.favoriteFarm==='Автобусник'?'Водитель автобуса':w.favoriteFarm)??'');
+    return()=>{clearInterval(poll);statusRequest++;};
   });
+  function setHunterMethod(method:'hud'|'report'){
+    if(configLocked||busy||method===hunterMethod)return;
+    hunterMethod=method;
+    if(method==='hud')config.reportRegion=null;
+    else config.slots=[];
+    config.delivery=false;dirty=true;payout=null;
+  }
   function addSlot(){
     const account=w.accounts.find(item=>!config.slots.some(slot=>slot.account===item.id));
-    if(!account||config.slots.length>=2)return;
+    if(!account||config.slots.length>=2||configLocked||!capability.balance||(hunter&&hunterMethod!=='hud'))return;
     config.slots=[...config.slots,{account:account.id,track:config.slots.length===0,region:null}];dirty=true;
   }
   async function chooseRegion(index:number|'report'){
-    if(busy)return;
+    if(busy||configLocked||!verified||!canCapture(job))return;
     busy=true;error='';notice=t('captureCountdown');
-    try{preview=await api.farmCapture<Preview>('preview');selecting=index;selection=null;startPoint=null;zoom=1;previewDialog?.showModal();}
+    try{preview=await api.farmCapture<Preview>('preview',{job});selecting=index;selection=null;startPoint=null;zoom=1;previewDialog?.showModal();}
     catch(cause){error=message(cause);}
     finally{busy=false;notice='';}
   }
@@ -95,33 +133,65 @@
     dirty=true;previewDialog?.close();
   }
   async function save(){
+    if(!verified||configLocked||!canCapture(job))return;
     busy=true;error='';
     try{await api.farmCapture('save',{...config,job});dirty=false;await status();}
     catch(cause){error=message(cause);}
     finally{busy=false;}
   }
   async function enable(session:string){
+    if(session&&(!verified||!canCapture(job)||dirty||!ready))return;
     busy=true;error='';
     try{await api.farmCapture('activate',{session});await status();}
     catch(cause){error=message(cause);}
     finally{busy=false;}
   }
+  async function confirmPayout(){
+    const candidate=payout;
+    if(!hunter||!candidate||candidate.recorded||!active||candidate.session!==active||busy)return;
+    busy=true;error='';
+    try{await api.farmCapture('confirm-payout',{session:candidate.session,id:candidate.id});await status();}
+    catch(cause){error=message(cause);}
+    finally{busy=false;}
+  }
 </script>
 
-<section class="glass card capture-settings">
-  <header class="between"><div><h2><ScanLine size={20}/> {t('captureTitle')}</h2><p class="muted">{t('captureDescription')}</p></div>
-    {#if active}<span class="positive">{t('captureActive')}</span>{/if}</header>
+<section class="glass card capture-settings" data-job-mode={capability.mode}>
+  <header class="between"><div><h2>{#if capability.mode==='manual'}<Clock3 size={20}/>{:else}<ScanLine size={20}/>{/if} {farmText(locale,'modeTitle')}</h2><p class="muted">{farmText(locale,'modeIntro')}</p></div>
+    {#if active&&verified}<span class="positive">{farmText(locale,'active')} · {jobLabel(locale,activeJob)}</span>{/if}</header>
   <label for="capture-job">{t('captureJob')}</label>
-  <select id="capture-job" value={job} disabled={busy||dirty} onchange={event=>{job=event.currentTarget.value;error='';void status(true)}}>
+  <select id="capture-job" value={job} disabled={busy||dirty} onchange={event=>selectJob(event.currentTarget.value)}>
     <option value="">{t('select')}</option>
     {#each farmJobs as group}<optgroup label={uiText(locale,group.label)}>{#each group.jobs as [name]}<option value={name}>{jobLabel(locale,name)}</option>{/each}</optgroup>{/each}
     {#each customJobs as name}<option value={name}>{name}</option>{/each}
   </select>
   {#if job}
-  {#if !truck}<details class="capture-help"><summary>{t('captureJobLimited')}</summary><p class="muted">{t('captureJobHelp')}</p><button type="button" class="secondary" onclick={()=>api.farmSuggestion(job).catch(cause=>error=message(cause))}><Github size={16}/>{t('captureJobSuggest')}</button></details>{/if}
+  <div class="farm-mode-summary">
+    <strong>{farmText(locale,capability.mode==='manual'?'manual':'available')} · {jobLabel(locale,job)}</strong>
+    <p class="muted">{farmJobGuidance(locale,job)}</p>
+    {#if capability.mode==='manual'}<p>{farmText(locale,'noCapture')}</p>{/if}
+    {#if !w.farm.some(item=>item.title===job&&(item.state==='Running'||item.state==='Paused'))}
+      <button class="secondary" onclick={()=>open(startFarm(w,job))}>{farmText(locale,'startSelected')}</button>
+    {/if}
+  </div>
+  {#if capability.mode!=='manual'}
+  {#if loading&&!verified}<p class="muted" role="status">{farmText(locale,'checking')}</p>
+  {:else if !verified}<p class="muted">{farmText(locale,'captureUnavailable')}</p><button class="secondary" onclick={()=>status(true)}>{farmText(locale,'retry')}</button>
+  {:else}
   <details class="disclosure" oninput={()=>dirty=true}>
     <summary>{t('captureConfigure')}</summary>
     <p class="muted">{t('capturePrivacy')}</p>
+    {#if hunter}
+      <div class="row-detail">
+        <h3>{farmText(locale,'hunterMethod')}</h3>
+        <div class="actions">
+          <button type="button" class={hunterMethod==='hud'?'primary':'secondary'} aria-pressed={hunterMethod==='hud'} disabled={busy||configLocked} onclick={()=>setHunterMethod('hud')}>{farmText(locale,'hunterHud')}</button>
+          <button type="button" class={hunterMethod==='report'?'primary':'secondary'} aria-pressed={hunterMethod==='report'} disabled={busy||configLocked} onclick={()=>setHunterMethod('report')}>{farmText(locale,'hunterWindow')}</button>
+        </div><p class="muted">{farmText(locale,'hunterExclusive')}</p>
+      </div>
+    {/if}
+    <fieldset class="capture-fields" disabled={busy||configLocked}>
+    {#if !hunter||hunterMethod==='hud'}
     <div class="stack">
       {#each config.slots as slot,index}
         <div class="row-detail capture-slot">
@@ -139,16 +209,18 @@
       {/each}
     </div>
     <div class="actions"><button class="secondary" disabled={config.slots.length>=2||config.slots.length>=w.accounts.length} onclick={addSlot}>{t('captureAddAccount')}</button></div>
-    {#if truck}<div class="row-detail">
-      <h3>{t('captureTripReport')}</h3><p class="muted">{t('captureTripDescription')}</p>
+    {/if}
+    {#if truck||hunter&&hunterMethod==='report'}<div class="row-detail">
+      <h3>{hunter?farmText(locale,'hunterReport'):t('captureTripReport')}</h3><p class="muted">{hunter?farmText(locale,'hunterReportDetail'):t('captureTripDescription')}</p>
       <div class="actions"><button class="secondary" disabled={busy} onclick={()=>chooseRegion('report')}>{t('captureSelectRegion')}</button>
         {#if config.reportRegion}<span class="muted">{config.reportRegion.width}×{config.reportRegion.height}</span><button class="text-button" onclick={()=>{config.reportRegion=null;dirty=true;}}>{t('captureRemoveRegion')}</button>{/if}
       </div>
-    </div>
-    <label class="switch-row"><span>{t('captureDelivery')}</span><input type="checkbox" role="switch" bind:checked={config.delivery} onchange={()=>dirty=true}/></label>{/if}
+    </div>{/if}
+    {#if truck}<label class="switch-row"><span>{t('captureDelivery')}</span><input type="checkbox" role="switch" bind:checked={config.delivery} onchange={()=>dirty=true}/></label>{/if}
     <div class="field-line"><label for="capture-interval">{t('captureInterval')}</label><input id="capture-interval" type="number" min="3" max="30" bind:value={config.interval}/></div>
-    <div class="field-line"><label for="capture-limit">{t('captureLimit')}</label><input id="capture-limit" type="number" min="1" max="100000000" bind:value={config.maxDelta}/></div>
-    <div class="actions"><button class="primary" disabled={busy||!dirty||config.slots.some(slot=>!slot.region||!slot.account)} onclick={save}>{t('save')}</button>{#if dirty}<button class="secondary" disabled={busy} onclick={()=>status(true)}>{t('cancel')}</button>{/if}</div>
+    {#if !hunter||hunterMethod==='hud'}<div class="field-line"><label for="capture-limit">{t('captureLimit')}</label><input id="capture-limit" type="number" min="1" max="100000000" bind:value={config.maxDelta}/></div>{/if}
+    </fieldset>
+    <div class="actions"><button class="primary" disabled={busy||configLocked||!dirty||config.slots.some(slot=>!slot.region||!slot.account)} onclick={save}>{t('save')}</button>{#if dirty}<button class="secondary" disabled={busy} onclick={()=>status(true)}>{t('cancel')}</button>{/if}</div>
   </details>
   {#if active}
     <div class="actions"><button class="secondary" disabled={busy} onclick={()=>enable('')}>{t('captureStop')}</button></div>
@@ -161,7 +233,17 @@
     </div>
   {/if}
   {/if}
-  {#if observations.length}<div class="stack">
+  {#if payout&&hunter&&payout.session===active}
+    <div class="row-detail hunter-payout" aria-live="polite">
+      <div class="between"><strong>{farmText(locale,'hunterPayout')}</strong><strong class="positive">{money(payout.amount)}</strong></div>
+      {#if typeof payout.pending==='number'&&payout.pending>1}<small class="muted">{farmText(locale,'hunterPending')}: {payout.pending}</small>{/if}
+      {#if payout.recorded}<p class="positive">{farmText(locale,'hunterRecorded')}</p>
+      {:else}<p class="muted">{farmText(locale,'hunterPayoutNote')}</p><button class="primary" disabled={busy} onclick={confirmPayout}>{farmText(locale,'hunterConfirm')}</button>{/if}
+    </div>
+  {/if}
+  {/if}
+  {/if}
+  {#if observations.length&&capability.mode!=='manual'}<div class="stack">
     {#each observations as row}
       <div class="between"><span>{w.accounts.find(item=>item.id===row.account)?.name??row.account}</span>
         <strong class:negative={row.review||row.unreadable||Boolean(row.error)}>{row.review?t('captureReview'):row.error??(row.unreadable?t('captureUnreadable'):row.value?money(row.value):'…')} </strong></div>
@@ -173,7 +255,7 @@
 
 <dialog class="dialog glass capture-dialog" bind:this={previewDialog} onclose={()=>{preview=null;selecting=null;selection=null;}}>
   <header class="dialog-header"><h2>{t('captureSelectRegion')}</h2><button class="icon-button" aria-label={t('close')} onclick={()=>previewDialog?.close()}><X size={18}/></button></header>
-  <p class="muted">{t(selecting==='report'?'captureReportDrag':'captureDrag')}</p>
+  <p class="muted">{selecting==='report'&&hunter?farmText(locale,'hunterReportDetail'):t(selecting==='report'?'captureReportDrag':'captureDrag')}</p>
   {#if preview}
     <label class="field-line"><span>{t('captureZoom')} · {Math.round(zoom*100)}%</span><input type="range" min="1" max="3" step="0.25" bind:value={zoom}/></label>
     <div class="capture-viewport"><div class="capture-preview" style:width={(zoom*100)+'%'} role="presentation" onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={()=>startPoint=null}>
@@ -189,6 +271,11 @@
   .capture-settings{display:grid;gap:12px;margin-top:16px}
   .capture-settings h2{display:flex;align-items:center;gap:8px}
   .capture-slot{display:grid;gap:8px}
+  .capture-fields{border:0;padding:0;margin:0;min-width:0;display:grid;gap:12px}
+  .farm-mode-summary,.hunter-payout{display:grid;gap:8px;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--field)}
+  .farm-mode-summary button,.hunter-payout button{justify-self:start}
+  .farm-mode-summary p{line-height:1.5}
+  .capture-settings :global(.capture-fields[disabled]){opacity:.8}
   .capture-dialog{width:min(920px,94vw)}
   .capture-viewport{max-height:48vh;overflow:auto;scrollbar-width:none;border-radius:12px}
   .capture-viewport::-webkit-scrollbar{display:none}

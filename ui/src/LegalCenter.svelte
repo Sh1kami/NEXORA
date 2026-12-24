@@ -7,7 +7,7 @@
   type Source={title:string;source:string};
   type Rule=Source&{id:number;server:string;section:string;text:string;favorite:boolean};
   type Revision={title:string;text:string;saved:number};
-  type Catalog={titles:{server:string;title:string;articles:number}[];snapshots:{server:string;date:string;articles:number}[]};
+  type Catalog={titles:{server:string;title:string;articles:number}[];snapshots:{server:string;date:string;articles:number;verifiedAt?:number;unavailable?:boolean}[]};
   let {locale,server}:{locale:Locale;server:string}=$props();
   const t=(key:string)=>tr(locale,key);
   let sources=$state<Source[]>([]);
@@ -27,7 +27,8 @@
   let searchRequest=0;
   let checking=$state(false);
   let error=$state('');
-  let status=$state<{checked:number;unavailable:number;archiveChecked?:number;archiveUnavailable?:number}>({checked:0,unavailable:0});
+  type RefreshStatus={checked:number;successful?:number;unavailable:number;archiveChecked?:number;archiveSuccessful?:number;archiveUnavailable?:number;archiveStale?:boolean};
+  let status=$state<RefreshStatus>({checked:0,unavailable:0,archiveStale:true});
   let scopedTitles=$derived(catalog.titles.filter(item=>scope==='ooc'?item.server==='':item.server===server));
   let snapshot=$derived(catalog.snapshots.find(item=>scope==='ooc'?item.server==='':item.server===server));
   async function search(input=query,append=false){
@@ -65,18 +66,25 @@
       await search();
     }catch(cause){error=message(cause)}
   }
+  async function loadSources(){
+    [sources,status,catalog]=await Promise.all([api.legal<Source[]>('sources'),api.legal<RefreshStatus>('refresh-status'),api.legal<Catalog>('catalog')]);
+  }
   async function load(){
-    try{
-      [sources,status,catalog]=await Promise.all([api.legal<Source[]>('sources'),api.legal<typeof status>('refresh-status'),api.legal<Catalog>('catalog')]);
-      await search();
-    }catch(cause){error=message(cause)}
+    try{await loadSources();await search();}
+    catch(cause){error=message(cause)}
   }
   async function open(url:string){try{await api.legal('open',{url})}catch(cause){error=message(cause)}}
   async function refresh(){
     if(checking)return;
     checking=true;error='';
     try{await api.legal('refresh');await load()}
-    catch(cause){error=message(cause)}finally{checking=false;}
+    catch(cause){
+      // A partial or failed mirror check can still have verified other
+      // sections. Refresh visible status without hiding the error.
+      const failure=message(cause);
+      try{await loadSources();await search()}catch{/* keep the original refresh error */}
+      error=failure;
+    }finally{checking=false;}
   }
   function selectScope(next:'ooc'|'ic'){scope=next;title='';query='';void search()}
   function selectTitle(next:string){title=next;query='';only=false;void search()}
@@ -93,7 +101,11 @@
     <button class:active={scope==='ic'} aria-pressed={scope==='ic'} disabled={busy} onclick={()=>selectScope('ic')}>{t('rulesIc')} · {server}</button>
     <button class:active={scope==='ooc'} aria-pressed={scope==='ooc'} disabled={busy} onclick={()=>selectScope('ooc')}>{t('rulesOoc')}</button>
   </div>
-  {#if snapshot}<p class="muted">{t('rulesSnapshot')} · {snapshot.date} · {snapshot.articles} {t('rulesArticles')}</p>{/if}
+  {#if snapshot}
+    <p class="muted">{t('rulesSnapshot')} · {snapshot.date} · {snapshot.articles} {t('rulesArticles')}</p>
+    {#if snapshot.verifiedAt}<p class="muted">{t('rulesScopeVerified')} · {new Date(snapshot.verifiedAt*1000).toLocaleString(locale)}</p>{/if}
+    {#if snapshot.unavailable}<p class="notice">{t('rulesScopeUnavailable')}</p>{/if}
+  {/if}
   <form class="field-line rules-search" onsubmit={event=>{event.preventDefault();void search()}}>
     <label>{t('search')}<input bind:value={query} maxlength="256" type="search"/></label>
     <button class="primary" disabled={busy}><Search size={16}/> {t('search')}</button>
@@ -128,10 +140,13 @@
   <section class="glass card">
     <h2>{t('sources')}</h2>
     {#if status.checked}<p class="muted">{t('rulesLastCheck')} · {new Date(status.checked*1000).toLocaleString(locale)}</p>{/if}
+    {#if status.successful}<p class="muted">{t('rulesForumSuccess')} · {new Date(status.successful*1000).toLocaleString(locale)}</p>{/if}
     {#if status.unavailable}<p class="muted">{t('rulesUnavailable')}</p>{/if}
     {#if snapshot}<p class="muted">{t('rulesSnapshotNote')}</p>{/if}
     {#if status.archiveChecked}<p class="muted">{t('rulesArchiveCheck')} · {new Date(status.archiveChecked*1000).toLocaleString(locale)}</p>{/if}
-    {#if status.archiveUnavailable}<p class="muted">{t('rulesArchiveUnavailable')}</p>{/if}
+    {#if status.archiveSuccessful}<p class="muted">{t('rulesArchiveSuccess')} · {new Date(status.archiveSuccessful*1000).toLocaleString(locale)}</p>{/if}
+    {#if status.archiveUnavailable}<p class="notice">{t('rulesArchiveUnavailable')}</p>
+    {:else if status.archiveStale!==false}<p class="notice">{t('rulesArchiveStale')}</p>{/if}
     {#each sources as item (item.source)}
       <button class="more-link" onclick={()=>open(item.source)}><BookOpen size={16}/><span>{item.title}</span><ExternalLink size={15}/></button>
     {/each}

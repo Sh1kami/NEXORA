@@ -12,6 +12,11 @@ use std::{
 use tauri::Emitter;
 
 const DAILY: i64 = 86_400;
+const CATALOG_HOURLY: i64 = 3_600;
+const CATALOG_RETRY: i64 = 900;
+const CATALOG_MANUAL: i64 = 30;
+const RULES_LOOP: i64 = 300;
+const CATALOG_STALE_AFTER: i64 = CATALOG_HOURLY + 2 * RULES_LOOP;
 const MAX_THREAD_BYTES: u64 = 2_500_000;
 static REFRESH: Mutex<()> = Mutex::new(());
 static LIBRARY_OPEN:Mutex<()>=Mutex::new(());
@@ -135,7 +140,7 @@ pub fn connect(path: &Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS catalog_entries (server TEXT NOT NULL, source TEXT NOT NULL, section TEXT NOT NULL, PRIMARY KEY(server,source,section));
          CREATE TABLE IF NOT EXISTS watched_rules (
             source TEXT PRIMARY KEY, server TEXT NOT NULL, checked INTEGER NOT NULL DEFAULT 0,
-            etag TEXT, modified TEXT, available INTEGER
+            etag TEXT, modified TEXT, available INTEGER, last_success INTEGER NOT NULL DEFAULT 0
          );
          CREATE VIRTUAL TABLE IF NOT EXISTS legal_fts USING fts5(title, section, text,
             content='documents', content_rowid='id', tokenize='unicode61');
@@ -147,6 +152,8 @@ pub fn connect(path: &Path) -> Result<Connection> {
     ).map_err(err)?;
     let retired:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('documents') WHERE name='retired')",[],|r|r.get(0)).map_err(err)?;
     if !retired {db.execute("ALTER TABLE documents ADD COLUMN retired INTEGER NOT NULL DEFAULT 0",[]).map_err(err)?;}
+    let success_column:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('watched_rules') WHERE name='last_success')",[],|r|r.get(0)).map_err(err)?;
+    if !success_column {db.execute("ALTER TABLE watched_rules ADD COLUMN last_success INTEGER NOT NULL DEFAULT 0",[]).map_err(err)?;}
     db.execute(
         "INSERT OR IGNORE INTO watched_rules(source,server) VALUES(?1,'')",
         [SOURCES[0].2],
@@ -260,35 +267,176 @@ fn catalog_value(db:&Connection,key:&str)->Result<Option<String>>{
     db.query_row("SELECT value FROM catalog_metadata WHERE key=?1",[key],|r|r.get(0)).optional().map_err(err)
 }
 
+fn catalog_number(db: &Connection, key: &str) -> Result<i64> {
+    Ok(catalog_value(db, key)?.and_then(|value| value.parse::<i64>().ok()).unwrap_or(0).max(0))
+}
+
+fn write_catalog_value(db: &Connection, key: &str, value: &str) -> Result<()> {
+    db.execute("INSERT INTO catalog_metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+               params![key,value]).map_err(err)?;
+    Ok(())
+}
+
+fn catalog_refresh_due(now: i64, attempted: i64, successful: i64, ok: bool, manual: bool) -> bool {
+    let last = if ok { attempted.max(successful) } else { attempted };
+    let interval = if manual { CATALOG_MANUAL }
+                   else if ok && successful > 0 { CATALOG_HOURLY }
+                   else { CATALOG_RETRY };
+    // A backward wall-clock change must not lock the refresh for days.
+    last <= 0 || now < last || now.saturating_sub(last) >= interval
+}
+
+fn archive_is_stale(now: i64, successful: i64, ok: bool) -> bool {
+    !ok || successful <= 0 || now < successful || now.saturating_sub(successful) > CATALOG_STALE_AFTER
+}
+
+fn archive_freshness_at(db: &Connection, now: i64) -> Result<Value> {
+    let checked = catalog_number(db, "protocol_checked")?;
+    let successful = catalog_number(db, "protocol_success")?;
+    let ok = catalog_value(db, "protocol_ok")?.as_deref() == Some("1");
+    Ok(json!({
+        "archiveChecked": checked,
+        "archiveSuccessful": successful,
+        "archiveUnavailable": i64::from(checked > 0 && !ok),
+        "archiveStale": archive_is_stale(now,successful,ok),
+    }))
+}
+
+/// Freshness is relative to the unofficial mirror, not to the official
+/// forum. This metadata is saved alongside assistant answers, not inferred
+/// retroactively from a future mirror check.
+pub fn archive_freshness(db: &Connection) -> Result<Value> {
+    archive_freshness_at(db, now())
+}
+
+fn valid_protocol_date(date: &str) -> bool {
+    date.len() == 10 &&
+        time::Date::parse(date, time::macros::format_description!("[year]-[month]-[day]")).is_ok()
+}
+
+fn valid_protocol_entry(slug: &str, entry: &ProtocolEntry) -> bool {
+    entry.file == format!("data/{slug}.json")
+        && entry.sha.len() == 16
+        && entry.sha.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        && valid_protocol_date(&entry.date)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CatalogAction { Fetch, AlreadyVerified }
+
+fn catalog_action(previous: Option<(&str, &str)>, entry: &ProtocolEntry) -> Result<CatalogAction> {
+    if let Some((date, sha)) = previous {
+        if entry.date.as_str() < date {
+            return Err("Зеркало вернуло более старую редакцию; сохранена последняя проверенная".into());
+        }
+        if entry.sha == sha {
+            return Ok(CatalogAction::AlreadyVerified);
+        }
+    }
+    Ok(CatalogAction::Fetch)
+}
+
+fn scope_identity(db: &Connection, server: &str) -> Result<Option<(String,String)>> {
+    db.query_row("SELECT date, coalesce((SELECT value FROM catalog_metadata WHERE key='protocol:'||?1),'')
+        FROM catalog_snapshot WHERE server=?1 AND articles>0",[server],|row|Ok((row.get(0)?,row.get(1)?)))
+        .optional().map_err(err)
+}
+
+fn verify_scope_identity(db: &mut Connection, server: &str, entry: &ProtocolEntry, completed: i64) -> Result<()> {
+    let tx = db.transaction().map_err(err)?;
+    let Some((date, sha)) = scope_identity(&tx, server)? else {
+        return Err("Проверенная редакция раздела отсутствует".into());
+    };
+    if sha != entry.sha || date > entry.date {
+        return Err("Не удалось подтвердить редакцию раздела зеркала".into());
+    }
+    // The validated manifest may have a newer edition date but the exact
+    // same content digest. No pack download or article rewrite is needed.
+    if date < entry.date {
+        tx.execute("UPDATE catalog_snapshot SET date=?2 WHERE server=?1",
+                   params![server,entry.date]).map_err(err)?;
+    }
+    write_catalog_value(&tx,&format!("protocol_verified:{server}"),&completed.to_string())?;
+    write_catalog_value(&tx,&format!("protocol_failed:{server}"),"0")?;
+    tx.commit().map_err(err)?;
+    Ok(())
+}
+
 fn refresh_catalog(db:&mut Connection,manual:bool)->Result<usize>{
     use reqwest::blocking::Client;
-    use sha2::{Digest,Sha256};
     let Ok(_guard)=CATALOG_REFRESH.try_lock() else{return Ok(0)};
     if db.query_row("SELECT count(*) FROM catalog_snapshot",[],|r|r.get::<_,i64>(0)).map_err(err)?==0{return Ok(0);}
     let checked=now();
-    let last=catalog_value(db,"protocol_checked")?.and_then(|s|s.parse::<i64>().ok()).unwrap_or(0);
-    if checked.saturating_sub(last)<if manual{30}else{DAILY}{return Ok(0);}
-    db.execute("INSERT INTO catalog_metadata(key,value) VALUES('protocol_checked',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[checked.to_string()]).map_err(err)?;
-    db.execute("INSERT INTO catalog_metadata(key,value) VALUES('protocol_ok','0') ON CONFLICT(key) DO UPDATE SET value='0'",[]).map_err(err)?;
+    let last=catalog_number(db,"protocol_checked")?;
+    let successful=catalog_number(db,"protocol_success")?;
+    let ok=catalog_value(db,"protocol_ok")?.as_deref()==Some("1");
+    if !catalog_refresh_due(checked,last,successful,ok,manual){return Ok(0);}
+    // Mark the whole refresh incomplete before any network access. A crash,
+    // bad manifest or partial failure never replaces the last full success.
+    {
+        let tx=db.transaction().map_err(err)?;
+        write_catalog_value(&tx,"protocol_checked",&checked.to_string())?;
+        write_catalog_value(&tx,"protocol_ok","0")?;
+        tx.commit().map_err(err)?;
+    }
     let client=Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none()).user_agent("NEXORA Rules Library").timeout(Duration::from_secs(25)).build().map_err(err)?;
     let fetch=|file:&str,maximum:u64|->Result<Vec<u8>>{
         let response=client.get(format!("{PROTOCOL_BASE}{file}")).send().and_then(reqwest::blocking::Response::error_for_status).map_err(err)?;
+        if response.status()!=reqwest::StatusCode::OK{return Err("Зеркало правил не вернуло архив".into());}
         let mut bytes=Vec::new();response.take(maximum+1).read_to_end(&mut bytes).map_err(err)?;
         if bytes.len() as u64>maximum{return Err("Каталог правил слишком велик".into());}Ok(bytes)
     };
     let manifest:ProtocolManifest=serde_json::from_slice(&fetch("manifest.json",64_000)?).map_err(err)?;
-    let mut updated=0;
-    for server in CORPUS_SERVERS {
+    apply_protocol_manifest(db,&manifest,fetch,now)
+}
+
+fn apply_protocol_manifest(
+    db:&mut Connection,manifest:&ProtocolManifest,
+    mut fetch:impl FnMut(&str,u64)->Result<Vec<u8>>, clock:impl Fn()->i64,
+)->Result<usize>{
+    use sha2::{Digest,Sha256};
+    // Validate every supported entry before mutating any snapshot. Unknown
+    // additional mirror servers are not claimed as supported by this build.
+    let mut entries=Vec::with_capacity(CORPUS_SERVERS.len());
+    for &server in CORPUS_SERVERS {
         let slug=if server.is_empty(){"rules".into()}else{server.to_lowercase().replace(' ',"")};
-        let entry=manifest.servers.get(&slug).ok_or("В архиве отсутствует сервер")?;
-        if entry.file!=format!("data/{slug}.json")||entry.sha.len()!=16||!entry.sha.bytes().all(|c|c.is_ascii_hexdigit())||entry.date.len()!=10{return Err("Некорректный манифест архива правил".into());}
-        if catalog_value(db,&format!("protocol:{server}"))?.as_deref()==Some(entry.sha.as_str()){continue;}
-        let raw=fetch(&entry.file,5_000_000)?;
-        if !format!("{:x}",Sha256::digest(&raw)).starts_with(&entry.sha){return Err("Контрольная сумма архива правил не совпадает".into());}
-        let pack=convert_protocol(server,entry.date.clone(),entry.sha.clone(),&raw)?;
-        updated+=import_catalog_pack(db,pack)?;
+        let entry=manifest.servers.get(&slug).ok_or("В архиве отсутствует поддерживаемый сервер")?;
+        if !valid_protocol_entry(&slug,entry){return Err("Некорректный манифест архива правил".into());}
+        entries.push((server,entry));
     }
-    db.execute("UPDATE catalog_metadata SET value='1' WHERE key='protocol_ok'",[]).map_err(err)?;
+    let mut updated=0;
+    let mut failed=0;
+    for (server,entry) in entries {
+        let result:Result<usize>=(|| {
+            let previous=scope_identity(db,server)?;
+            let action=catalog_action(previous.as_ref().map(|(date,sha)|(date.as_str(),sha.as_str())),entry)?;
+            let count=if action==CatalogAction::Fetch {
+                let raw=fetch(&entry.file,5_000_000)?;
+                if !format!("{:x}",Sha256::digest(&raw)).starts_with(&entry.sha){return Err("Контрольная сумма архива правил не совпадает".into());}
+                let pack=convert_protocol(server,entry.date.clone(),entry.sha.clone(),&raw)?;
+                import_catalog_pack(db,pack)?
+            }else{0};
+            verify_scope_identity(db,server,entry,clock())?;
+            Ok(count)
+        })();
+        match result {
+            Ok(count)=>updated+=count,
+            Err(_)=> {
+                // Do not retire articles or roll back a newer snapshot on a
+                // bad pack. Keep previous successful verification and try
+                // other independent server sections on this attempt.
+                write_catalog_value(db,&format!("protocol_failed:{server}"),"1")?;
+                failed+=1;
+            }
+        }
+    }
+    if failed>0 {
+        return Err(format!("Сверка зеркала завершилась частично: {failed} разделов не проверены. Сохранены последние подтверждённые редакции."));
+    }
+    let tx=db.transaction().map_err(err)?;
+    write_catalog_value(&tx,"protocol_success",&clock().to_string())?;
+    write_catalog_value(&tx,"protocol_ok","1")?;
+    tx.commit().map_err(err)?;
     Ok(updated)
 }
 
@@ -367,7 +515,7 @@ fn parse_thread(html: &str, source: &str, server: &str) -> Result<Document> {
     })
 }
 
-fn refresh_watched(db: &mut Connection, manual: bool) -> Result<usize> {
+fn refresh_watched(db: &mut Connection) -> Result<usize> {
     use reqwest::{blocking::Client, header, StatusCode};
     let Ok(_guard) = REFRESH.try_lock() else {
         return Ok(0);
@@ -389,7 +537,7 @@ fn refresh_watched(db: &mut Connection, manual: bool) -> Result<usize> {
     let rows = {
         let mut query = db.prepare("SELECT source,server,etag,modified FROM watched_rules WHERE checked <= ?1 ORDER BY checked LIMIT 40").map_err(err)?;
         let results = query
-            .query_map([checked - if manual { 30 } else { DAILY }], |row| {
+            .query_map([checked.saturating_sub(DAILY)], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -415,7 +563,8 @@ fn refresh_watched(db: &mut Connection, manual: bool) -> Result<usize> {
             }
             let response = request.send().map_err(err)?;
             if response.status() == StatusCode::NOT_MODIFIED {
-                return Ok(false);
+                let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM documents WHERE source=?1 AND server=?2 AND section='')",params![source,server],|row|row.get(0)).map_err(err)?;
+                return if exists { Ok(false) } else { Err("Нет сохранённой темы для условного ответа форума".into()) };
             }
             let response = response.error_for_status().map_err(err)?;
             let validator = |name| {
@@ -449,8 +598,8 @@ fn refresh_watched(db: &mut Connection, manual: bool) -> Result<usize> {
             Ok(changed)
         })();
         db.execute(
-            "UPDATE watched_rules SET checked=?2,available=?3 WHERE source=?1",
-            params![source, checked, result.is_ok()],
+            "UPDATE watched_rules SET checked=?2,available=?3,last_success=CASE WHEN ?3 THEN ?2 ELSE last_success END WHERE source=?1",
+            params![source, now(), result.is_ok()],
         )
         .map_err(err)?;
         if result == Ok(true) {
@@ -460,15 +609,26 @@ fn refresh_watched(db: &mut Connection, manual: bool) -> Result<usize> {
     Ok(updated)
 }
 
+fn rules_refresh_marker(db:&Connection)->Result<(i64,i64)> {
+    Ok((catalog_number(db,"protocol_checked")?,
+        db.query_row("SELECT coalesce(max(checked),0) FROM watched_rules",[],|row|row.get(0)).map_err(err)?))
+}
+
 pub fn start(app: tauri::AppHandle, path: PathBuf) {
     std::thread::spawn(move || loop {
-        if connect(&path)
-            .map(|mut db| refresh_watched(&mut db,false).unwrap_or(0)+refresh_catalog(&mut db,false).unwrap_or(0))
-            .is_ok_and(|count| count > 0)
-        {
-            let _ = app.emit("nexora-rules-updated", ());
+        if let Ok(mut db)=connect(&path) {
+            let before=rules_refresh_marker(&db).ok();
+            // Mirror first so slow daily forum requests do not delay the
+            // lightweight hourly manifest. Official pages remain conditional
+            // and daily, including a manual catalogue refresh.
+            let archive=refresh_catalog(&mut db,false);
+            let official=refresh_watched(&mut db);
+            if before!=rules_refresh_marker(&db).ok()
+                || archive.is_ok_and(|count|count>0) || official.is_ok_and(|count|count>0) {
+                let _=app.emit("nexora-rules-updated",());
+            }
         }
-        std::thread::sleep(Duration::from_secs(3600));
+        std::thread::sleep(Duration::from_secs(RULES_LOOP as u64));
     });
 }
 
@@ -777,8 +937,12 @@ pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) ->
             "catalog"=> {
                 let mut stmt=db.prepare("SELECT server,title,count(*) FROM documents WHERE retired=0 AND (server='' OR server=?1) GROUP BY server,title ORDER BY server,title").map_err(err)?;
                 let titles=stmt.query_map([&server],|r|Ok(json!({"server":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"articles":r.get::<_,i64>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
-                let mut snapshots=db.prepare("SELECT server,date,articles FROM catalog_snapshot WHERE server='' OR server=?1").map_err(err)?;
-                let dates=snapshots.query_map([&server],|r|Ok(json!({"server":r.get::<_,String>(0)?,"date":r.get::<_,String>(1)?,"articles":r.get::<_,i64>(2)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+                let mut snapshots=db.prepare("SELECT server,date,articles,
+                    coalesce(CAST((SELECT value FROM catalog_metadata WHERE key='protocol_verified:'||server) AS INTEGER),0),
+                    coalesce((SELECT value FROM catalog_metadata WHERE key='protocol_failed:'||server),'0')='1'
+                    FROM catalog_snapshot WHERE server='' OR server=?1").map_err(err)?;
+                let dates=snapshots.query_map([&server],|r|Ok(json!({"server":r.get::<_,String>(0)?,"date":r.get::<_,String>(1)?,"articles":r.get::<_,i64>(2)?,
+                    "verifiedAt":r.get::<_,i64>(3)?,"unavailable":r.get::<_,bool>(4)?}))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
                 Ok(json!({"titles":titles,"snapshots":dates}))
             }
             "get" => Ok(json!(document(&db,&server,id)?)),
@@ -804,11 +968,12 @@ pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) ->
             "watch" => {
                 let url=rule_thread(data["url"].as_str().unwrap_or("")).ok_or("Укажите ссылку на тему официального форума Majestic RP")?;
                 db.execute("INSERT OR IGNORE INTO watched_rules(source,server) SELECT ?1,?2 WHERE (SELECT count(*) FROM watched_rules)<40",params![url,server]).map_err(err)?;
-                Ok(json!(refresh_watched(&mut db,true)?))
+                Ok(json!(refresh_watched(&mut db)?))
             }
             "refresh" => {
-                let official=refresh_watched(&mut db,true)?;
-                Ok(json!(official+refresh_catalog(&mut db,true)?))
+                let archive=refresh_catalog(&mut db,true);
+                let official=refresh_watched(&mut db)?;
+                Ok(json!(official+archive?))
             },
             "import-text" => {
                 let field=|key|data[key].as_str().unwrap_or("").trim().to_owned();
@@ -834,10 +999,12 @@ pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) ->
                 Ok(json!(count))
             }
             "refresh-status" => {
-                let (checked, unavailable): (i64,i64) = db.query_row("SELECT coalesce(max(checked),0),count(*) FILTER (WHERE available=0) FROM watched_rules WHERE server='' OR server=?1", [server], |row|Ok((row.get(0)?,row.get(1)?))).map_err(err)?;
-                let catalog_checked=catalog_value(&db,"protocol_checked")?.and_then(|s|s.parse::<i64>().ok()).unwrap_or(0);
-                let catalog_unavailable=i64::from(catalog_value(&db,"protocol_ok")?.as_deref()==Some("0"));
-                Ok(json!({"checked":checked,"unavailable":unavailable,"archiveChecked":catalog_checked,"archiveUnavailable":catalog_unavailable}))
+                let (checked, successful, unavailable): (i64,i64,i64) = db.query_row("SELECT coalesce(max(checked),0),coalesce(max(last_success),0),count(*) FILTER (WHERE available=0) FROM watched_rules WHERE server='' OR server=?1", [server], |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).map_err(err)?;
+                let mut status=archive_freshness(&db)?;
+                status["checked"]=json!(checked);
+                status["successful"]=json!(successful);
+                status["unavailable"]=json!(unavailable);
+                Ok(status)
             }
             "open" => {
                 let url = data["url"].as_str().unwrap_or("");
@@ -859,6 +1026,95 @@ pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) ->
             _ => Err("Неизвестное действие правового центра".into())
         }
     }).await
+}
+
+#[cfg(test)]
+#[test]
+fn mirror_refresh_schedule_and_staleness_exact_boundaries() {
+    assert!(catalog_refresh_due(1_000,0,0,false,false));
+    assert!(!catalog_refresh_due(4_609,1_000,1_010,true,false));
+    assert!(catalog_refresh_due(4_610,1_000,1_010,true,false));
+    assert!(!catalog_refresh_due(1_899,1_000,900,false,false));
+    assert!(catalog_refresh_due(1_900,1_000,900,false,false));
+    assert!(!catalog_refresh_due(1_029,1_000,995,false,true));
+    assert!(catalog_refresh_due(1_030,1_000,995,false,true));
+    assert!(!catalog_refresh_due(1_039,1_000,1_010,true,true));
+    assert!(catalog_refresh_due(1_040,1_000,1_010,true,true));
+    assert!(catalog_refresh_due(999,1_000,1_010,true,false)); // backward wall clock
+    assert!(!catalog_refresh_due(1_899,1_000,0,true,false)); // legacy unknown success
+    assert!(catalog_refresh_due(1_900,1_000,0,true,false));
+    assert!(!archive_is_stale(5_200,1_000,true));
+    assert!(archive_is_stale(5_201,1_000,true));
+    assert!(archive_is_stale(1_001,1_000,false));
+    assert!(archive_is_stale(1_001,0,true));
+    assert!(archive_is_stale(999,1_000,true));
+    assert_eq!(DAILY,86_400);
+    assert_eq!(RULES_LOOP,300);
+}
+
+#[cfg(test)]
+#[test]
+fn mirror_refresh_fetches_only_changed_packs_retains_partial_success_and_rejects_rollback()->Result<()> {
+    use sha2::{Digest,Sha256};
+    let mut db=Connection::open_in_memory().map_err(err)?;
+    db.execute_batch("CREATE TABLE catalog_snapshot(server TEXT PRIMARY KEY,date TEXT NOT NULL,articles INTEGER NOT NULL);
+        CREATE TABLE catalog_metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+        CREATE TABLE catalog_entries(server TEXT NOT NULL,source TEXT NOT NULL,section TEXT NOT NULL,PRIMARY KEY(server,source,section));
+        CREATE TABLE documents(id INTEGER PRIMARY KEY,server TEXT NOT NULL,title TEXT NOT NULL,section TEXT NOT NULL,
+        source TEXT NOT NULL,text TEXT NOT NULL,retired INTEGER NOT NULL DEFAULT 0,UNIQUE(server,source,section));
+        CREATE TABLE revisions(document INTEGER,text TEXT,title TEXT,saved INTEGER);").map_err(err)?;
+    let raw=br#"{"doc":{"title":"Fixture","short":"F","parts":[{"chapters":[{"articles":[{"num":"1","title":"Rule","parts":[{"n":"1","t":"Verified text"}]}]}]}]}}"#;
+    let next_sha=format!("{:x}",Sha256::digest(raw))[..16].to_owned();
+    let previous_sha="1111111111111111";
+    let mut entries=BTreeMap::new();
+    for &server in CORPUS_SERVERS {
+        db.execute("INSERT INTO catalog_snapshot(server,date,articles) VALUES(?1,'2026-12-23',1)",[server]).map_err(err)?;
+        write_catalog_value(&db,&format!("protocol:{server}"),previous_sha)?;
+        write_catalog_value(&db,&format!("protocol_verified:{server}"),"900")?;
+        let slug=if server.is_empty(){"rules".to_owned()}else{server.to_lowercase().replace(' ',"")};
+        entries.insert(slug.clone(),ProtocolEntry{file:format!("data/{slug}.json"),sha:previous_sha.to_owned(),date:"2026-12-24".into()});
+    }
+    entries.get_mut("atlanta").unwrap().sha=next_sha.clone();
+    entries.get_mut("phoenix").unwrap().sha=next_sha.clone();
+    let mut manifest=ProtocolManifest{servers:entries};
+    write_catalog_value(&db,"protocol_checked","1000")?;
+    write_catalog_value(&db,"protocol_success","900")?;
+    write_catalog_value(&db,"protocol_ok","0")?;
+    let mut fetched=Vec::new();
+    let result=apply_protocol_manifest(&mut db,&manifest,|file,limit| {
+        assert_eq!(limit,5_000_000);
+        fetched.push(file.to_owned());
+        Ok(if file=="data/atlanta.json" {b"bad pack".to_vec()} else {raw.to_vec()})
+    },||1_010);
+    assert!(result.is_err());
+    assert_eq!(fetched,vec!["data/atlanta.json","data/phoenix.json"]);
+    assert_eq!(scope_identity(&db,"Atlanta")?.unwrap(),("2026-12-23".to_owned(),previous_sha.to_owned()));
+    assert_eq!(scope_identity(&db,"Phoenix")?.unwrap(),("2026-12-24".to_owned(),next_sha.clone()));
+    assert_eq!(catalog_number(&db,"protocol_verified:Atlanta")?,900);
+    assert_eq!(catalog_number(&db,"protocol_verified:Phoenix")?,1_010);
+    assert_eq!(catalog_number(&db,"protocol_failed:Atlanta")?,1);
+    assert_eq!(catalog_number(&db,"protocol_failed:Phoenix")?,0);
+    assert_eq!(catalog_number(&db,"protocol_success")?,900);
+    assert_eq!(archive_freshness_at(&db,1_010)?["archiveStale"],true);
+    let mut retry=Vec::new();
+    assert_eq!(apply_protocol_manifest(&mut db,&manifest,|file,_| {retry.push(file.to_owned());Ok(raw.to_vec())},||1_910)?,1);
+    assert_eq!(retry,vec!["data/atlanta.json"]);
+    assert_eq!(catalog_number(&db,"protocol_success")?,1_910);
+    assert_eq!(catalog_number(&db,"protocol_failed:Atlanta")?,0);
+    assert_eq!(archive_freshness_at(&db,1_910)?["archiveStale"],false);
+
+    // A valid-looking old date or malformed manifest can never overwrite a
+    // newer local edition. Validate all supported entries before any fetch.
+    manifest.servers.get_mut("phoenix").unwrap().date="2026-12-22".into();
+    write_catalog_value(&db,"protocol_ok","0")?;
+    assert!(apply_protocol_manifest(&mut db,&manifest,|_,_|panic!("rollback must not fetch"),||2_000).is_err());
+    assert_eq!(scope_identity(&db,"Phoenix")?.unwrap(),("2026-12-24".to_owned(),next_sha));
+    assert_eq!(catalog_number(&db,"protocol_success")?,1_910);
+    manifest.servers.get_mut("phoenix").unwrap().date="2026-02-30".into();
+    assert!(apply_protocol_manifest(&mut db,&manifest,|_,_|panic!("invalid manifest must not fetch"),||2_001).is_err());
+    assert!(!valid_protocol_date("2026-02-30"));
+    assert!(!valid_protocol_date("2026-2-01"));
+    Ok(())
 }
 
 #[cfg(test)]

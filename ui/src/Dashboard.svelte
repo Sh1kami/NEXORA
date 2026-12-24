@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { ChevronRight, Clock3, Gamepad2, Target, Wallet } from 'lucide-svelte';
+  import { ChevronRight, Clock3, Gamepad2, Target, Wallet, ArrowDownLeft, ArrowUpRight } from 'lucide-svelte';
   import { api, amount, date, duration, money, net, progress, signed, type Workspace } from './api';
-  import { finishFarm, reconcile, startFarm, jobLabel, goal as goalForm, type FormSpec } from './forms';
+  import { finishFarm, reconcile, startFarm, jobLabel, farmEntry, goal as goalForm, type FormSpec } from './forms';
+  import {farmText, canCapture, hasResourceCounters} from './farm-mode';
   import QuickActions from './QuickActions.svelte';
   import PhotoPreview from './PhotoPreview.svelte';
   import { tr, type Locale } from './i18n';
@@ -100,7 +101,7 @@
         <p class="panel-label"><Clock3 size={16}/> {t('gameSession')}</p>
         {#if farm}<span class="status-dot session-state" class:positive={farm.state==='Running'} class:muted={farm.state==='Paused'} aria-hidden="true"></span>{/if}
       </div>
-      <h2>{farm?.title ?? t(w.game?'readyToFarm':lastFarm?'lastSession':'farmLater')}</h2>
+      <h2>{farm?jobLabel(locale,farm.title):t(w.game?'readyToFarm':lastFarm?'lastSession':'farmLater')}</h2>
       {#if farm}
         {#if farm.needsConfirmation}
           <p class="muted">{t('confirmSession')}</p>
@@ -112,6 +113,13 @@
             {#if farm.hourly!==null}<span class="muted">{money(farm.hourly,locale)}/{t('hour')}</span>{/if}
           </p>
           {@const active = farm}
+          <div class="between"><small class="muted">{farmText(locale,canCapture(active.title)?'available':'manual')}</small>
+            {#if hasResourceCounters(active.title)}<button class="text-button" onclick={()=>go('farm')}>{farmText(locale,'resourceOpen')}</button>{/if}
+          </div>
+          <div class="actions simple-farm-money">
+            <button class="text-button" onclick={()=>open(farmEntry(w,active,'income'))}><ArrowDownLeft size={15}/> {farmText(locale,'income')}</button>
+            <button class="text-button" onclick={()=>open(farmEntry(w,active,'expense'))}><ArrowUpRight size={15}/> {farmText(locale,'expense')}</button>
+          </div>
           <div class="two simple-card-action">
             <button class="secondary" onclick={() => run('farm-state', { id: active.id, state: active.state === 'Running' ? 1 : 0 })}>{t(active.state === 'Running' ? 'pauseSession' : 'continue')}</button>
             <button class="primary" onclick={() => open(finishFarm(w, active))}>{t('finish')}</button>

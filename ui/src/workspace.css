@@ -239,3 +239,17 @@
 :root[data-effects=minimal] :is(.page-enter,dialog[open],.toast.glass,.chart-series,.update-banner),
 :root[data-glass-adaptive="1"][data-glass-game="1"] :is(.page-enter,dialog[open],.toast.glass,.chart-series,.update-banner){animation:none!important}
 :root[data-fx=off] .bottom-nav::before{transition:none!important}
+
+/* Job-specific farm guidance and manual logging. */
+.farm-form-mode,.farm-form-capture{display:grid;gap:6px;margin-top:6px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--field)}
+.farm-form-mode p{line-height:1.45;margin:0}
+.farm-form-mode small{color:var(--muted)}
+.farm-form-hint{line-height:1.5}
+.farm-job-mode{display:grid;gap:6px;margin:8px 0}
+.farm-job-mode .pill{justify-self:start}
+.farm-job-mode p{line-height:1.45}
+.farm-money-actions{margin:8px 0}
+.simple-farm-money{display:flex;gap:6px 12px;flex-wrap:wrap;margin:4px 0}
+.simple-farm-money button{font-size:.8rem;min-height:28px}
+.farm-overlay-manual{margin-left:auto;white-space:nowrap;flex:none;font-size:.65rem;color:var(--muted)}
+.farm-overlay-job-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

@@ -24,7 +24,7 @@ pub enum CloudError {
     Unauthorized,
     #[error("Войдите в Google в настройках NEXORA для работы с облаком")]
     GoogleRequired,
-    #[error("Этот Google-аккаунт уже связан с другим профилем NEXORA")]
+    #[error("Этот Google-аккаунт уже связан с профилем NEXORA. Локальные данные сохранены. Восстановление доступно только в отдельном пустом профиле.")]
     GoogleAlreadyLinked,
     #[error("Войдите в Google-аккаунт, связанный с этим профилем NEXORA")]
     GoogleMismatch,
@@ -231,6 +231,7 @@ impl Api {
     }
 
     pub(crate) fn recover_google(&self, secret:&Secret)->Result<Identity> {
+        if self.google_token.is_none(){return Err(CloudError::GoogleRequired);}
         parse_ok(self.post("google_recover","google-recovery",secret,serde_json::json!({}))?)
     }
 
@@ -498,6 +499,14 @@ fn decode(response: Response) -> Result<serde_json::Value> {
     serde_json::from_slice(&body).map_err(|_| CloudError::InvalidResponse)
 }
 
+fn parse_admin_panel_authorization(value:serde_json::Value)->Result<bool>{
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Status{ok:bool,authorized:bool}
+    let status:Status=parse_ok(value)?;
+    Ok(status.ok&&status.authorized)
+}
+
 fn parse_ok<T: DeserializeOwned>(value: serde_json::Value) -> Result<T> {
     if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
         return serde_json::from_value(value).map_err(|_| CloudError::InvalidResponse);
@@ -531,6 +540,21 @@ fn parse_ok<T: DeserializeOwned>(value: serde_json::Value) -> Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admin_panel_requires_explicit_boolean_server_authorization(){
+        let parse=|value|parse_admin_panel_authorization(value).unwrap_or(false);
+        assert!(parse(serde_json::json!({"ok":true,"authorized":true})));
+        for reply in [
+            serde_json::json!({"ok":true,"authorized":false}),
+            serde_json::json!({"ok":true}),
+            serde_json::json!({"ok":true,"authorized":"true"}),
+            serde_json::json!({"ok":true,"cosmetics":{"owner":true}}),
+            serde_json::json!({"ok":true,"authorized":true,"secret":"must-not-return"}),
+            serde_json::json!({"ok":false,"authorized":true}),
+            serde_json::json!({"authorized":true}),
+        ]{assert!(!parse(reply));}
+    }
 
     #[test]
     fn only_accepts_script_execution_urls() {
@@ -808,6 +832,24 @@ impl crate::Ledger {
         let mut state:IdentityStyleState=parse_ok(value)?;
         if !state.entitled{state.style=None;}
         Ok(state)
+    }
+
+    /// The admin launcher is a convenience, not an administrative API. Only
+    /// a fresh authenticated server response can permit it; a visual owner
+    /// badge or locally cached entitlement is never consulted.
+    pub fn admin_panel_authorized(&self) -> Result<bool> {
+        let auth=self.cloud_credentials()?.ok_or(CloudError::Unauthorized)?;
+        let owner=auth.profile.owner.ok_or(CloudError::Unauthorized)?;
+        if self.cloud_key_change_pending()?{return Err(CloudError::KeyChangePending);}
+        // In particular, do not send a profile credential or Google ID token
+        // to an old/overridden endpoint and trust it for administrative access.
+        let configured=option_env!("NEXORA_CLOUD_ENDPOINT")
+            .and_then(|value|parse_endpoint(value).ok()).ok_or(CloudError::InvalidEndpoint)?;
+        if parse_endpoint(&auth.profile.endpoint)?!=configured{return Err(CloudError::InvalidEndpoint);}
+        let api=self.cloud_api(&auth.profile.endpoint)?;
+        if api.google_token.is_none(){return Err(CloudError::GoogleRequired);}
+        parse_admin_panel_authorization(api.post("admin_panel_status",&auth.profile.nickname,&auth.secret,
+            serde_json::json!({"owner":owner}))?)
     }
 
     pub fn public_static(&self, update: Option<Option<&str>>) -> Result<Option<String>> {

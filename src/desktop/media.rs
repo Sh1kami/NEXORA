@@ -135,6 +135,7 @@ pub async fn cloud(
             "enable" => {
                 if ledger.cloud_profile().map_err(err)?.is_none() {
                     let url=endpoint(&ledger)?.ok_or("Облачный сервис не настроен")?;
+                    ledger.ensure_new_google_profile(&url).map_err(err)?;
                     let nick=setting(&ledger,"profile_nickname")?.ok_or("Укажите игровой никнейм")?;
                     let server=ledger.active_server().map_err(err)?.ok_or("Выберите сервер")?;
                     let static_status=ledger.static_status(&server).map_err(err)?;
@@ -219,6 +220,9 @@ pub async fn cloud(
                     }
                 };
                 json!(ledger.public_static(update).map_err(err)?)
+            }
+            "admin-panel-status"|"admin-panel-launch" => {
+                super::admin_panel::action(&app,&ledger,&name,&data)?
             }
             "identity-style" => {
                 require_cloud(&ledger)?;

@@ -46,7 +46,7 @@ export const api={
   assistant:<T=unknown>(name:string, data:Record<string,unknown>={})=>invoke<T>('assistant',{name,data}),
   speech:<T=unknown>(name:string,data:Record<string,unknown>={})=>invoke<T>('speech',{name,data}),
   farmCapture:<T=unknown>(name:string,data:Payload={})=>invoke<T>('farm_capture',{name,data}),
-  googleDrive:<T=unknown>(name:string,requestId?:string)=>invoke<T>('google_drive',{name,requestId}),
+  googleDrive:<T=unknown>(name:string,requestId?:string,confirmed?:boolean)=>invoke<T>('google_drive',{name,requestId,confirmed}),
   storage:<T=unknown>(name:string,data:Payload={})=>invoke<T>('storage',{name,data}),
   photo:(name:string,entity:string,id:string,bytes?:string)=>invoke<string|null>('photo',{name,entity,id,bytes}),
   native:(name:string,data:Payload={})=>invoke<void>('native',{name,data}),

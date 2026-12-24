@@ -3,6 +3,9 @@ use uuid::Uuid;
 
 use crate::{farm_hourly, Entry, Error, Kind, Ledger, Result};
 
+#[path = "farm_resources.rs"]
+mod resources;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum FarmState {
     Running = 0,

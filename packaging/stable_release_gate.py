@@ -1,0 +1,692 @@
+"""NEXORA v0.6.0 one-shot release gate. No mutation except explicit dispatch/publish CLI modes."""
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+import tomllib
+from urllib.error import HTTPError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import Request, HTTPRedirectHandler, build_opener
+
+REPO = "Sh1kami/NEXORA"
+VERSION, TAG, OLD_TAG = "0.6.0", "v0.6.0", "v0.5.3"
+MARKER = Path("packaging/stable-release-request.json")
+CONTROLLER = ".github/workflows/stable-release-controller.yml"
+QA_BRANCH = "preview/stable-0.6.0"
+QA, RELEASE, PUBLISH = "vexora-integration.yml", "release.yml", "publish-verified-stable.yml"
+ASSETS = {"Nexora.exe", "Nexora-Setup.exe", "update.exe", "update-recovery.exe",
+          "update-manifest.json", "update-manifest.sig", "SHA256SUMS.txt", "SHA256SUMS.sig"}
+REVIEW_FLAGS = {"google_signin", "google_recovery", "google_cloud_sync", "google_drive_restore",
+                "google_cancel_and_offline", "production_backup", "production_static_migration",
+                "production_legacy_compatibility", "production_smoke", "donations_disabled",
+                "monetization_disabled"}
+INTEGRATION_STEPS = ("Prepare and verify the independently pinned VEXORA release asset",
+                     "Install and check NEXORA interface", "Test Rust implementation",
+                     "Build test package with the explicit SHA-pinned sidecar",
+                     "Run native NEXORA + embedded VEXORA lifecycle smoke")
+SIGNED_STEPS = ("Verify reviewed stable gate before build", "Check release configuration",
+                "Prepare the pinned VEXORA sidecar when integrated", "Build Windows package",
+                "Check interface types", "Check identity cosmetics", "Test Cloudflare Worker",
+                "Test Apps Script cloud contracts", "Test Rust implementation",
+                "Verify packaged NEXORA and standalone VEXORA lifecycle on Windows",
+                "Sign the update and distribution checksums",
+                "Verify production signature and reject a different signing key",
+                "Bind stable candidate evidence")
+
+
+def need(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def sha(value, length=40):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{%d}" % length, value) is not None
+
+
+def integer(value):
+    return type(value) is int and 0 < value < 2**63
+
+
+def stamp(value):
+    need(isinstance(value, str) and value.endswith("Z"), "Expected UTC timestamp")
+    return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def pairs(items):
+    result = {}
+    for key, value in items:
+        need(key not in result, "Duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def decode(raw):
+    def reject(_):
+        raise ValueError("Non-finite JSON")
+    return json.loads(raw, object_pairs_hook=pairs, parse_constant=reject)
+
+
+def file_json(path, limit=262144):
+    path = Path(path)
+    need(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= limit,
+         "Missing or invalid evidence file: " + path.name)
+    return decode(path.read_text(encoding="utf-8-sig"))
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode()
+
+
+def sha_bytes(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+def sha_file(path):
+    need(path.is_file() and not path.is_symlink(), "Invalid file for hashing: " + path.name)
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def command(*args, timeout=120, env=None):
+    proc = subprocess.run(args, text=True, capture_output=True, timeout=timeout, env=env)
+    need(proc.returncode == 0, "Command failed; manual review: " + " ".join(args[:3]))
+    return proc.stdout
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def api(path, query=None, absent=False, method="GET", body=None, upload_url=None):
+    url = "https://api.github.com/repos/" + REPO + path
+    content = "application/json"
+    if upload_url is not None:
+        parsed = urlsplit(upload_url)
+        need(parsed.scheme == "https" and parsed.netloc == "uploads.github.com" and
+             re.fullmatch(r"/repos/Sh1kami/NEXORA/releases/[1-9][0-9]*/assets", parsed.path) and
+             not parsed.query and not parsed.fragment, "Unexpected release upload destination")
+        url, content = upload_url, "application/octet-stream"
+    if query:
+        url += "?" + urlencode(query)
+    token = os.environ.get("GH_TOKEN")
+    need(bool(token), "Missing scoped GitHub token")
+    headers = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "NEXORA-verified-stable-gate",
+               "Content-Type": content}
+    req = Request(url, headers=headers, method=method,
+                  data=canonical(body) if body is not None and upload_url is None else body)
+    try:
+        with build_opener(NoRedirect).open(req, timeout=240 if upload_url else 30) as response:
+            return json.load(response)
+    except HTTPError as error:
+        if absent and method == "GET" and error.code == 404:
+            return None
+        raise RuntimeError(f"GitHub API {method} failed: {error.code}") from None
+
+
+def stable_snapshot():
+    release = api("/releases/latest")
+    need(release.get("draft") is False and release.get("prerelease") is False and
+         release.get("tag_name") == OLD_TAG and integer(release.get("id")), "Previous stable release changed")
+    ref = api("/git/ref/tags/" + OLD_TAG)["object"]
+    need(ref.get("type") in ("commit", "tag") and sha(ref.get("sha")), "Invalid previous stable ref")
+    need(isinstance(release.get("assets"), list), "Previous stable assets unavailable")
+    # Exclude download_count and other routine activity; include all release identity,
+    # notes and immutable asset metadata which could change the previous distribution.
+    fields = ["id", "tag_name", "target_commitish", "name", "body", "draft", "prerelease",
+              "created_at", "published_at", "immutable"]
+    metadata = {key: release.get(key) for key in fields}
+    asset_fields = ["id", "name", "size", "digest", "state", "updated_at", "created_at"]
+    metadata["assets"] = sorted([{key: asset.get(key) for key in asset_fields}
+                                  for asset in release["assets"]], key=lambda item: item["name"])
+    return {"tag": OLD_TAG, "release_id": release["id"], "ref_sha": ref["sha"],
+            "ref_type": ref["type"], "fingerprint": sha_bytes(canonical(metadata))}
+
+
+def validate_marker(marker, now=None):
+    need(isinstance(marker, dict) and set(marker) ==
+         {"schema", "version", "approval", "integration_run_id", "integration_run_attempt",
+          "integration_source_sha", "expected_stable", "production_review"}, "Invalid stable marker schema")
+    need(type(marker["schema"]) is int and marker["schema"] == 1 and marker["version"] == VERSION and
+         marker["approval"] == "PUBLISH " + TAG and integer(marker["integration_run_id"]) and
+         integer(marker["integration_run_attempt"]) and sha(marker["integration_source_sha"]),
+         "Invalid stable marker identity or explicit approval")
+    old = marker["expected_stable"]
+    need(isinstance(old, dict) and set(old) == {"tag", "release_id", "ref_sha", "ref_type", "fingerprint"}
+         and old["tag"] == OLD_TAG and integer(old["release_id"]) and sha(old["ref_sha"]) and
+         old["ref_type"] in ("commit", "tag") and sha(old["fingerprint"], 64),
+         "Invalid expected previous stable identity")
+    review = marker["production_review"]
+    need(isinstance(review, dict) and set(review) == REVIEW_FLAGS |
+         {"source_sha", "reviewed_at", "google_report_sha256", "migration_report_sha256", "production_endpoint_sha256"} and
+         all(review[key] is True for key in REVIEW_FLAGS) and
+         review["source_sha"] == marker["integration_source_sha"] and
+         sha(review["google_report_sha256"], 64) and sha(review["migration_report_sha256"], 64) and
+         sha(review["production_endpoint_sha256"], 64),
+         "Real Google/migration operator review incomplete")
+    for key in ("google_report_sha256", "migration_report_sha256", "production_endpoint_sha256"):
+        need(review[key] != "0"*64, "Evidence digest cannot be a placeholder")
+    current = now or dt.datetime.now(dt.timezone.utc)
+    age = current - stamp(review["reviewed_at"])
+    need(dt.timedelta(seconds=-60) <= age <= dt.timedelta(days=7),
+         "Production review is stale or future-dated")
+    return marker
+
+
+def main_checkout():
+    main = os.environ.get("GITHUB_SHA")
+    need(os.environ.get("GITHUB_REPOSITORY") == REPO and
+         os.environ.get("GITHUB_REF") == "refs/heads/main" and sha(main) and
+         command("git", "rev-parse", "HEAD").strip() == main, "Unexpected stable checkout")
+    return main
+
+
+def source_guard(marker, main):
+    tested = marker["integration_source_sha"]
+    command("git", "cat-file", "-e", tested + "^{commit}")
+    command("git", "merge-base", "--is-ancestor", tested, main)
+    command("git", "diff", "--quiet", "HEAD", "--")
+    def only_new_marker(base):
+        changes = command("git", "diff", "--name-status", "--no-renames", "-z", base, main).split("\0")
+        need(changes[-1] == "" and len(changes) in (3, 5), "Unexpected stable source changes")
+        actual = set(zip(changes[:-1:2], changes[1:-1:2]))
+        need(actual in ({("A", MARKER.as_posix())},
+                        {("A", MARKER.as_posix()), ("A", CONTROLLER)}),
+             "Stable main differs outside the new gate marker/controller")
+    only_new_marker(tested)
+    # A later edit to the marker is not a new one-shot approval. The actual
+    # checked-out commit must create it, not modify a file in its parent(s).
+    # Accept a normal marker commit after a merge, or a two-parent intentional
+    # merge: previous main first parent, exact independently tested commit
+    # second parent. Octopus/unrelated merges are not supported.
+    ancestry = command("git", "rev-list", "--parents", "-n", "1", main).split()
+    need(len(ancestry) in (2, 3) and ancestry[0] == main and all(sha(p) for p in ancestry[1:]),
+         "Not a marker-creation commit or reviewed merge")
+    for parent in ancestry[1:]:
+        need(command("git", "ls-tree", "-z", parent, "--", MARKER.as_posix()) == "",
+             "Stable marker already existed in a parent commit; review manually")
+    if len(ancestry) == 2:
+        only_new_marker(ancestry[1])
+    else:
+        need(ancestry[2] == tested, "Merge second parent is not the exact tested source")
+    for name in ("ui/package.json", "ui/package-lock.json", "tauri.conf.json"):
+        need(file_json(name, 10*1024*1024)["version"] == VERSION, "Stable version differs: " + name)
+    need(tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["package"]["version"] == VERSION,
+         "Stable Cargo version differs")
+    # Require genuine stable notes before any signing; these are part of tested source.
+    need(re.search(r"^## " + re.escape(VERSION) + r"$", Path("CHANGELOG.md").read_text(encoding="utf-8"), re.M),
+         "Stable release notes missing")
+
+
+def load_gate(expected=None):
+    main = main_checkout()
+    marker = validate_marker(file_json(MARKER, 16384))
+    blob = subprocess.run(["git", "show", "HEAD:" + MARKER.as_posix()], capture_output=True, timeout=30)
+    need(blob.returncode == 0 and 0 < len(blob.stdout) <= 16384 and
+         decode(blob.stdout.decode("utf-8-sig")) == marker, "Working marker differs from committed marker")
+    digest = sha_bytes(blob.stdout)  # exact committed LF/CRLF bytes across runner OSes
+    if expected is not None:
+        need(sha(expected, 64) and digest == expected, "Stable marker digest mismatch")
+    source_guard(marker, main)
+    return marker, main, digest
+
+
+def no_target_release():
+    need(api("/releases/tags/" + TAG, absent=True) is None, "Target release already exists")
+    for page in range(1, 11):
+        releases = api("/releases", {"per_page": 100, "page": page})
+        need(isinstance(releases, list) and all(item.get("tag_name") != TAG for item in releases),
+             "Target release/draft already exists")
+        if len(releases) < 100:
+            return
+    raise RuntimeError("Release listing incomplete; no publication")
+
+
+def unchanged(marker, main):
+    ref = api("/git/ref/heads/main")["object"]
+    need(ref["type"] == "commit" and ref["sha"] == main, "main moved; stop")
+    need(stable_snapshot() == marker["expected_stable"], "Previous stable release changed; stop")
+
+
+def absent_target(marker, main):
+    unchanged(marker, main)
+    need(api("/git/ref/tags/" + TAG, absent=True) is None, "Target tag already exists")
+    no_target_release()
+
+
+def checked_run(run, workflow, branch, head, events):
+    need(isinstance(run, dict) and run["path"] == ".github/workflows/" + workflow and
+         run["head_branch"] == branch and run["head_sha"] == head and run["event"] in events and
+         run["repository"]["full_name"] == REPO and run["head_repository"]["full_name"] == REPO and
+         integer(run["id"]) and integer(run["run_attempt"]), "Unexpected run provenance")
+    return run
+
+
+def successful(run):
+    need(run["status"] == "completed" and run["conclusion"] == "success", "Required run not successful")
+
+
+def job_steps(run, name, steps):
+    data = api(f"/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs", {"per_page": 100})
+    need(data["total_count"] == len(data["jobs"]), "Incomplete job listing")
+    found = [job for job in data["jobs"] if job["name"] == name]
+    need(len(found) == 1, "Required Windows job missing/ambiguous")
+    job = found[0]
+    need(job["head_sha"] == run["head_sha"] and job["status"] == "completed" and
+         job["conclusion"] == "success" and "windows-latest" in job["labels"] and
+         "self-hosted" not in job["labels"] and
+         (job.get("runner_group_name") == "GitHub Actions" or
+          (job.get("runner_name") or "").startswith("GitHub Actions")), "Required hosted Windows job failed or skipped")
+    for step in steps:
+        seen = [item for item in job["steps"] if item["name"] == step]
+        need(len(seen) == 1 and seen[0]["status"] == "completed" and seen[0]["conclusion"] == "success",
+             "Required hosted step failed/skipped: " + step)
+
+
+def artifact(run, name):
+    data = api(f"/actions/runs/{run['id']}/artifacts", {"per_page": 100})
+    need(data["total_count"] == len(data["artifacts"]), "Artifact listing incomplete")
+    matches = [item for item in data["artifacts"] if item["name"] == name]
+    need(len(matches) == 1 and matches[0]["expired"] is False and matches[0]["size_in_bytes"] > 0,
+         "Artifact missing/expired/ambiguous: " + name)
+    item = matches[0]
+    origin = item.get("workflow_run") or {}
+    need(origin.get("id") == run["id"] and origin.get("head_sha") == run["head_sha"], "Artifact origin mismatch")
+    attempt = api(f"/actions/runs/{run['id']}/attempts/{run['run_attempt']}")
+    successful(attempt)
+    need(stamp(item["created_at"]) >= stamp(attempt["run_started_at"]), "Artifact predates successful attempt")
+    need(api(f"/actions/runs/{run['id']}")["run_attempt"] == run["run_attempt"], "Run attempt changed")
+    return item
+
+
+def download(run, name, directory, expected, limit=None):
+    item = artifact(run, name)
+    if limit:
+        need(item["size_in_bytes"] <= limit, "Oversized evidence artifact")
+    command("gh", "run", "download", str(run["id"]), "--repo", REPO, "--name", name,
+            "--dir", str(directory), timeout=360)
+    paths = list(Path(directory).iterdir())
+    need({path.name for path in paths} == expected and all(path.is_file() and not path.is_symlink() for path in paths),
+         "Unexpected artifact file set: " + name)
+    need(artifact(run, name)["id"] == item["id"], "Artifact changed during download")
+    return item
+
+
+def native_proof(report):
+    need(report.get("bundled") is True and report.get("standaloneHandoffVerified") is True and
+         report.get("desktopMode") == "hosted-interactive-default" and
+         "failedPhase" not in report and "errorType" not in report, "Hosted native evidence incomplete")
+    checks = report["checks"]
+    need(checks["fresh-nexora-startup"]["normalWindowAndExit"] is True, "Fresh native startup missing")
+    for stage in ("lifecycle", "parent-loss"):
+        for flag in ("authenticatedIframe", "unauthenticatedRejected", "manualOnly", "noTokenInBrowserStorage",
+                     "noSeparateNativeWindow", "ledgerPreserved", "parentCleanup", "standaloneFixtureRead",
+                     "standalonePreferencesApplied", "noRepeatedOnboarding", "sameStandaloneDatabase",
+                     "noMigrationOrReplacement", "freshWebviewProfile"):
+            need(checks[stage].get(flag) is True, f"Native proof missing: {stage}.{flag}")
+    for flag in ("backgroundReuse", "explicitStop", "reopened", "offlineRulesLoaded"):
+        need(checks["lifecycle"].get(flag) is True, "Missing lifecycle proof: " + flag)
+    for flag in ("concurrentWriterRejected", "standaloneRemainedHealthy", "exclusiveLockReleased",
+                 "existingProductionData", "ledgerPreserved"):
+        need(checks["standalone-lock"].get(flag) is True, "Missing standalone-lock proof: " + flag)
+
+
+def verify_integration(marker):
+    run = checked_run(api(f"/actions/runs/{marker['integration_run_id']}"), QA, QA_BRANCH,
+                      marker["integration_source_sha"], {"push", "workflow_dispatch"})
+    successful(run)
+    need(run["run_attempt"] == marker["integration_run_attempt"], "Reviewed integration attempt changed")
+    job_steps(run, "windows", INTEGRATION_STEPS)
+    with tempfile.TemporaryDirectory() as folder:
+        directory = Path(folder)
+        download(run, "nexora-vexora-integration-report", directory,
+                 {"verified-pin.json", "native-report.json"}, 1048576)
+        pin = file_json("packaging/vexora-pin.json", 4096)
+        verified = file_json(directory / "verified-pin.json")
+        need(set(pin) == {"tag", "sha256", "size_bytes", "source_commit"} and
+             all(verified.get(key) == value for key, value in pin.items()) and
+             verified.get("verified_cache") is True and verified.get("rejected_corrupted_cache") is True and
+             verified.get("nexora_source") == marker["integration_source_sha"], "Integrated VEXORA pin mismatch")
+        native_proof(file_json(directory / "native-report.json"))
+    return run
+
+
+def public_json(url, redirect_host=None):
+    # Read-only health check. Never attach GitHub tokens or Google credentials.
+    opener = build_opener(NoRedirect)
+    try:
+        response = opener.open(Request(url, headers={"Accept":"application/json"}), timeout=25)
+    except HTTPError as error:
+        target = error.headers.get("Location", "")
+        parsed = urlsplit(target)
+        need(error.code in (301, 302, 303, 307, 308) and redirect_host is not None and
+             parsed.scheme == "https" and parsed.netloc == redirect_host and
+             parsed.path.startswith("/macros/") and not parsed.fragment, "Unexpected health redirect")
+        response = opener.open(Request(target, headers={"Accept":"application/json"}), timeout=25)
+    with response:
+        data = response.read(65537)
+        need(len(data) <= 65536, "Unexpected health response size")
+        return decode(data.decode("utf-8"))
+
+
+def production_health(marker):
+    endpoint = os.environ.get("NEXORA_CLOUD_ENDPOINT", "").strip()
+    need(re.fullmatch(r"https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec", endpoint) is not None and
+         sha_bytes(endpoint.encode()) == marker["production_review"]["production_endpoint_sha256"],
+         "Configured production Apps Script differs from reviewed endpoint")
+    health = public_json(endpoint, "script.googleusercontent.com")
+    need(all(health.get(key) is True for key in ("ok","initialized","static_locking",
+                                                "google_recovery","owner_routing","ai_profile_grants")),
+         "Production Apps Script migration/Google health not ready")
+    # Own production Worker public route; any offered donation link blocks stable.
+    ai = os.environ.get("NEXORA_AI_ENDPOINT", "").strip()
+    need(re.fullmatch(r"https://nexora-ai\.nexora-shikami\.workers\.dev(?:/ask|/)?", ai) is not None,
+         "Unexpected production AI endpoint")
+    support = public_json("https://nexora-ai.nexora-shikami.workers.dev/supporters")
+    need(isinstance(support, dict) and support.get("providers") == [], "Public donation links are not disabled")
+
+
+def preflight(expected):
+    marker, main, digest = load_gate(expected)
+    absent_target(marker, main)
+    verify_integration(marker)
+    production_health(marker)
+    absent_target(marker, main)
+    return marker, main, digest
+
+
+def asset_state(directory):
+    directory = Path(directory)
+    # dist may also include temporary build files; only exact public assets
+    # are selected here. Downloaded candidate must contain precisely these 8.
+    return {name: {"sha256": sha_file(directory / name), "size": (directory / name).stat().st_size}
+            for name in sorted(ASSETS)}
+
+
+def evidence(expected, directory, report, binary_hash_file, output):
+    marker, main, digest = load_gate(expected)
+    absent_target(marker, main)
+    native_proof(file_json(report))
+    run_id = int(os.environ["GITHUB_RUN_ID"])
+    attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+    need(integer(run_id) and integer(attempt), "Missing stable candidate run context")
+    assets = asset_state(directory)
+    native_binary = Path(binary_hash_file).read_text(encoding="utf-8-sig").strip().lower()
+    need(sha(native_binary, 64) and native_binary == assets["Nexora.exe"]["sha256"],
+         "Native-tested executable differs from signed candidate")
+    result = {"schema": 1, "version": VERSION, "source_sha": main, "run_id": run_id,
+              "run_attempt": attempt, "marker_sha256": digest, "integration_run_id": marker["integration_run_id"],
+              "native_report_sha256": sha_file(Path(report)), "native_binary_sha256": native_binary,
+              "pin_sha256": sha_bytes(canonical(file_json("packaging/vexora-pin.json", 4096))), "assets": assets}
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+
+
+def validate_evidence(proof, run, marker, main, digest, native_hash):
+    need(isinstance(proof, dict) and set(proof) ==
+         {"schema", "version", "source_sha", "run_id", "run_attempt", "marker_sha256",
+          "integration_run_id", "native_report_sha256", "native_binary_sha256", "pin_sha256", "assets"} and
+         type(proof["schema"]) is int and proof["schema"] == 1 and proof["version"] == VERSION and
+         proof["source_sha"] == main and proof["run_id"] == run["id"] and
+         proof["run_attempt"] == run["run_attempt"] and proof["marker_sha256"] == digest and
+         proof["integration_run_id"] == marker["integration_run_id"] and
+         proof["native_report_sha256"] == native_hash and
+         proof["pin_sha256"] == sha_bytes(canonical(file_json("packaging/vexora-pin.json", 4096))), "Signed stable proof mismatch")
+    assets = proof["assets"]
+    need(isinstance(assets, dict) and set(assets) == ASSETS and
+         all(isinstance(item, dict) and set(item) == {"sha256", "size"} and
+             sha(item["sha256"], 64) and integer(item["size"]) for item in assets.values()) and
+         proof["native_binary_sha256"] == assets["Nexora.exe"]["sha256"], "Signed asset evidence mismatch")
+    return assets
+
+
+def verify_candidate(run_id, marker, main, digest, directory=None):
+    need(integer(run_id), "Invalid signed run ID")
+    run = checked_run(api(f"/actions/runs/{run_id}"), RELEASE, "main", main, {"workflow_dispatch"})
+    successful(run)
+    need([item["id"] for item in runs(RELEASE, main)] == [run_id], "Multiple/ambiguous signed candidate runs")
+    job_steps(run, "build", SIGNED_STEPS)
+    with tempfile.TemporaryDirectory() as proof_dir, tempfile.TemporaryDirectory() as native_dir:
+        proof_path, native_path = Path(proof_dir), Path(native_dir)
+        download(run, "stable-release-candidate-proof", proof_path, {"stable-candidate-proof.json"}, 1048576)
+        download(run, "vexora-native-lifecycle-report", native_path, {"native-report.json"}, 1048576)
+        native = native_path / "native-report.json"
+        native_proof(file_json(native))
+        assets = validate_evidence(file_json(proof_path / "stable-candidate-proof.json"), run, marker,
+                                   main, digest, sha_file(native))
+    item = artifact(run, "signed-stable-candidate")
+    if directory is not None:
+        directory = Path(directory)
+        if not directory.exists():
+            directory.mkdir(parents=True)
+        need(directory.is_dir() and not directory.is_symlink() and not list(directory.iterdir()),
+             "Stable candidate download directory must be empty")
+        downloaded = download(run, "signed-stable-candidate", directory, ASSETS)
+        need(item["id"] == downloaded["id"] and asset_state(directory) == assets, "Candidate artifact bytes mismatch")
+    return run, assets
+
+
+def runs(workflow, main):
+    data = api("/actions/workflows/" + workflow + "/runs",
+               {"event": "workflow_dispatch", "branch": "main", "head_sha": main, "per_page": 100})
+    need(data["total_count"] == len(data["workflow_runs"]), "Incomplete matching run listing")
+    return [checked_run(run, workflow, "main", main, {"workflow_dispatch"}) for run in data["workflow_runs"]]
+
+
+def dispatch(workflow, fields, marker, main):
+    absent_target(marker, main)
+    need(not runs(workflow, main), "Matching dispatch already exists; manual review instead of retry")
+    started = dt.datetime.now(dt.timezone.utc)
+    args = ["gh", "workflow", "run", workflow, "--repo", REPO, "--ref", "main"]
+    for key, value in fields.items():
+        args.extend(["-f", f"{key}={value}"])
+    output = command(*args, timeout=60)  # uncertain dispatch never retried
+    direct = set(re.findall(r"https://github\.com/Sh1kami/NEXORA/actions/runs/([1-9][0-9]*)", output))
+    need(len(direct) <= 1, "Ambiguous dispatch receipt")
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        current = runs(workflow, main)
+        need(len(current) <= 1, "Multiple matching dispatches; manual review")
+        if current:
+            run = current[0]
+            need(stamp(run["created_at"]) >= started - dt.timedelta(seconds=3), "Matching run predates dispatch")
+            need(str(run["id"]) in direct if direct else run["actor"]["login"] == "github-actions[bot]",
+                 "Cannot attribute matching dispatch to stable controller")
+            time.sleep(10)
+            need([item["id"] for item in runs(workflow, main)] == [run["id"]], "Ambiguous dispatch")
+            return run["id"]
+        time.sleep(5)
+    raise RuntimeError("No exact dispatch observed; manual review")
+
+
+def wait_success(run_id, workflow, main, minutes):
+    deadline = time.monotonic() + minutes * 60
+    while time.monotonic() < deadline:
+        run = checked_run(api(f"/actions/runs/{run_id}"), workflow, "main", main, {"workflow_dispatch"})
+        if run["status"] == "completed":
+            successful(run)
+            return run
+        time.sleep(20)
+    raise RuntimeError("Timed out; no automatic retry")
+
+
+def controller():
+    need(os.environ.get("GITHUB_EVENT_NAME") == "push", "Stable controller only accepts the marker push")
+    marker, main, digest = preflight(None)
+    candidate_id = dispatch(RELEASE, {"candidate_channel": "stable", "stable_marker_sha": digest}, marker, main)
+    print(f"Exact unpublished stable candidate run: {candidate_id}", flush=True)
+    candidate = wait_success(candidate_id, RELEASE, main, 95)
+    checked, _ = verify_candidate(candidate_id, marker, main, digest)
+    need(checked["run_attempt"] == candidate["run_attempt"], "Candidate attempt changed")
+    absent_target(marker, main)
+    publish_id = dispatch(PUBLISH, {"run_id": candidate_id, "source_sha": main,
+                                    "stable_marker_sha": digest, "approval": "PUBLISH " + TAG}, marker, main)
+    print(f"Exact guarded stable publisher run: {publish_id}", flush=True)
+    wait_success(publish_id, PUBLISH, main, 35)
+    release = api("/releases/tags/" + TAG)
+    ref = api("/git/ref/tags/" + TAG)["object"]
+    latest = api("/releases/latest")
+    need(ref.get("type") == "commit" and ref.get("sha") == main and
+         release["tag_name"] == TAG and release["draft"] is False and release["prerelease"] is False and
+         latest["id"] == release["id"] and latest["tag_name"] == TAG, "Published stable identity differs")
+    summary(f"Stable publication verified: {TAG}\nExact main: {main}\nIntegration run: {marker['integration_run_id']}"
+            f"\nSigned candidate: {candidate_id}\nPublisher: {publish_id}")
+
+
+def summary(message):
+    print(message, flush=True)
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as out:
+            out.write(message.replace("\n", "\n\n") + "\n")
+
+
+def verify_signed_runtime(directory):
+    # The native verifier only needs the public verification key and normal
+    # OS environment. Never expose the release author's scoped write token,
+    # signing private key or OAuth credential to candidate executables.
+    blocked = {"GH_TOKEN", "GITHUB_TOKEN", "NEXORA_GOOGLE_DESKTOP_SECRET",
+               "NEXORA_UPDATE_SIGNING_KEY", "ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+               "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_RESULTS_URL", "ACTIONS_CACHE_URL"}
+    env = {key: value for key, value in os.environ.items() if key.upper() not in blocked}
+    return command("node", "packaging/verify-release.mjs", str(directory), "--version", VERSION, "--runtime",
+                   timeout=90, env=env)
+
+
+def prepare_publish(expected, source, run_id, approval, directory):
+    need(approval == "PUBLISH " + TAG, "Explicit final stable approval missing")
+    marker, main, digest = preflight(expected)
+    need(source == main, "Publisher source differs")
+    verify_candidate(run_id, marker, main, digest, directory)
+    absent_target(marker, main)
+    verify_signed_runtime(directory)
+    summary(f"Verified exact stable candidate {run_id}; no release/tag created yet.")
+
+
+def target_tag(main):
+    obj = api("/git/ref/tags/" + TAG)["object"]
+    need(obj.get("type") == "commit" and obj.get("sha") == main, "Target tag differs")
+
+
+def rc13_proof(report_path, directory):
+    report = file_json(report_path, 65536)
+    need(isinstance(report, dict) and report.get("status") == "verified" and report.get("version") == VERSION and
+         report.get("old_version") == "0.6.0-rc.13" and
+         report.get("old_tag_sha") == "cf810de4ae5108a7288396476a0f456b3e7f781e" and
+         report.get("old_updater_sha256") == "107a3a2f7c6e96c1e7b0df02ccc69544aaba93615200436effd533a1ec30edf1" and
+         report.get("key_id") == "33b352b0c266a14a5beb08093937f6f06f772e7cccff01ca12a163ffad803b86" and
+         report.get("candidate_manifest_sha256") == sha_file(directory / "update-manifest.json") and
+         report.get("max_file_bytes") == 120000000, "Frozen RC13 updater compatibility proof missing")
+
+
+def publish(expected, source, run_id, approval, directory, compat_report):
+    need(approval == "PUBLISH " + TAG, "Explicit final stable approval missing")
+    marker, main, digest = preflight(expected)
+    need(source == main, "Publisher source differs")
+    run, assets = verify_candidate(run_id, marker, main, digest)
+    directory = Path(directory)
+    files = list(directory.iterdir())
+    need({path.name for path in files} == ASSETS and all(path.is_file() and not path.is_symlink() for path in files)
+         and asset_state(directory) == assets, "Verified candidate bytes changed")
+    rc13_proof(compat_report, directory)
+    verify_signed_runtime(directory)
+    notes = re.split(r"^## ", Path("CHANGELOG.md").read_text(encoding="utf-8"), flags=re.M)
+    note = next((entry.split("\n", 1)[1].strip() for entry in notes if entry.startswith(VERSION + "\n")), None)
+    need(bool(note), "Stable release notes missing")
+    links = "\n".join(f"- [{label}](https://github.com/{REPO}/releases/download/{TAG}/{name})"
+                      for name, label in (("Nexora-Setup.exe", "NEXORA · Windows x64 · Setup"),
+                                          ("Nexora.exe", "NEXORA · Windows x64 · Portable")))
+    production_health(marker)
+    absent_target(marker, main)
+    # First mutation: atomic create-only ref. No tag was created for compilation.
+    created = api("/git/refs", method="POST", body={"ref": "refs/tags/"+TAG, "sha": main})
+    need(created["ref"] == "refs/tags/"+TAG, "Unexpected created tag")
+    target_tag(main)
+    unchanged(marker, main)
+    no_target_release()
+    release = api("/releases", method="POST",
+                  body={"tag_name": TAG, "target_commitish": main, "name": "NEXORA 0.6.0 · Windows x64",
+                        "body": "### Скачать для Windows x64\n\n"+links+"\n\n"+note,
+                        "draft": True, "prerelease": False, "make_latest": "false"})
+    need(integer(release.get("id")) and release["tag_name"] == TAG and release["draft"] is True and
+         release["prerelease"] is False and release["assets"] == [], "Unexpected newly created draft")
+    release_id = release["id"]
+    upload = release["upload_url"].split("{", 1)[0]
+    need(urlsplit(upload).path == f"/repos/{REPO}/releases/{release_id}/assets", "Draft upload URL mismatch")
+    for name, expected_asset in assets.items():
+        payload = (directory/name).read_bytes()
+        need(len(payload) == expected_asset["size"] and sha_bytes(payload) == expected_asset["sha256"],
+             "Asset changed before upload")
+        item = api("", {"name": name}, method="POST", body=payload, upload_url=upload)
+        need(item["name"] == name and item["size"] == expected_asset["size"] and
+             item.get("digest") == "sha256:"+expected_asset["sha256"] and item.get("state") == "uploaded",
+             "Uploaded asset digest missing or different; keep draft")
+    draft = api(f"/releases/{release_id}")
+    need(draft["tag_name"] == TAG and draft["draft"] is True and draft["prerelease"] is False and
+         len(draft["assets"]) == len(ASSETS) and {a["name"] for a in draft["assets"]} == ASSETS and
+         all(a.get("digest") == "sha256:"+assets[a["name"]]["sha256"] and a["size"] == assets[a["name"]]["size"]
+             and a.get("state") == "uploaded" for a in draft["assets"]), "Draft assets incomplete")
+    # Recheck source, previous stable, tag and exact candidate after all uploads.
+    production_health(marker)
+    unchanged(marker, main)
+    target_tag(main)
+    need(api(f"/actions/runs/{run_id}")["run_attempt"] == run["run_attempt"], "Candidate re-run during upload")
+    final = api(f"/releases/{release_id}", method="PATCH",
+                body={"draft": False, "prerelease": False, "make_latest": "true"})
+    latest = api("/releases/latest")
+    need(final["id"] == release_id and final["tag_name"] == TAG and final["draft"] is False and
+         final["prerelease"] is False and latest["id"] == release_id and latest["tag_name"] == TAG,
+         "Published release verification failed; manual review")
+    target_tag(main)
+    summary(f"Published verified stable {TAG}\nSource: {main}\nCandidate run: {run_id}")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="mode", required=True)
+    sub.add_parser("snapshot-stable")  # read-only marker input
+    sub.add_parser("controller")  # the sole marker-push controller
+    pre = sub.add_parser("preflight")
+    pre.add_argument("--marker-sha", required=True)
+    ev = sub.add_parser("evidence")
+    ev.add_argument("--marker-sha", required=True)
+    ev.add_argument("--directory", required=True)
+    ev.add_argument("--report", required=True)
+    ev.add_argument("--native-binary-hash", required=True)
+    ev.add_argument("--output", required=True)
+    for mode in ("prepare-publish", "publish"):
+        command_parser = sub.add_parser(mode)
+        command_parser.add_argument("--marker-sha", required=True)
+        command_parser.add_argument("--source", required=True)
+        command_parser.add_argument("--run-id", type=int, required=True)
+        command_parser.add_argument("--approval", required=True)
+        command_parser.add_argument("--directory", required=True)
+        if mode == "publish":
+            command_parser.add_argument("--compat-report", required=True)
+    args = parser.parse_args()
+    if args.mode == "snapshot-stable":
+        print(json.dumps(stable_snapshot(), indent=2))
+    elif args.mode == "controller":
+        controller()
+    elif args.mode == "preflight":
+        preflight(args.marker_sha)
+        summary("Stable marker, exact integration evidence and previous stable verified.")
+    elif args.mode == "evidence":
+        evidence(args.marker_sha, args.directory, args.report, args.native_binary_hash, args.output)
+    else:
+        if args.mode == "prepare-publish":
+            prepare_publish(args.marker_sha, args.source, args.run_id, args.approval, args.directory)
+        else:
+            publish(args.marker_sha, args.source, args.run_id, args.approval, args.directory, args.compat_report)
+
+
+if __name__ == "__main__":
+    main()

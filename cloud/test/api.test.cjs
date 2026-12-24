@@ -85,9 +85,13 @@ function fixture(options = {}) {
       assert.equal(proof,'nexora-google-v1');
       assert.equal(hash,createHash('sha256').update(settings.payload).digest('hex'));
       assert.equal(mac,createHmac('sha256',properties.get('NEXORA_AI_GRANT_KEY')).update([proof,expiry,hash].join('.')).digest('hex'));
-      const subject=options.googleSubjects?.[JSON.parse(settings.payload).token];
-      options.onGoogleVerify?.(scriptLocked);
-      return {getResponseCode:()=>subject?200:401,getContentText:()=>JSON.stringify({subject,expires:Math.floor(Date.now()/1000)+300})};
+      const identityRequest=JSON.parse(settings.payload);
+      const subject=options.googleSubjects?.[identityRequest.token];
+      options.onGoogleVerify?.(scriptLocked,identityRequest);
+      const expires=options.googleExpires??Math.floor(Date.now()/1000)+300;
+      return {getResponseCode:()=>subject?200:401,getContentText:()=>JSON.stringify({
+        subject,expires,...(identityRequest.strict===true&&!options.oldGoogleVerifier?{strict:true}:{})
+      })};
     }},
     ScriptApp:{getOAuthToken:()=>'fixture-token'},
     DriveApp: { createFolder: () => folder, getFolderById: () => folder,
@@ -959,4 +963,145 @@ test('turning off new static claims does not unlock a previously confirmed ID',(
   assert.equal(call('authenticate',alice).static_identity.static_id,'55');
   assert.equal(call('public_static',{...alice,static_id:null}).error,'static_id_locked');
   assert.equal(call('public_static',{...alice,static_id:'56'}).error,'static_id_locked');
+});
+
+
+test('verified Google can recover a revoked backup key without changing owner, static claim or private records',()=>{
+  const token='recoveryheader.recoverypayloadvalid.recoverysig',other='recoveryheader.recoverypayloadother.recoverysig';
+  const call=fixture({googleSubjects:{[token]:'1'.repeat(64),[other]:'2'.repeat(64)}});
+  call.properties.set('NEXORA_AI_GRANT_KEY','f'.repeat(64));
+  const owner=call('register',{...alice,google_token:token,static_id:'9876',static_confirmed:true}).owner;
+  const current='c'.repeat(64),recovered='d'.repeat(64);
+  const previous={...alice,owner,google_token:token};
+  const batch=randomUUID(),account=randomUUID();
+  assert.ok(call('push',{...previous,batch,changes:[{entity:'accounts',id:account,base:0,deleted:false,data:{server:'Alpha',name:'QA synthetic',available:true}}]}).ok);
+  assert.ok(call('rotate_key',{...previous,next_secret:current}).ok);
+  assert.equal(call('authenticate',previous).error,'unauthorized'); // stale saved backup key
+  assert.equal(call('google_recover',{nickname:'google-recovery',secret:recovered,google_token:other}).error,'google_profile_missing');
+  assert.equal(call('google_recover',{nickname:'google-recovery',secret:recovered}).error,'google_required');
+  assert.equal(call('authenticate',{...previous,secret:current}).owner,owner); // wrong Google never rotated it
+  const identity=call('google_recover',{nickname:'google-recovery',secret:recovered,google_token:token});
+  assert.ok(identity.ok);assert.equal(identity.owner,owner);assert.equal(identity.static_identity.static_id,'9876');
+  assert.equal(call('authenticate',{...previous,secret:current}).error,'unauthorized');
+  const pulled=call('pull',{...previous,secret:recovered,after:0});assert.ok(pulled.ok);
+  assert.ok(JSON.stringify(pulled).includes(account));
+});
+
+// Synthetic owner configuration only; never use a real profile or Google token.
+test('admin launch status is independent of cosmetics and requires current exact verified linked profile',()=>{
+  const tokenA='adminheader.ownerpayload.adminsignature',tokenB='adminheader.otherpayload.adminsignature';
+  const subjectA='1'.repeat(64),subjectB='2'.repeat(64);
+  const options={googleSubjects:{[tokenA]:subjectA,[tokenB]:subjectB}};
+  const call=fixture(options),denied={ok:true,authorized:false};
+  call.properties.set('NEXORA_AI_GRANT_KEY','f'.repeat(64));
+  const a=call('register',{...alice,google_token:tokenA}),b=call('register',{...bob,google_token:tokenB});
+  const auth={...alice,owner:a.owner,google_token:tokenA};
+  call.properties.set('NEXORA_OWNER_PROFILE_ID',a.owner);
+  call.properties.set('NEXORA_OWNER_GOOGLE_SUBJECT_HASH',subjectA);
+  assert.deepEqual(call('admin_panel_status',{...auth,cosmetics:{owner:true},admin:true}),denied);
+  call.properties.set('NEXORA_ADMIN_PANEL_ENABLED','1');
+  call.properties.set('NEXORA_ADMIN_PROFILE_ID',a.owner);
+  call.properties.set('NEXORA_ADMIN_GOOGLE_SUBJECT_HASH',subjectB);
+  assert.deepEqual(call('admin_panel_status',auth),denied);
+  call.properties.set('NEXORA_ADMIN_GOOGLE_SUBJECT_HASH',subjectA);
+  assert.deepEqual(call('admin_panel_status',{...bob,owner:b.owner,google_token:tokenB,ownerVerified:true}),denied);
+  assert.deepEqual(call('admin_panel_status',{...auth,google_token:tokenB}),denied);
+  assert.deepEqual(call('admin_panel_status',{...auth,secret:bob.secret}),denied);
+  let fresh=0;
+  options.onGoogleVerify=(locked,input)=>{assert.equal(locked,false);assert.equal(input.strict,true);fresh++;};
+  assert.deepEqual(call('admin_panel_status',auth),{ok:true,authorized:true});
+  assert.equal(fresh,1); // registration cached the token, admin bypassed cache.
+  delete options.googleSubjects[tokenA];
+  assert.deepEqual(call('admin_panel_status',auth),denied);
+  assert.equal(fresh,2);
+  options.googleSubjects[tokenA]=subjectA;
+  options.oldGoogleVerifier=true;
+  assert.deepEqual(call('admin_panel_status',auth),denied);
+  options.oldGoogleVerifier=false;
+  options.googleExpires=Math.floor(Date.now()/1000)-1;
+  assert.deepEqual(call('admin_panel_status',auth),denied);
+});
+
+test('admin status and issuance recheck owner configuration, google key, profile secret and subject after verification',()=>{
+  const token='adminheader.ownerpayload.adminsignature',subject='3'.repeat(64);
+  const options={googleSubjects:{[token]:subject}};
+  const call=fixture(options);
+  call.properties.set('NEXORA_AI_GRANT_KEY','f'.repeat(64));
+  const owner=call('register',{...alice,google_token:token}).owner;
+  const auth={...alice,owner,google_token:token};
+  call.properties.set('NEXORA_ADMIN_PANEL_ENABLED','1');
+  call.properties.set('NEXORA_ADMIN_PROFILE_ID',owner);
+  call.properties.set('NEXORA_ADMIN_GOOGLE_SUBJECT_HASH',subject);
+  const users=call.context.SpreadsheetApp.openById('private-test-id').getSheetByName('Users');
+  const denied={ok:true,authorized:false};
+  const changes=[
+    [()=>call.properties.set('NEXORA_ADMIN_PANEL_ENABLED','0'),()=>call.properties.set('NEXORA_ADMIN_PANEL_ENABLED','1')],
+    [()=>call.properties.set('NEXORA_ADMIN_GOOGLE_SUBJECT_HASH','4'.repeat(64)),()=>call.properties.set('NEXORA_ADMIN_GOOGLE_SUBJECT_HASH',subject)],
+    [()=>call.properties.set('NEXORA_AI_GRANT_KEY','5'.repeat(64)),()=>call.properties.set('NEXORA_AI_GRANT_KEY','f'.repeat(64))],
+    [()=>users.getRange(2,5,1,1).setValue('sha256:'+createHash('sha256').update(bob.secret).digest('hex')),
+     ()=>users.getRange(2,5,1,1).setValue('sha256:'+createHash('sha256').update(alice.secret).digest('hex'))],
+    [()=>users.getRange(2,6,1,1).setValue('4'.repeat(64)),()=>users.getRange(2,6,1,1).setValue(subject)]
+  ];
+  for(const [change,restore] of changes){
+    options.onGoogleVerify=locked=>{assert.equal(locked,false);change();};
+    assert.deepEqual(call('admin_panel_status',auth),denied);
+    restore();
+  }
+  options.onGoogleVerify=undefined;
+  assert.deepEqual(call('admin_panel_status',auth),{ok:true,authorized:true});
+  users.appendRow(users.getRange(2,1,1,8).getValues()[0]);
+  assert.deepEqual(call('admin_panel_status',auth),denied); // duplicate DB identity is a failure
+});
+
+test('private console session is separately opted in, exact signed scope, bounded by Google expiry, and never leaks identities',async()=>{
+  const token='adminheader.privateconsolepayload.adminsignature',subject='6'.repeat(64);
+  const options={now:Date.now(),googleSubjects:{[token]:subject}};
+  const call=fixture(options),key='e'.repeat(64),aiKey='f'.repeat(64);
+  call.properties.set('NEXORA_AI_GRANT_KEY',aiKey);
+  const owner=call('register',{...alice,google_token:token}).owner;
+  const auth={...alice,owner,google_token:token};
+  call.properties.set('NEXORA_ADMIN_PANEL_ENABLED','1');
+  call.properties.set('NEXORA_ADMIN_PROFILE_ID',owner);
+  call.properties.set('NEXORA_ADMIN_GOOGLE_SUBJECT_HASH',subject);
+  assert.deepEqual(call('admin_panel_status',auth),{ok:true,authorized:true});
+  assert.deepEqual(call('admin_panel_session',auth),{ok:false,error:'unauthorized'});
+  call.properties.set('NEXORA_ADMIN_SESSION_ENABLED','1');
+  for(const reused of [aiKey,alice.secret]){
+    call.properties.set('NEXORA_ADMIN_SESSION_KEY',reused);
+    assert.deepEqual(call('admin_panel_session',auth),{ok:false,error:'unauthorized'});
+  }
+  call.properties.set('NEXORA_ADMIN_SESSION_KEY',key);
+  options.googleExpires=Math.floor(options.now/1000)+45;
+  const session=call('admin_panel_session',{...auth,scope:'admin-all',admin:true});
+  assert.equal(session.ok,true);
+  assert.equal(session.scope,'supporters-read');
+  const [domain,scope,iat,exp,id,mac]=session.token.split('.');
+  assert.equal(domain,'nexora-admin-v1');assert.equal(scope,'supporters-read');
+  assert.equal(+iat,Math.floor(options.now/1000));assert.equal(+exp,options.googleExpires);
+  assert.equal(mac,createHmac('sha256',key).update([domain,scope,iat,exp,id,owner,subject].join('.')).digest('hex'));
+  assert.equal(session.expires,+exp);
+  const {verifyAdminSession}=await import('../worker/admin-sessions.mjs');
+  assert.deepEqual(await verifyAdminSession(session.token,{
+    NEXORA_ADMIN_PANEL_ENABLED:'1',NEXORA_ADMIN_SESSION_ENABLED:'1',NEXORA_ADMIN_PROFILE_ID:owner,
+    NEXORA_ADMIN_GOOGLE_SUBJECT_HASH:subject,NEXORA_ADMIN_SESSION_KEY:key,NEXORA_AI_GRANT_KEY:aiKey
+  },+iat),{id,scope:'supporters-read',issued:+iat,expires:+exp});
+  for(const secret of [key,aiKey,alice.secret,owner,subject,token])assert.ok(!JSON.stringify(session).includes(secret));
+  assert.deepEqual(call('admin_panel_status',auth),{ok:true,authorized:true});
+  options.onGoogleVerify=()=>call.properties.set('NEXORA_ADMIN_SESSION_ENABLED','0');
+  assert.deepEqual(call('admin_panel_session',auth),{ok:false,error:'unauthorized'});
+});
+
+test('unlinked and hidden QA profiles cannot authorize admin launch even with exact-looking admin allowlist',()=>{
+  const token='adminheader.hiddenqaprofile.adminsignature',subject='9'.repeat(64);
+  const call=fixture({googleSubjects:{[token]:subject}});
+  call.properties.set('NEXORA_AI_GRANT_KEY','f'.repeat(64));
+  const legacy=call('register',alice);
+  const qaAuth={nickname:'NEXORA_QA_admin',server:'Alpha',secret:'c'.repeat(64),google_token:token};
+  const qa=call('register',qaAuth);
+  call.properties.set('NEXORA_ADMIN_PANEL_ENABLED','1');
+  call.properties.set('NEXORA_ADMIN_GOOGLE_SUBJECT_HASH',subject);
+  for(const auth of [{...alice,owner:legacy.owner,google_token:token},{...qaAuth,owner:qa.owner}]){
+    call.properties.set('NEXORA_ADMIN_PROFILE_ID',auth.owner);
+    assert.deepEqual(call('admin_panel_status',auth),{ok:true,authorized:false});
+  }
 });

@@ -2,6 +2,8 @@
   import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Archive, Boxes, ChevronLeft, ChevronRight, Clock, Filter, Image, MoreHorizontal, Plus, RefreshCw, Search, Target, Trophy, UserRound, Wallet } from 'lucide-svelte';
   import { api, amount, date, duration, kinds, message, money, net, progress, servers, signed, type Day, type Farm, type Money, type Row, type Workspace } from './api';
   import * as forms from './forms';
+  import {canCapture, farmText, farmJobGuidance, hasResourceCounters} from './farm-mode';
+  import FarmResources from './FarmResources.svelte';
   import type { FormSpec } from './forms';
   import Chart from './Chart.svelte';
   import { type ChartMetric } from './chart';
@@ -19,6 +21,22 @@
   let {page,w,locale,open,run,revision}:{page:string;w:Workspace;locale:Locale;open:(spec:FormSpec)=>void;run:(name:string,data?:Record<string,unknown>)=>Promise<void>;revision:number}=$props();
   const t=(key:string)=>tr(locale,key);
   const ui=(text:string)=>uiText(locale,text);
+  let captureSession=$state('');
+  let resourceIndex=$state<Set<string>>(new Set());
+  function resourcesChanged(id:string,hasItems:boolean){
+    const next=new Set(resourceIndex);
+    if(hasItems)next.add(id);else next.delete(id);
+    resourceIndex=next;
+  }
+  $effect(()=>{
+    if(page!=='farm')return;
+    const _revision=revision;const _server=w.server;
+    let current=true;
+    void api.farmCapture<{session:string;hasItems:boolean}[]>('resources-index')
+      .then(rows=>{if(current&&Array.isArray(rows))resourceIndex=new Set(rows.filter(row=>row.hasItems).map(row=>row.session));})
+      .catch(()=>{/* Eligible active jobs can still load/retry counters independently. */});
+    return ()=>{current=false;};
+  });
   let search=$state('');
   let sort=$state('newest');
   let jobReport=$derived.by(()=>{
@@ -215,7 +233,7 @@
     {:else}{@render empty(Boxes,ui("Индивидуальных сделок пока нет"),ui("Записывай покупки и продажи в журнале."))}{/each}
   {/if}
 {:else if page==='farm'}
-  {@render heading(ui("Фарм"),ui("Зарабатывай, а NEXORA посчитает."))}
+  {@render heading(ui("Фарм"),farmText(locale,'intro'))}
   <div class="actions page-actions"><button class="primary" onclick={()=>open(forms.startFarm(w))}><Plus size={18}/> {ui("Начать сессию")}</button></div>
   {#each w.farm.filter(item=>item.state==='Running'||item.state==='Paused') as item (item.id)}
     <article class="glass card farm-card">
@@ -227,6 +245,16 @@
 
       <p class={item.state==='Running'?'positive':'muted'}><span class="status-dot"></span> {item.state==='Running'?ui("Активная сессия"):ui("На паузе")} · {forms.jobLabel(locale,item.title)}</p>
       <div class="live-numbers"><strong>{duration(item.active_seconds)}</strong><strong class={Number(item.net)<0?'negative':'positive'}>{signed(item.net)}</strong><span>{item.hourly==null?'—':money(item.hourly)+('/'+ui('ч'))}</span></div>
+      <div class="farm-job-mode"><span class="pill" class:accent={canCapture(item.title)}>{farmText(locale,!canCapture(item.title)?'manual':item.id===captureSession&&item.state==='Running'?'active':'available')}</span>
+        <p class="muted">{farmJobGuidance(locale,item.title)}</p></div>
+      <div class="actions farm-money-actions">
+        <button class="secondary" onclick={()=>open(forms.farmEntry(w,item,'income'))}><ArrowDownLeft size={16}/> {farmText(locale,'income')}</button>
+        <button class="secondary" onclick={()=>open(forms.farmEntry(w,item,'expense'))}><ArrowUpRight size={16}/> {farmText(locale,'expense')}</button>
+      </div>
+      {#if canCapture(item.title)}<small class="muted">{farmText(locale,'verifyJournal')}</small>{/if}
+      {#if hasResourceCounters(item.title)||resourceIndex.has(item.id)}
+        <FarmResources session={item} {locale} onChanged={resourcesChanged}/>
+      {/if}
       <div class="actions"><button class="secondary" onclick={()=>run('farm-state',{id:item.id,state:item.state==='Running'?1:0})}>{item.state==='Running'?ui("Пауза"):ui("Продолжить")}</button>
         <button class="primary" onclick={()=>open(forms.finishFarm(w,item))}>{ui("Завершить")}</button>
         <button class="secondary" onclick={()=>open(forms.editFarm(item))}>{ui("Изменить")}</button>
@@ -236,7 +264,7 @@
       {/if}
     </article>
   {:else}{@render empty(Clock,ui("Активной сессии нет"),ui("Начни сессию, чтобы видеть время и доход в час."))}{/each}
-  <FarmCapture {w} {locale}/>
+  <FarmCapture {w} {locale} {open} onCaptureSession={id=>captureSession=id}/>
   {#if jobReport.length}<section class="glass card"><h2>{ui('Отчёт по профессиям')}</h2>
     {#each jobReport as [title,row]}<div class="row-detail"><div class="between"><strong>{forms.jobLabel(locale,title)}</strong><strong class:positive={row.income>=row.expense} class:negative={row.income<row.expense}>{signed(row.income-row.expense)}</strong></div>
       <p class="muted">{ui('Сессий')} {row.count} · {duration(row.seconds)} · {ui('Доходы')} {money(row.income)} · {ui('Расходы')} {money(row.expense)}{#if row.seconds>0} · {money((row.income-row.expense)*3600n/BigInt(row.seconds))}/{ui('ч')}{/if}</p></div>{/each}
@@ -244,7 +272,9 @@
   <h2 class="section-title">{ui("Недавние сессии")}</h2>
   {#each w.farm.filter(item=>item.state==='Finished'||item.state==='Cancelled') as item (item.id)}
     <article class="glass card"><div class="between"><strong>{forms.jobLabel(locale,item.title)}</strong><span class="muted">{duration(item.active_seconds)}</span>
-      <div><small class="muted">{ui('Чистая прибыль')}</small><strong class={Number(item.net)<0?'negative':'positive'} style="display:block">{signed(item.net)}</strong></div><button class="icon-button" aria-label={ui("Изменить сессию")} onclick={()=>open(forms.editFarm(item))}><MoreHorizontal size={20}/></button></div><p class="muted">{ui('Доходы')} {money(item.income)} · {ui('Расходы')} {money(item.expense)}</p>{@render tripDetails(item)}</article>
+      <div><small class="muted">{ui('Чистая прибыль')}</small><strong class={Number(item.net)<0?'negative':'positive'} style="display:block">{signed(item.net)}</strong></div><button class="icon-button" aria-label={ui("Изменить сессию")} onclick={()=>open(forms.editFarm(item))}><MoreHorizontal size={20}/></button></div><p class="muted">{ui('Доходы')} {money(item.income)} · {ui('Расходы')} {money(item.expense)}</p>{@render tripDetails(item)}
+      {#if resourceIndex.has(item.id)}<FarmResources session={item} {locale} historical onChanged={resourcesChanged}/>{/if}
+    </article>
   {:else}<p class="muted">{ui("Завершённые сессии появятся здесь.")}</p>{/each}
 {:else if page==='accounts'}
   {@render heading(ui("Счета"),ui("Все деньги в одном месте."))}

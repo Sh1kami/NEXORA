@@ -177,7 +177,11 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
         {
             return Err("Выберите игровой сервер".into());
         }
-        if enabled && endpoint(ledger)?.is_none() { return Err("Облачный сервис не настроен. Выберите локальный режим или повторите вход позже.".into()); }
+        if enabled {
+            let url=endpoint(ledger)?.ok_or("Облачный сервис не настроен. Выберите локальный режим или повторите вход позже.")?;
+            super::google_drive::ensure_identity_token(ledger)?;
+            ledger.ensure_new_google_profile(&url).map_err(err)?;
+        }
         ledger.confirm_local_static(server,text_at("staticId"),data["staticConfirmed"].as_bool()==Some(true),data["previousStaticId"].as_str()).map_err(err)?;
         let requested = enabled && endpoint(ledger)?.is_some();
         if requested {

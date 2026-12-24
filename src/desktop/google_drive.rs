@@ -232,9 +232,19 @@ fn clear_identity(ledger:&nexora::Ledger)->Result<()> {
 }
 
 pub fn ensure_identity_token(ledger:&nexora::Ledger)->Result<()> {
+    ensure_identity_token_with(ledger,false)
+}
+
+/// Unlike ordinary sync, opening the private console requires a new
+/// Google refresh exchange and fresh server authorization on every launch.
+pub fn refresh_admin_identity_token(ledger:&nexora::Ledger)->Result<()> {
+    ensure_identity_token_with(ledger,true)
+}
+
+fn ensure_identity_token_with(ledger:&nexora::Ledger,force:bool)->Result<()> {
     let stored=setting(ledger,CREDENTIAL)?.filter(|value|!value.is_empty()).ok_or("Войдите в Google в настройках NEXORA")?;
     let expires=setting(ledger,"google_identity_expires")?.and_then(|value|value.parse::<i64>().ok()).unwrap_or(0);
-    if expires>super::now()+30&&setting(ledger,"google_identity_token")?.is_some_and(|value|!value.is_empty()){return Ok(());}
+    if !force&&expires>super::now()+30&&setting(ledger,"google_identity_token")?.is_some_and(|value|!value.is_empty()){return Ok(());}
     let (id,secret)=configuration().ok_or("В этой сборке вход Google не настроен")?;
     let refresh=stored_refresh(&stored)?;
     let client=Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(20)).build().map_err(err)?;
@@ -493,8 +503,29 @@ pub fn delete_linked_copies(ledger: &nexora::Ledger) -> Result<()> {
     Drive { client: &client, token: &token.access_token }.delete_profile_files(owner)
 }
 
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+enum ProfileRecovery { Backup, ConfirmedGoogle }
+
+fn profile_recovery_mode(name:&str,confirmed:Option<bool>)->Result<Option<ProfileRecovery>> {
+    match (name,confirmed) {
+        ("restore",_)=>Ok(Some(ProfileRecovery::Backup)),
+        ("recover-identity",Some(true))=>Ok(Some(ProfileRecovery::ConfirmedGoogle)),
+        ("recover-identity",_)=>Err("Подтвердите обновление ключа профиля и повторный вход на других устройствах".into()),
+        _=>Ok(None),
+    }
+}
+
+// A failed or absent backup must NEVER implicitly select the key-rotating
+// route. An explicit, separately confirmed Google recovery bypasses stale
+// backup files instead of reading them again.
+fn run_profile_recovery<T>(mode:ProfileRecovery, context:&mut T,
+    backup:impl FnOnce(&mut T)->Result<()>, google:impl FnOnce(&mut T)->Result<()>) -> Result<()> {
+    match mode {ProfileRecovery::Backup=>backup(context),ProfileRecovery::ConfirmedGoogle=>google(context)}
+}
+
 #[tauri::command]
-pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, name: String,request_id:Option<String>) -> Result<Value> {
+pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, name: String,request_id:Option<String>,confirmed:Option<bool>) -> Result<Value> {
+    let recovery=profile_recovery_mode(&name,confirmed)?;
     let request=request_id.as_deref().map(Uuid::parse_str).transpose().map_err(err)?;
     if name=="cancel"{
         let id=request.ok_or("Неизвестная попытка входа Google")?;
@@ -505,12 +536,12 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
     }
     let state = state.inner().clone();
     blocking(move || {
-        if !matches!(name.as_str(),"status"|"signin"|"connect"|"disconnect"|"revoke"|"backup"|"backup-linked"|"restore"|"publish-finances"|"pull-finances") { return Err("Неизвестное действие Google Drive".into()); }
+        if !matches!(name.as_str(),"status"|"signin"|"connect"|"disconnect"|"revoke"|"backup"|"backup-linked"|"restore"|"recover-identity"|"publish-finances"|"pull-finances") { return Err("Неизвестное действие Google Drive".into()); }
         let mut ledger = open(&state.path)?;
         if name == "status" { return Ok(json!({"available":configuration().is_some(),"connected":setting(&ledger,CREDENTIAL)?.is_some_and(|value|!value.is_empty())})); }
         let _guard = state.cloud.lock().map_err(err)?;
         check_login(request)?;
-        if name=="restore" { ledger.ensure_empty_cloud().map_err(err)?; }
+        if recovery.is_some() { ledger.ensure_empty_cloud().map_err(err)?; }
         if name == "disconnect" {
             ledger.set_local_setting(CREDENTIAL,"").map_err(err)?;
             clear_identity(&ledger)?;
@@ -568,7 +599,7 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
             return Ok(json!({"connected":true}));
         }
         if let Some(identity)=identity{cache_identity(&ledger,identity)?;}
-        else if matches!(name.as_str(),"connect"|"restore"){return Err("Google не подтвердил личность. Повторите вход.".into());}
+        else if name=="connect"||recovery.is_some(){return Err("Google не подтвердил личность. Повторите вход.".into());}
         let drive = Drive{client:&client,token:&token.access_token};
         if matches!(name.as_str(),"publish-finances"|"pull-finances") {
             let (owner,key)=ledger.drive_finance_key().map_err(err)?;
@@ -620,19 +651,29 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
                     return Err("Сначала войдите в профиль NEXORA".into());
                 }
             }
-            "restore" => {
-                if let Some(id)=drive.file()? {
-                    let data=drive.read(&id)?;
-                    let bytes=STANDARD.decode(&data.data).map_err(|_|"Повреждённая копия NEXORA")?;
-                    ledger.restore_cloud_recovery_bytes(&bytes,&data.code).map_err(err)?;
-                } else {
-                    let endpoint=super::endpoint(&ledger)?.ok_or("Облачный сервис не настроен")?;
-                    ledger.restore_google_profile(&endpoint).map_err(err)?;
-                    let owner=ledger.cloud_profile().map_err(err)?.and_then(|p|p.owner).ok_or("Профиль не восстановлен")?;
-                    let (data,code)=ledger.verified_cloud_recovery_bytes().map_err(err)?;
-                    // The authenticated profile exists even if Drive temporarily refuses the backup.
-                    let _=drive.write(&Recovery{owner,code:code.to_string(),data:STANDARD.encode(data)});
-                }
+            "restore" | "recover-identity" => {
+                let mode=recovery.ok_or("Неизвестный режим восстановления")?;
+                // Recheck immediately before the actual operation, not just
+                // before OAuth. No local profile or records can be replaced.
+                ledger.ensure_empty_cloud().map_err(err)?;
+                run_profile_recovery(mode,&mut ledger,
+                    |ledger| {
+                        let id=drive.file()?.ok_or("Сохранённая копия ключа не найдена. Выберите явное восстановление через Google с обновлением ключа.")?;
+                        let data=drive.read(&id)?;
+                        let bytes=STANDARD.decode(&data.data).map_err(|_|"Повреждённая копия NEXORA")?;
+                        ledger.restore_cloud_recovery_bytes(&bytes,&data.code).map_err(err)
+                    },
+                    |ledger| {
+                        let endpoint=super::endpoint(ledger)?.ok_or("Облачный сервис не настроен")?;
+                        ledger.restore_google_profile(&endpoint).map_err(err)?;
+                        // Once the verified Google account has restored its own
+                        // profile, backup refresh is best effort, never a
+                        // reason to report a successful new key as a failure.
+                        if let (Ok(Some(profile)),Ok((data,code)))=(ledger.cloud_profile(),ledger.verified_cloud_recovery_bytes()) {
+                            if let Some(owner)=profile.owner {let _=drive.write(&Recovery{owner,code:code.to_string(),data:STANDARD.encode(data)});}
+                        }
+                        Ok(())
+                    })?;
                 ledger.set_local_setting("cloud_disabled","0").map_err(err)?;
                 let _ = ledger.sync_once();
             }
@@ -693,4 +734,21 @@ fn cancelled_google_attempt_does_not_start_oauth_or_cancel_next_attempt(){
     assert!(check_login(Some(request)).is_err());
     assert!(authorize(&Client::new(),"unused","unused",Some(request)).is_err());
     assert!(check_login(Some(Uuid::new_v4())).is_ok());
+}
+
+#[cfg(test)]
+mod profile_recovery_tests {
+    use super::*;
+    #[test]
+    fn stale_backup_failure_never_rotates_and_explicit_confirmed_recovery_bypasses_backup() {
+        let mode=profile_recovery_mode("restore",None).unwrap().unwrap();
+        let mut calls=Vec::new();
+        let result=run_profile_recovery(mode,&mut calls,|calls|{calls.push("stale_backup_exists");Err("old key rejected".into())},|calls|{calls.push("rotated");Ok(())});
+        assert!(result.is_err());assert_eq!(calls,vec!["stale_backup_exists"]);
+        assert!(profile_recovery_mode("recover-identity",None).is_err());
+        assert!(profile_recovery_mode("recover-identity",Some(false)).is_err());
+        let mode=profile_recovery_mode("recover-identity",Some(true)).unwrap().unwrap();
+        let result=run_profile_recovery(mode,&mut calls,|_|panic!("confirmed Google recovery must not reread stale backup"),|calls|{calls.push("verified_google_recovery");Ok(())});
+        assert!(result.is_ok());assert_eq!(calls,vec!["stale_backup_exists","verified_google_recovery"]);
+    }
 }

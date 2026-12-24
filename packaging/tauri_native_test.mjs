@@ -563,6 +563,20 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     const truck=await command('farm_capture',{name:'status',data:{job:'Дальнобойщик'}});
     const taxi=await command('farm_capture',{name:'status',data:{job:'Таксист'}});
     assert.equal(truck.config.delivery,true);assert.equal(taxi.config.delivery,false);assert.equal(taxi.config.interval,7);assert.equal(truck.config.interval,3);
+    assert.equal(truck.capability.report,'truck');
+    assert.equal(taxi.capability.mode,'balance_only');
+    const manual=await command('farm_capture',{name:'status',data:{job:'Рыбак'}});
+    assert.equal(manual.capability.mode,'manual');assert.equal(manual.ready,false);
+    // Preview must reject before hiding the window or reading any pixel.
+    await assert.rejects(command('farm_capture',{name:'preview',data:{job:'Рыбак'}}));
+    await assert.rejects(command('farm_capture',{name:'save',data:{...settings,job:'Рыбак'}}));
+    const hunter=await command('farm_capture',{name:'status',data:{job:'Охотник'}});
+    assert.equal(hunter.capability.report,'hunter');assert.equal(hunter.ready,false);
+    await assert.rejects(command('farm_capture',{name:'save',data:{...settings,job:'Охотник',reportRegion:{x:0,y:0,width:300,height:300}}}));
+    await command('farm_capture',{name:'save',data:{...settings,slots:[],job:'Охотник',reportRegion:{x:0,y:0,width:300,height:300}}});
+    const hunterReport=await command('farm_capture',{name:'status',data:{job:'Охотник'}});
+    assert.equal(hunterReport.config.delivery,false);assert.equal(hunterReport.ready,true);
+
     const chapter=await command('legal',{name:'search',data:{query:'дк 1',scope:'ic'}});
     assert.ok(chapter.some(item=>item.section==='ДК · 1.1')&&chapter.some(item=>item.section==='ДК · 1.2'));
     const exact=await command('assistant',{name:'ask',data:{provider:'local',question:'Может ли госник кафать по ДК 2.2, если я рубил дерево?'}});
