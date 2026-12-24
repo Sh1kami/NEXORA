@@ -167,15 +167,37 @@ class GateTest(unittest.TestCase):
         assets={name:{"sha256":"e"*64,"size":100} for name in gate.ASSETS}
         proof={"schema":1,"version":"0.6.0","source_sha":main,"run_id":42,"run_attempt":3,
                "marker_sha256":digest,"integration_run_id":m["integration_run_id"],
-               "native_report_sha256":"f"*64,"native_binary_sha256":"e"*64,
+               "native_report_sha256":"f"*64,"native_binary_sha256":"e"*64,"user_native_report_sha256":"9"*64,
                "pin_sha256":gate.sha_bytes(gate.canonical(pin)),"assets":assets}
         with patch.object(gate,"file_json",return_value=pin):
-            self.assertEqual(gate.validate_evidence(proof,run,m,main,digest,"f"*64),assets)
+            self.assertEqual(gate.validate_evidence(proof,run,m,main,digest,"f"*64,"9"*64),assets)
             for changed in (dict(proof,run_attempt=2),dict(proof,marker_sha256="1"*64),
                             dict(proof,source_sha="2"*40),dict(proof,native_binary_sha256="3"*64),
-                            dict(proof,native_report_sha256="4"*64),dict(proof,assets={"fake.exe":{"sha256":"e"*64,"size":100}})):
+                            dict(proof,native_report_sha256="4"*64),dict(proof,user_native_report_sha256="5"*64),dict(proof,assets={"fake.exe":{"sha256":"e"*64,"size":100}})):
                 with self.assertRaises(RuntimeError):
-                    gate.validate_evidence(changed,run,m,main,digest,"f"*64)
+                    gate.validate_evidence(changed,run,m,main,digest,"f"*64,"9"*64)
+
+    def test_stable_native_user_report_exact_modes_and_binary(self):
+        from stable_native_user_smoke import MODES, scenario_reply
+        source,binary="a"*40,"b"*64
+        report={"schema":1,"sourceSha":source,"binarySha256":binary,"desktopMode":"hosted-interactive-default",
+                "allPassed":True,"checks":{
+                    mode:{"scenario":dict.fromkeys(fields,True),"cleanNativeExit":True,"dbIntegrity":True,
+                          "noCloudIdentity":True,"freshWebviewProfile":True,"legacyBackupVerified":mode=="upgrade"}
+                    for mode,fields in MODES.items()}}
+        gate.user_native_proof(report,source,binary)
+        with self.assertRaises(RuntimeError): gate.user_native_proof(report,"c"*40,binary)
+        with self.assertRaises(RuntimeError): gate.user_native_proof(report,source,"d"*64)
+        bad=copy.deepcopy(report);del bad["checks"]["resources-reopen"]
+        with self.assertRaises(RuntimeError): gate.user_native_proof(bad,source,binary)
+        bad=copy.deepcopy(report);bad["checks"]["resources-admin"]["scenario"]["adminUnauthorized"]=False
+        with self.assertRaises(RuntimeError): gate.user_native_proof(bad,source,binary)
+        bad=copy.deepcopy(report);bad["checks"]["upgrade"]["legacyBackupVerified"]=False
+        with self.assertRaises(RuntimeError): gate.user_native_proof(bad,source,binary)
+        sample={"mode":"fresh","success":True,"checks":dict.fromkeys(MODES["fresh"],True)}
+        self.assertEqual(scenario_reply(gate.json.dumps(sample),"fresh"),sample["checks"])
+        with self.assertRaises(AssertionError): scenario_reply(gate.json.dumps(sample),"offline")
+        with self.assertRaises(AssertionError): scenario_reply(gate.json.dumps(sample)+"\nextra","fresh")
 
     def test_candidate_runtime_never_receives_publisher_write_token(self):
         with patch.dict(os.environ,{"GH_TOKEN":"synthetic-token","NEXORA_UPDATE_SIGNING_KEY":"synthetic-key",

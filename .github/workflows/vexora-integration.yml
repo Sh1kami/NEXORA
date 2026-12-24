@@ -17,7 +17,7 @@ jobs:
     # The integration branch produces unsigned test candidates, never a release.
     if: github.ref == 'refs/heads/preview/vexora-integration' || github.ref == 'refs/heads/preview/stable-0.6.0'
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
@@ -117,6 +117,14 @@ jobs:
           ./packaging/build.ps1 -SkipInstall -VexoraSidecar $env:VEXORA_VERIFIED_PATH -VexoraSha256 $env:VEXORA_VERIFIED_SHA256
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+      - name: Identify stable integration version
+        id: stable_source
+        run: |
+          $version=(Get-Content ui/package.json -Raw | ConvertFrom-Json).version
+          if ($version -ceq '0.6.0') { 'stable=true' | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 }
+          elseif ($version -match '^\d+\.\d+\.\d+-rc\.\d+$') { 'stable=false' | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 }
+          else { throw 'Unexpected integration release version.' }
+
       - name: Run native NEXORA + embedded VEXORA lifecycle smoke
         env:
           VEXORA_VERIFIED_PATH: ${{ steps.vexora.outputs.path }}
@@ -127,6 +135,29 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $report = Get-Content -LiteralPath target/vexora-integration-qa/native-report.json -Raw | ConvertFrom-Json
           if ($report.bundled -ne $true -or $report.standaloneHandoffVerified -ne $true) { throw 'Standalone handoff evidence missing.' }
+
+      - name: Verify stable native user workflows on Windows
+        if: steps.stable_source.outputs.stable == 'true'
+        env:
+          PYTHONOPTIMIZE: '0'
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          GH_TOKEN: ''
+        run: |
+          python packaging/stable_native_user_smoke.py dist/Nexora.exe target/stable-user-qa/stable-user-native-report.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report=Get-Content -LiteralPath target/stable-user-qa/stable-user-native-report.json -Raw | ConvertFrom-Json
+          if ($report.allPassed -ne $true -or $report.sourceSha -cne $env:GITHUB_SHA -or
+              $report.binarySha256 -cne (Get-FileHash -LiteralPath dist/Nexora.exe -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'Stable native user-flow evidence is missing or mismatched.' }
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.stable_source.outputs.stable == 'true'
+        with:
+          name: nexora-stable-user-native-report
+          path: target/stable-user-qa/stable-user-native-report.json
+          if-no-files-found: ignore
+          retention-days: 7
 
       - uses: actions/upload-artifact@v4
         if: always()

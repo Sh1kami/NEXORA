@@ -150,6 +150,28 @@ jobs:
           path: target/vexora-release-qa/native-report.json
           if-no-files-found: ignore
           retention-days: 7
+      - name: Verify stable native user workflows on Windows
+        if: inputs.candidate_channel == 'stable'
+        shell: pwsh
+        env:
+          PYTHONOPTIMIZE: '0'
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          GH_TOKEN: ''
+        run: |
+          python packaging/stable_native_user_smoke.py dist/Nexora.exe target/stable-user-qa/stable-user-native-report.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report=Get-Content -LiteralPath target/stable-user-qa/stable-user-native-report.json -Raw | ConvertFrom-Json
+          if ($report.allPassed -ne $true -or $report.sourceSha -cne $env:GITHUB_SHA -or
+              $report.binarySha256 -cne (Get-FileHash -LiteralPath dist/Nexora.exe -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'Stable native user-flow evidence is missing or mismatched.' }
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.candidate_channel == 'stable'
+        with:
+          name: nexora-stable-user-native-report
+          path: target/stable-user-qa/stable-user-native-report.json
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Sign the update and distribution checksums
         env:
           NEXORA_UPDATE_SIGNING_KEY: ${{ secrets.NEXORA_UPDATE_SIGNING_KEY }}
@@ -172,7 +194,7 @@ jobs:
           NEXORA_GOOGLE_DESKTOP_SECRET: ''
         shell: pwsh
         run: |
-          python packaging/stable_release_gate.py evidence --marker-sha $env:NEXORA_STABLE_MARKER_SHA --directory dist --report target/vexora-release-qa/native-report.json --native-binary-hash target/vexora-release-qa/native-binary.sha256 --output target/stable-candidate-proof.json
+          python packaging/stable_release_gate.py evidence --marker-sha $env:NEXORA_STABLE_MARKER_SHA --directory dist --report target/vexora-release-qa/native-report.json --native-binary-hash target/vexora-release-qa/native-binary.sha256 --user-report target/stable-user-qa/stable-user-native-report.json --output target/stable-candidate-proof.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: inputs.candidate_channel == 'stable'

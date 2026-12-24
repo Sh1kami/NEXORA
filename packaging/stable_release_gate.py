@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from stable_native_user_smoke import MODES as USER_NATIVE_MODES
 import re
 import subprocess
 import tempfile
@@ -29,12 +30,14 @@ REVIEW_FLAGS = {"google_signin", "google_recovery", "google_cloud_sync", "google
 INTEGRATION_STEPS = ("Prepare and verify the independently pinned VEXORA release asset",
                      "Install and check NEXORA interface", "Test Rust implementation",
                      "Build test package with the explicit SHA-pinned sidecar",
-                     "Run native NEXORA + embedded VEXORA lifecycle smoke")
+                     "Run native NEXORA + embedded VEXORA lifecycle smoke",
+                     "Verify stable native user workflows on Windows")
 SIGNED_STEPS = ("Verify reviewed stable gate before build", "Check release configuration",
                 "Prepare the pinned VEXORA sidecar when integrated", "Build Windows package",
                 "Check interface types", "Check identity cosmetics", "Test Cloudflare Worker",
                 "Test Apps Script cloud contracts", "Test Rust implementation",
                 "Verify packaged NEXORA and standalone VEXORA lifecycle on Windows",
+                "Verify stable native user workflows on Windows",
                 "Sign the update and distribution checksums",
                 "Verify production signature and reject a different signing key",
                 "Bind stable candidate evidence")
@@ -338,6 +341,26 @@ def native_proof(report):
         need(checks["standalone-lock"].get(flag) is True, "Missing standalone-lock proof: " + flag)
 
 
+def user_native_proof(report, source, binary=None):
+    need(isinstance(report, dict) and type(report.get("schema")) is int and report["schema"] == 1 and
+         report.get("sourceSha") == source and sha(report.get("binarySha256"),64) and
+         report.get("desktopMode") == "hosted-interactive-default" and report.get("allPassed") is True and
+         "failedPhase" not in report and "errorType" not in report, "Stable native user-flow report incomplete")
+    if binary is not None:
+        need(report["binarySha256"] == binary, "Stable native user-flow binary mismatch")
+    results = report.get("checks")
+    need(isinstance(results,dict) and set(results) == set(USER_NATIVE_MODES), "Required stable native scenario missing")
+    for mode, fields in USER_NATIVE_MODES.items():
+        value=results[mode]
+        need(isinstance(value,dict) and set(value)=={"scenario","cleanNativeExit","dbIntegrity",
+             "noCloudIdentity","freshWebviewProfile","legacyBackupVerified"} and
+             all(value.get(key) is True for key in ("cleanNativeExit","dbIntegrity","noCloudIdentity","freshWebviewProfile")) and
+             value.get("legacyBackupVerified") is (mode=="upgrade") and
+             isinstance(value.get("scenario"),dict) and set(value["scenario"])==fields and
+             all(flag is True for flag in value["scenario"].values()),
+             "Stable native scenario proof failed: "+mode)
+
+
 def verify_integration(marker):
     run = checked_run(api(f"/actions/runs/{marker['integration_run_id']}"), QA, QA_BRANCH,
                       marker["integration_source_sha"], {"push", "workflow_dispatch"})
@@ -355,6 +378,10 @@ def verify_integration(marker):
              verified.get("verified_cache") is True and verified.get("rejected_corrupted_cache") is True and
              verified.get("nexora_source") == marker["integration_source_sha"], "Integrated VEXORA pin mismatch")
         native_proof(file_json(directory / "native-report.json"))
+    with tempfile.TemporaryDirectory() as user_dir:
+        user_path=Path(user_dir)
+        download(run,"nexora-stable-user-native-report",user_path,{"stable-user-native-report.json"},1048576)
+        user_native_proof(file_json(user_path/"stable-user-native-report.json"),marker["integration_source_sha"])
     return run
 
 
@@ -410,7 +437,7 @@ def asset_state(directory):
             for name in sorted(ASSETS)}
 
 
-def evidence(expected, directory, report, binary_hash_file, output):
+def evidence(expected, directory, report, binary_hash_file, output, user_report):
     marker, main, digest = load_gate(expected)
     absent_target(marker, main)
     native_proof(file_json(report))
@@ -421,24 +448,26 @@ def evidence(expected, directory, report, binary_hash_file, output):
     native_binary = Path(binary_hash_file).read_text(encoding="utf-8-sig").strip().lower()
     need(sha(native_binary, 64) and native_binary == assets["Nexora.exe"]["sha256"],
          "Native-tested executable differs from signed candidate")
+    user_native_proof(file_json(user_report),main,native_binary)
     result = {"schema": 1, "version": VERSION, "source_sha": main, "run_id": run_id,
               "run_attempt": attempt, "marker_sha256": digest, "integration_run_id": marker["integration_run_id"],
               "native_report_sha256": sha_file(Path(report)), "native_binary_sha256": native_binary,
+              "user_native_report_sha256": sha_file(Path(user_report)),
               "pin_sha256": sha_bytes(canonical(file_json("packaging/vexora-pin.json", 4096))), "assets": assets}
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
 
 
-def validate_evidence(proof, run, marker, main, digest, native_hash):
+def validate_evidence(proof, run, marker, main, digest, native_hash, user_hash):
     need(isinstance(proof, dict) and set(proof) ==
          {"schema", "version", "source_sha", "run_id", "run_attempt", "marker_sha256",
-          "integration_run_id", "native_report_sha256", "native_binary_sha256", "pin_sha256", "assets"} and
+          "integration_run_id", "native_report_sha256", "native_binary_sha256", "user_native_report_sha256", "pin_sha256", "assets"} and
          type(proof["schema"]) is int and proof["schema"] == 1 and proof["version"] == VERSION and
          proof["source_sha"] == main and proof["run_id"] == run["id"] and
          proof["run_attempt"] == run["run_attempt"] and proof["marker_sha256"] == digest and
          proof["integration_run_id"] == marker["integration_run_id"] and
-         proof["native_report_sha256"] == native_hash and
+         proof["native_report_sha256"] == native_hash and proof["user_native_report_sha256"] == user_hash and
          proof["pin_sha256"] == sha_bytes(canonical(file_json("packaging/vexora-pin.json", 4096))), "Signed stable proof mismatch")
     assets = proof["assets"]
     need(isinstance(assets, dict) and set(assets) == ASSETS and
@@ -454,14 +483,17 @@ def verify_candidate(run_id, marker, main, digest, directory=None):
     successful(run)
     need([item["id"] for item in runs(RELEASE, main)] == [run_id], "Multiple/ambiguous signed candidate runs")
     job_steps(run, "build", SIGNED_STEPS)
-    with tempfile.TemporaryDirectory() as proof_dir, tempfile.TemporaryDirectory() as native_dir:
-        proof_path, native_path = Path(proof_dir), Path(native_dir)
+    with tempfile.TemporaryDirectory() as proof_dir, tempfile.TemporaryDirectory() as native_dir, tempfile.TemporaryDirectory() as user_dir:
+        proof_path, native_path, user_path = Path(proof_dir), Path(native_dir), Path(user_dir)
         download(run, "stable-release-candidate-proof", proof_path, {"stable-candidate-proof.json"}, 1048576)
         download(run, "vexora-native-lifecycle-report", native_path, {"native-report.json"}, 1048576)
         native = native_path / "native-report.json"
         native_proof(file_json(native))
+        download(run,"nexora-stable-user-native-report",user_path,{"stable-user-native-report.json"},1048576)
+        user=user_path/"stable-user-native-report.json"
         assets = validate_evidence(file_json(proof_path / "stable-candidate-proof.json"), run, marker,
-                                   main, digest, sha_file(native))
+                                   main, digest, sha_file(native),sha_file(user))
+        user_native_proof(file_json(user),main,assets["Nexora.exe"]["sha256"])
     item = artifact(run, "signed-stable-candidate")
     if directory is not None:
         directory = Path(directory)
@@ -661,6 +693,7 @@ def main():
     ev.add_argument("--directory", required=True)
     ev.add_argument("--report", required=True)
     ev.add_argument("--native-binary-hash", required=True)
+    ev.add_argument("--user-report", required=True)
     ev.add_argument("--output", required=True)
     for mode in ("prepare-publish", "publish"):
         command_parser = sub.add_parser(mode)
@@ -680,7 +713,7 @@ def main():
         preflight(args.marker_sha)
         summary("Stable marker, exact integration evidence and previous stable verified.")
     elif args.mode == "evidence":
-        evidence(args.marker_sha, args.directory, args.report, args.native_binary_hash, args.output)
+        evidence(args.marker_sha, args.directory, args.report, args.native_binary_hash, args.output, args.user_report)
     else:
         if args.mode == "prepare-publish":
             prepare_publish(args.marker_sha, args.source, args.run_id, args.approval, args.directory)
