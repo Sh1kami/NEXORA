@@ -212,17 +212,25 @@ jobs:
               assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
           '@ | python - $dbPath $env:NEXORA_CLOUD_ENDPOINT
             if ($LASTEXITCODE) { throw 'Synthetic QA ledger fixture failed.' }
-            # The .NET Process.MainWindowHandle can select a transient,
-            # untitled Tauri/WebView window. Reuse the reviewed native test's
-            # private Win32 desktop and await exactly the visible QA window
-            # of this spawned process; never close an unrelated window.
+            # Match the existing stable hosted native runner: verified
+            # interactive WinSta0/Default, not a separate private desktop
+            # without Explorer/WebView2 support. Capture only redacted
+            # diagnostics and still select the exact spawned QA window.
             @'
-          import sys, time
+          import os, sys, time
           from pathlib import Path
           sys.path.insert(0, str(Path.cwd() / "packaging"))
-          from smoke_windows import (Desktop, c, w, check, enum_callback,
+          import smoke_windows as smoke
+          from smoke_windows import (c, w, check, enum_callback,
               enumerate_windows, pid_for_window, window_visible, window_title,
               wait_process, exit_code, post_message)
+          from vexora_native_smoke import diagnostic_desktop, closed_listener
+
+          if (os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true"
+                  or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"):
+              raise RuntimeError("QA native fixture requires a disposable GitHub-hosted Windows runner")
+          if not closed_listener("http://127.0.0.1:1"):
+              raise RuntimeError("Offline fixture proxy port is not closed")
 
           expected = "NEXORA \u00b7 GOOGLE QA \u2014 NOT A RELEASE"
 
@@ -271,9 +279,35 @@ jobs:
                   raise RuntimeError(f"QA cycle {cycle}: unexpected native process wait state {state}")
 
           exe = Path(sys.argv[1]).resolve(strict=True)
-          with Desktop() as desktop:
+          session = exe.parent
+          work = session.parent.parent.resolve(strict=True)
+          assert exe.name == "Nexora-Google-QA.exe" and session.parent.name == "NEXORA-Stable-Google-QA"
+          assert Path(os.environ["NEXORA_GOOGLE_QA_SESSION_ROOT"]).resolve(strict=True) == session
+          assert (session / ".nexora-google-qa").read_text(encoding="ascii") == "NEXORA-STABLE-GOOGLE-QA-V1"
+          for variable, folder in (("LOCALAPPDATA","appdata"),("APPDATA","roaming"),("WEBVIEW2_USER_DATA_FOLDER","webview")):
+              assert Path(os.environ[variable]).resolve(strict=True) == (session / folder).resolve(strict=True)
+          for folder in ("temp","profile"):
+              (work / folder).mkdir()
+          environment = {"NEXORA_GOOGLE_QA_SESSION_ROOT":str(session),
+              "LOCALAPPDATA":str(session/"appdata"),"APPDATA":str(session/"roaming"),
+              "WEBVIEW2_USER_DATA_FOLDER":str(session/"webview"),
+              "TEMP":str(work/"temp"),"TMP":str(work/"temp"),
+              "USERPROFILE":str(work/"profile"),"HOME":str(work/"profile"),
+              "HTTP_PROXY":"http://127.0.0.1:1","HTTPS_PROXY":"http://127.0.0.1:1",
+              "ALL_PROXY":"http://127.0.0.1:1","NO_PROXY":"localhost,127.0.0.1",
+              "NEXORA_GOOGLE_CLIENT_ID":None,"NEXORA_GOOGLE_DESKTOP_SECRET":None,
+              "NEXORA_UPDATE_SIGNING_KEY":None,"GH_TOKEN":None,"GITHUB_TOKEN":None,
+              "ACTIONS_RUNTIME_TOKEN":None,"ACTIONS_ID_TOKEN_REQUEST_TOKEN":None,
+              "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS":None}
+          result = {}
+          report = work / "qa-native-diagnostic.json"
+          # Reuse the exact stable helper with explicit inherited stdio
+          # and bounded/redacted stderr, including the QA Rust panic stage.
+          # Logs stay in this temporary fixture and are not release artifacts.
+          with diagnostic_desktop(smoke, work, result, report, private=False) as desktop:
               for cycle in (1, 2):
-                  with desktop.start(exe) as child:
+                  desktop.phase = f"qa-close-reopen-{cycle}"
+                  with desktop.start(exe, environment=environment) as child:
                       deadline = time.monotonic() + 60
                       counts = {}
                       while True:
