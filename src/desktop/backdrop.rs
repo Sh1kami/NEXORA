@@ -122,6 +122,8 @@ struct MainFrame {
     handle: isize,
     width: i32,
     height: i32,
+    client_x: i32,
+    client_y: i32,
     client_width: i32,
     client_height: i32,
     radius: f32,
@@ -130,7 +132,8 @@ struct MainFrame {
 
 impl MainFrame {
     fn read(window: &tauri::WebviewWindow) -> Option<Self> {
-        use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::{GetClientRect, GetWindowRect, IsIconic, IsZoomed}};
+        use windows_sys::Win32::{Foundation::{RECT,POINT}, Graphics::Gdi::ClientToScreen,
+            UI::WindowsAndMessaging::{GetClientRect, GetWindowRect, IsIconic, IsZoomed}};
         if window.label() != "main" { return None; }
         let hwnd=window.hwnd().ok()?.0.cast();
         let scale=window.scale_factor().ok().filter(|value|value.is_finite()&&*value>0.0).unwrap_or(1.0) as f32;
@@ -139,13 +142,15 @@ impl MainFrame {
             if IsIconic(hwnd)!=0 { return None; }
             let mut outer=RECT{left:0,top:0,right:0,bottom:0};
             let mut client=RECT{left:0,top:0,right:0,bottom:0};
-            if GetWindowRect(hwnd,&mut outer)==0||GetClientRect(hwnd,&mut client)==0 {return None;}
+            let mut origin=POINT{x:0,y:0};
+            if GetWindowRect(hwnd,&mut outer)==0||GetClientRect(hwnd,&mut client)==0||ClientToScreen(hwnd,&mut origin)==0 {return None;}
+            let (client_x,client_y)=(origin.x-outer.left,origin.y-outer.top);
             let (width,height)=(outer.right-outer.left,outer.bottom-outer.top);
             let (client_width,client_height)=(client.right-client.left,client.bottom-client.top);
             if width<2||height<2||client_width<2||client_height<2{return None;}
             let maximized=IsZoomed(hwnd)!=0;
             let radius=if maximized{0.0}else{(MAIN_CORNER_DIP*scale).min(width.min(height).min(client_width).min(client_height) as f32/2.0)};
-            Some(Self{handle:hwnd as isize,width,height,client_width,client_height,radius,maximized})
+            Some(Self{handle:hwnd as isize,width,height,client_x,client_y,client_width,client_height,radius,maximized})
         }
     }
 
@@ -161,7 +166,15 @@ impl MainFrame {
                 return SetWindowRgn(hwnd,std::ptr::null_mut(),1)!=0;
             }
             let diameter=(2.0*self.radius).round().max(1.0) as i32;
-            let region=CreateRoundRectRgn(0,0,self.width,self.height,diameter,diameter);
+            // External desktop shells can reintroduce a non-client margin
+            // even for a shadow-free window. Clip the actual translated
+            // client, not that foreign decorative strip.
+            let left=self.client_x.max(0);
+            let top=self.client_y.max(0);
+            let right=(self.client_x+self.client_width).min(self.width);
+            let bottom=(self.client_y+self.client_height).min(self.height);
+            if right-left<2||bottom-top<2{return false;}
+            let region=CreateRoundRectRgn(left,top,right,bottom,diameter,diameter);
             if region.is_null(){return false;}
             if SetWindowRgn(hwnd,region,1)==0{
                 DeleteObject(region);return false;
@@ -170,6 +183,101 @@ impl MainFrame {
             true
         }
     }
+}
+
+// Tao already uses this documented frameless WM_NCCALCSIZE contract.
+// Reassert it for this window if a desktop shell alters non-client styling.
+unsafe extern "system" fn main_frame_subclass(
+    hwnd:windows_sys::Win32::Foundation::HWND,msg:u32,wparam:usize,lparam:isize,id:usize,_:usize
+)->isize{
+    use windows_sys::Win32::{Foundation::{POINT,RECT},Graphics::Gdi::ClientToScreen,
+        UI::{Shell::{DefSubclassProc,RemoveWindowSubclass},
+            HiDpi::{GetDpiForWindow,GetSystemMetricsForDpi},
+            WindowsAndMessaging::*}};
+    if msg==WM_NCDESTROY{
+        RemoveWindowSubclass(hwnd,Some(main_frame_subclass),id);
+    }
+    if IsZoomed(hwnd)==0&&IsIconic(hwnd)==0{
+        // Leave maximized/snap work-area handling with Tao/Windows.
+        if msg==WM_NCCALCSIZE{return 0;}
+        if msg==WM_NCHITTEST&&GetWindowLongPtrW(hwnd,GWL_STYLE)&WS_THICKFRAME as isize!=0{
+            let(mut outer,mut client)=(std::mem::zeroed::<RECT>(),std::mem::zeroed::<RECT>());
+            let mut origin=POINT{x:0,y:0};
+            if GetWindowRect(hwnd,&mut outer)!=0&&GetClientRect(hwnd,&mut client)!=0&&ClientToScreen(hwnd,&mut origin)!=0{
+                let right=origin.x+client.right-client.left;
+                let bottom=origin.y+client.bottom-client.top;
+                // Usually Tao owns all resize hit testing. Only if a third
+                // party actually inset the client, keep resize handles just
+                // inside the visible client that our region retains.
+                if (origin.x,origin.y,right,bottom)!=(outer.left,outer.top,outer.right,outer.bottom){
+                    let x=(lparam as u16 as i16) as i32;
+                    let y=((lparam>>16) as u16 as i16) as i32;
+                    let dpi=GetDpiForWindow(hwnd).max(96);
+                    let bx=GetSystemMetricsForDpi(SM_CXFRAME,dpi).max(4);
+                    let by=GetSystemMetricsForDpi(SM_CYFRAME,dpi).max(4);
+                    if x>=origin.x&&x<right&&y>=origin.y&&y<bottom{
+                        let (l,r,t,b)=(x-origin.x<bx,right-x<=bx,y-origin.y<by,bottom-y<=by);
+                        let hit=match(l,r,t,b){
+                            (true,_,true,_)=>HTTOPLEFT,(_,true,true,_)=>HTTOPRIGHT,
+                            (true,_,_,true)=>HTBOTTOMLEFT,(_,true,_,true)=>HTBOTTOMRIGHT,
+                            (true,_,_,_)=>HTLEFT,(_,true,_,_)=>HTRIGHT,
+                            (_,_,true,_)=>HTTOP,(_,_,_,true)=>HTBOTTOM,_=>HTCLIENT,
+                        };
+                        if hit!=HTCLIENT{return hit as isize;}
+                    }
+                }
+            }
+        }
+    }
+    DefSubclassProc(hwnd,msg,wparam,lparam)
+}
+
+fn suppress_system_frame(handle:isize){
+    use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR,DWMWA_WINDOW_CORNER_PREFERENCE,DWMWCP_DONOTROUND};
+    let none:u32=0xfffffffe;
+    let hwnd=HWND(handle as *mut _);
+    unsafe{
+        let _=DwmSetWindowAttribute(hwnd,DWMWA_BORDER_COLOR,(&raw const none).cast(),4);
+        // Our explicit 26 DIP region is the sole outer corner shape.
+        let corner=DWMWCP_DONOTROUND;
+        let _=DwmSetWindowAttribute(hwnd,DWMWA_WINDOW_CORNER_PREFERENCE,(&raw const corner).cast(),4);
+    }
+}
+
+// The pinned Wry WebView2 container resizes using ASYNCWINDOWPOS. If a
+// desktop shell or DPI transition leaves that *actual child* inset, correct
+// only the verified direct child and its documented controller bounds.
+fn align_main_webview(window:&tauri::WebviewWindow){
+    let Ok(hwnd)=window.hwnd() else{return;};
+    let main=hwnd.0 as isize;
+    let _=window.with_webview(move|webview|{
+        use windows_sys::Win32::{Foundation::{POINT,RECT as SysRect},Graphics::Gdi::ClientToScreen,
+            UI::WindowsAndMessaging::*};
+        use windows::Win32::Foundation::RECT;
+        let parent=main as windows_sys::Win32::Foundation::HWND;
+        let controller=webview.controller();
+        let mut container=HWND::default();
+        unsafe{
+            if IsIconic(parent)!=0||controller.ParentWindow(&mut container).is_err(){return;}
+            let child:windows_sys::Win32::Foundation::HWND=container.0.cast();
+            if child.is_null()||GetParent(child)!=parent||GetWindowLongPtrW(child,GWL_STYLE)&WS_CHILD as isize==0{return;}
+            let(mut client,mut actual)=(std::mem::zeroed::<SysRect>(),std::mem::zeroed::<SysRect>());
+            let mut origin=POINT{x:0,y:0};
+            if GetClientRect(parent,&mut client)==0||GetWindowRect(child,&mut actual)==0||ClientToScreen(parent,&mut origin)==0{return;}
+            let(w,h)=(client.right-client.left,client.bottom-client.top);
+            if w<2||h<2{return;}
+            let inset=(actual.left,actual.top,actual.right,actual.bottom)!=(origin.x,origin.y,origin.x+w,origin.y+h);
+            let mut bounds=RECT::default();
+            let wrong_bounds=controller.Bounds(&mut bounds).is_err()||(bounds.left,bounds.top,bounds.right,bounds.bottom)!=(0,0,w,h);
+            if inset||wrong_bounds{
+                let _=controller.SetBounds(RECT{left:0,top:0,right:w,bottom:h});
+                if inset{
+                    let _=SetWindowPos(child,std::ptr::null_mut(),0,0,w,h,SWP_NOACTIVATE|SWP_NOZORDER);
+                }
+                let _=controller.NotifyParentWindowPositionChanged();
+            }
+        }
+    });
 }
 
 pub fn sync_main_frame(window:&tauri::WebviewWindow,notify:bool) {
@@ -186,13 +294,7 @@ pub fn sync_main_frame(window:&tauri::WebviewWindow,notify:bool) {
         (changed,maximized_changed,new_handle)
     });
     if changed {
-        if new_handle{
-            // Suppress the system's additional, differently rounded outline;
-            // unsupported DWM properties on older Windows are best effort.
-            use windows::Win32::Graphics::Dwm::DWMWA_BORDER_COLOR;
-            let none:u32=0xfffffffe;
-            let _=unsafe{DwmSetWindowAttribute(HWND(frame.handle as *mut _),DWMWA_BORDER_COLOR,(&raw const none).cast(),4)};
-        }
+        if new_handle{suppress_system_frame(frame.handle);}
         if !frame.set_region(){ MAIN_FRAME.with(|entry|{*entry.borrow_mut()=None;}); }
         WINDOWS.with(|slot|{
             if let Ok(windows)=slot.try_borrow(){
@@ -202,15 +304,34 @@ pub fn sync_main_frame(window:&tauri::WebviewWindow,notify:bool) {
             }
         });
     }
+    if notify{suppress_system_frame(frame.handle);}
+    if changed||notify{align_main_webview(window);}
     if notify||maximized_changed {
         let _=window.emit("nexora-window-state",frame.maximized);
     }
 }
 
 pub fn install_main_frame(window:&tauri::WebviewWindow){
+    use windows_sys::Win32::UI::{Shell::SetWindowSubclass,WindowsAndMessaging::{
+        SetWindowPos,SWP_FRAMECHANGED,SWP_NOMOVE,SWP_NOSIZE,SWP_NOACTIVATE,SWP_NOZORDER}};
+    // The config also specifies shadow:false. Apply it at runtime before
+    // showing the WebView and recalculate the native frame.
+    let _=window.set_shadow(false);
+    if let Ok(hwnd)=window.hwnd(){
+        let raw=hwnd.0.cast();
+        unsafe{
+            if SetWindowSubclass(raw,Some(main_frame_subclass),0x4e5801,0)!=0{
+                let _=SetWindowPos(raw,std::ptr::null_mut(),0,0,0,0,
+                    SWP_FRAMECHANGED|SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
+            }
+        }
+    }
     let owned=window.clone();
     window.on_window_event(move|event|{
-        if matches!(event,tauri::WindowEvent::Resized(_)|tauri::WindowEvent::ScaleFactorChanged{..}){
+        if matches!(event,tauri::WindowEvent::Focused(true)){
+            // Some desktop customizers repaint the edge on activation.
+            sync_main_frame(&owned,true);
+        }else if matches!(event,tauri::WindowEvent::Resized(_)|tauri::WindowEvent::ScaleFactorChanged{..}){
             sync_main_frame(&owned,false);
         }
     });

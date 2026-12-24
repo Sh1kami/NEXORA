@@ -18,7 +18,7 @@
   import LiquidOptics from './LiquidOptics.svelte';
   import PointerGlow from './PointerGlow.svelte';
   import { update, type UpdateResult } from './update';
-  import { applyAppearance, backdropStrength } from './appearance';
+  import { applyAppearance, backdropStrength, startupBackdropStrength } from './appearance';
   import { applyNativeBackdrop } from './native-backdrop';
   import { moreGroups, routeGroups, routes, simpleRoutes } from './routes';
   import {friendlyRouteHint} from './friendly-actions';
@@ -189,18 +189,35 @@
       locale=next;
       document.documentElement.lang=next;
       error='';
+      void showPreferences().catch(cause=>error=message(cause));
       offerCloud();
       void checkServices();
     }catch(cause){error=message(cause)}
   }
   $effect(()=>{document.documentElement.lang=locale});
+  $effect(()=>{
+    if(view==='main')document.documentElement.dataset.mainStage=w&&boot?.server&&boot.locale&&!boot.recovery?'workspace':'startup';
+  });
   let appearanceRequest=0;
   async function showPreferences(){
-    if(!boot?.server||boot.recovery)return;
     const request=++appearanceRequest;
-    const options=await api.preferences();
+    if(!boot||boot.recovery){
+      if(view==='main')void applyNativeBackdrop(0).catch(()=>{});
+      return;
+    }
+    const startup=view==='main'&&(!boot.server||!boot.locale||!w);
+    if(!startup&&!boot.server)return;
+    let options:Awaited<ReturnType<typeof api.preferences>>;
+    try{options=await api.preferences();}catch(cause){if(startup)return;throw cause;}
     if(request!==appearanceRequest)return;
     applyAppearance(options);
+    if(startup){
+      document.documentElement.dataset.fx='off';
+      // Startup tint is stronger regardless of compositor capability.
+      // This optional native effect is cosmetic, not a login dependency.
+      void applyNativeBackdrop(startupBackdropStrength(options)).catch(()=>{});
+      return;
+    }
     document.documentElement.dataset.liquid=options.ui_experimental_glass==='0'?'off':'on';
     document.documentElement.dataset.glassAdaptive=options.ui_glass_adaptive==='1'?'1':'0';
     updatesNotifications=options.updates_notifications!=='0';
@@ -365,7 +382,7 @@
   }
   async function saved(){ await refresh();revision++;notify('Операция сохранена') }
   async function recover(name:string,backup?:string){
-    try{error='';await api.storage(name,{confirmed,backup});confirmed=false;await initialize();}
+    try{error='';await api.storage(name,{confirmed,backup});confirmed=false;await initialize();void showPreferences().catch(cause=>error=message(cause));}
     catch(cause){error=message(cause)}
   }
 </script>
@@ -411,7 +428,7 @@
       {#if boot?.server&&boot.locale&&activeApp==='nexora'}<button class="icon-button service-indicator" aria-label={t('services')+' · '+serviceSummary} aria-busy={serviceReport.checking} title={'Apps Script · '+serviceText(services.storage)+'\nCloudflare AI · '+serviceText(services.ai)+'\n'+serviceSummary} onclick={()=>void checkServices(true)}><span class="server-dot" data-state={servicesState}></span></button>{/if}
       {#if boot?.server&&boot.locale&&activeApp==='nexora'}<button class="icon-button window-profile" title={t('profile')} aria-label={t('profile')} onclick={()=>go('profile')}><CircleUserRound size={17}/></button>{/if}
       <button class="icon-button" aria-label={t('minimize')} onclick={()=>api.native('minimize')}><Minus size={16}/></button>
-      <button class="icon-button" aria-label={t('maximize')} onclick={()=>api.native('maximize')}><Square size={13}/></button>
+      <button class="icon-button" aria-label={t('maximize')} onclick={()=>api.native('maximize')}><Square size={15}/></button>
       <button class="icon-button window-close" aria-label={t('close')} onclick={()=>api.native('close')}><X size={17}/></button></div>
   </header>
   {#if boot?.recovery}

@@ -1,12 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServiceMonitor,SERVICE_INTERVAL_MS,SERVICE_STALE_MS} from '../src/service-monitor.ts';
-import {windowOpacity,systemBackdropEnabled,backdropStrength,DEFAULT_MAIN_WINDOW_OPACITY} from '../src/appearance.ts';
+import {windowOpacity,systemBackdropEnabled,backdropStrength,startupBackdropStrength,DEFAULT_MAIN_WINDOW_OPACITY} from '../src/appearance.ts';
 const flush=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
 
 test('default glass is translucent but explicit opacity/blur and auxiliary choices remain authoritative',()=>{
-  assert.equal(DEFAULT_MAIN_WINDOW_OPACITY,60);
-  assert.equal(windowOpacity({},true),60);
+  assert.equal(DEFAULT_MAIN_WINDOW_OPACITY,70);
+  assert.equal(windowOpacity({},true),70);
+  assert.equal(windowOpacity({ui_window_opacity:'60'},true),60);
+  assert.equal(startupBackdropStrength({}),40);
+  assert.equal(startupBackdropStrength({ui_glass_system_blur:'0'}),0);
+  assert.equal(startupBackdropStrength({ui_window_opacity:'100'}),0);
+  assert.equal(startupBackdropStrength({ui_glass_system_blur:'1',ui_backdrop_strength:'63'}),63);
   assert.equal(systemBackdropEnabled({},true),false);
   assert.equal(backdropStrength({},true),0);
   assert.equal(systemBackdropEnabled({ui_glass_system_blur:''},true),false);

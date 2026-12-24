@@ -551,10 +551,10 @@ index c79715d..a9944bf 100644
          "width": 1280,
          "height": 800,
 diff --git a/ui/src/App.svelte b/ui/src/App.svelte
-index c0e7256..5c1648a 100644
+index e755383..dc7d65d 100644
 --- a/ui/src/App.svelte
 +++ b/ui/src/App.svelte
-@@ -400,7 +400,7 @@
+@@ -417,7 +417,7 @@
        </div>
      {/if}
      <div class="title-drag" role="presentation" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}

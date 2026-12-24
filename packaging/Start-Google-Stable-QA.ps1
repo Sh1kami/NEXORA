@@ -2,9 +2,9 @@
 [CmdletBinding()]
 param([string]$ResumeSession)
 $ErrorActionPreference = 'Stop'
-$sourceExpected = '8a62454df1409a3a8a77b91ef7e80b014548c4d0'
-$treeExpected = 'efbf42c512937c314073aece848a9a58f818f863'
-$overlayExpected = '57c4926e0cb90e7605726c5c1c8681d80f4172de8b2750a9835d9a70f1069853'
+$sourceExpected = '02ca58e72f9e8bd422a28cbe8c095d4942a8df01'
+$treeExpected = 'b210e2a5527d1fd6951a398cf8e13b7ec12fd945'
+$overlayExpected = '6f4a9ee411bb52728e05e815bddfe69ed6f01b084aed8ea5042f843f78be980a'
 $marker = 'NEXORA-STABLE-GOOGLE-QA-V1'
 $artifactName = 'Nexora-Google-QA.exe'
 $artifact = Join-Path $PSScriptRoot $artifactName

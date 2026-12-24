@@ -22,7 +22,7 @@ from native_main_visual import HOST_VISUAL_CHECKS, verify_main_surface
 ROOT = Path(__file__).resolve().parent.parent
 # Exact stable report contract, independently checked by the release gate.
 MODES = {
-    "fresh": {"recoveryView","localOnboarding","pendingStatic","financeForms","noDonationNavigation","offline","noGame",
+    "fresh": {"recoveryView","startupReadable","localOnboarding","pendingStatic","financeForms","noDonationNavigation","offline","noGame",
               "mainWindowGeometry","mainWindowControls","desktopTransparencySettings","appearancePersisted"} | HOST_VISUAL_CHECKS,
     "upgrade": {"legacyProfile","legacyBalance","legacyStaticUnconfirmed","offline","noGame"},
     "offline": {"localOnboarding","pendingStatic","offlineSyncQueue","offlineMedia","goalStockRental","offline","noGame"},

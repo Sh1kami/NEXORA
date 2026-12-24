@@ -35,15 +35,16 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
    and desktop backdrop own the same 26 DIP shape. The WebView cannot sample
    the desktop with CSS filters, so do not add a full-window refracted copy
    of the already tinted canvas. Genuine optical panes remain on cards. */
-:root.main-window{--main-window-radius:26px;--window-alpha:.60;background:transparent}
+:root.main-window{--main-window-radius:26px;--window-alpha:.70;--window-surface-alpha:max(var(--window-alpha),.85);background:transparent}
+:root.main-window[data-main-stage="workspace"]{--window-surface-alpha:var(--window-alpha)}
 :root.main-window[data-window-maximized="1"]{--main-window-radius:0px}
 :root.main-window body{background:transparent}
 :root.main-window #app{
   border-radius:var(--main-window-radius);overflow:hidden;
   clip-path:inset(0 round var(--main-window-radius));
-  background-color:rgb(var(--canvas) / var(--window-alpha));background-image:
-    radial-gradient(ellipse at 72% -10%,rgb(var(--glow) / calc(var(--background-halo) * var(--window-alpha))),transparent 55%),
-    radial-gradient(ellipse at 8% 95%,rgb(var(--material) / calc(var(--background-base-halo) * var(--window-alpha))),transparent 62%);
+  background-color:rgb(var(--canvas) / var(--window-surface-alpha));background-image:
+    radial-gradient(ellipse at 72% -10%,rgb(var(--glow) / calc(var(--background-halo) * var(--window-surface-alpha))),transparent 55%),
+    radial-gradient(ellipse at 8% 95%,rgb(var(--material) / calc(var(--background-base-halo) * var(--window-surface-alpha))),transparent 62%);
 }
 :root.main-window[data-background=solid] #app{background-image:none}
 /* Modal top-layer backdrops do not inherit an ancestor's clipping. */
@@ -82,12 +83,11 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
 /* The imported glass library paints the refraction and edge in its own layer. */
 :root[data-liquid=on] .lg-host{background:transparent!important;backdrop-filter:none!important}
 :root[data-liquid=on] .lg-host .lg-pane{pointer-events:none}
-/* Single restrained inside edge, independent of desktop blur and FX.
-   No gradient strip, displaced copy, outer shadow or opaque extra layer. */
-.main-glass-frame{position:fixed;inset:0;border-radius:var(--main-window-radius,26px);pointer-events:none;z-index:2;
-  border:1px solid rgb(255 255 255 / .09);
+/* Nonpainting geometry marker. The clipped canvas/native region are the
+   entire outer edge; no additional visible border or light strip. */
+.main-glass-frame{position:fixed;inset:0;border-radius:var(--main-window-radius,26px);pointer-events:none;
+  border:0;background:none;box-shadow:none
 }
-:root.main-window[data-window-maximized="1"] .main-glass-frame{border-color:transparent}
 :root.main-window #app{isolation:isolate;position:relative}
 :root.child-window .overlay{--widget-opacity:var(--window-alpha,.73)}
 :root.child-window[data-liquid=on] .overlay.glass:not(.lg-host):not(.widget-content-only),

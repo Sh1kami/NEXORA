@@ -7,8 +7,8 @@ const [,,port,profile]=process.argv;
 assert.match(port,/^[1-9]\d{0,4}$/);assert.ok(Number(port)<=65535);
 const profiles={
   opaque:{opacity:'100',blur:'0',strength:'45',background:'solid'},
-  clear:{opacity:'60',blur:'0',strength:'45',background:'solid'},
-  blurred:{opacity:'60',blur:'1',strength:'45',background:'solid'},
+  clear:{opacity:'70',blur:'0',strength:'45',background:'solid'},
+  blurred:{opacity:'70',blur:'1',strength:'45',background:'solid'},
   restore:{opacity:'65',blur:'0',strength:'63',background:'gradient'},
 };
 assert.ok(Object.hasOwn(profiles,profile));
