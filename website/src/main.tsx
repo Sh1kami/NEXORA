@@ -151,7 +151,7 @@ function Ecosystem({t}:{t:SiteCopy}){
       <div className="ecosystem-art" aria-hidden="true">
         <div className="orbit-ring ring-a"/><div className="orbit-ring ring-b"/><div className="orbit-ring ring-c"/>
         <div className="eco-core"><img src={asset('brand.png')} width="72" height="72" alt=""/></div>
-        <div className="eco-beam"/><div className="eco-satellite"><Activity size={31}/></div>
+        <div className="eco-beam"/><div className="eco-satellite"><img src={asset('vexora-mark.svg')} width="44" height="44" alt=""/></div>
         <span className="eco-nexora-label">NEXORA</span><span className="eco-vexora-label">VEXORA <small>PREVIEW · RC13</small></span>
       </div>
     </div>
