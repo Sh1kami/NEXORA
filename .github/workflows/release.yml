@@ -72,6 +72,21 @@ jobs:
           NEXORA_GOOGLE_DESKTOP_SECRET: ''
         shell: pwsh
         run: python packaging/stable_release_gate.py preflight --marker-sha $env:NEXORA_STABLE_MARKER_SHA
+      - name: Verify offline release-control contracts
+        if: inputs.candidate_channel == 'stable'
+        shell: pwsh
+        env:
+          PYTHONOPTIMIZE: '0'
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          GH_TOKEN: ''
+        run: |
+          python -m unittest discover -s packaging -p test_stable_release_gate.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s packaging -p test_stable_upgrade_rehearsal.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test packaging/verify-rc13-compat.test.mjs packaging/verify-stable-upgrade.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - run: rustup update stable --no-self-update
       - name: Prepare the pinned VEXORA sidecar when integrated
         id: vexora

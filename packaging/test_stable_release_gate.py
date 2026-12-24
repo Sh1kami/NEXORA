@@ -187,7 +187,8 @@ class GateTest(unittest.TestCase):
                     "hostEvidence":{"productType":1,"remoteSession":False,"wtsProtocol":0,"compositionEnabled":True},
                     "opaqueEdgeContrast":1,"clearEdgeContrast":80,"clearEdgeUniformity":2,
                     "clearFineContrast":79,"blurredEdgeContrast":78,"blurredFineContrast":10,
-                    "opaqueWorkspaceContrast":1,"clearWorkspaceContrast":35,"blurredWorkspaceContrast":34},
+                    "opaqueWorkspaceContrast":1,"clearWorkspaceContrast":35,"blurredWorkspaceContrast":34,
+                    "nonClientRenderingDisabled":True,"perimeterClearColorDelta":2,"perimeterBlurredColorDelta":3},
                 "checks":{
                     mode:{"scenario":dict.fromkeys(fields,True),"cleanNativeExit":True,"dbIntegrity":True,
                           "noCloudIdentity":True,"freshWebviewProfile":True,"legacyBackupVerified":mode=="upgrade"}
@@ -207,6 +208,12 @@ class GateTest(unittest.TestCase):
         with self.assertRaises(RuntimeError): gate.user_native_proof(bad,source,binary)
         bad=copy.deepcopy(report);bad["visualComposition"]["nativeBlur"]="unknown"
         with self.assertRaises(RuntimeError): gate.user_native_proof(bad,source,binary)
+        # Same-alpha tinted rim (the exact physical screenshot failure) must
+        # fail even when every old broad/fine contrast metric passes.
+        for field,value in (("perimeterClearColorDelta",20),("perimeterBlurredColorDelta",20),
+                            ("nonClientRenderingDisabled",False)):
+            bad=copy.deepcopy(report);bad["visualComposition"][field]=value
+            with self.assertRaises(RuntimeError):gate.user_native_proof(bad,source,binary)
         bad=copy.deepcopy(report);bad["visualComposition"]["blurredFineContrast"]=79
         with self.assertRaises(RuntimeError): gate.user_native_proof(bad,source,binary)
         # An opaque black brush mixed at half opacity is just dimming, not blur.
@@ -242,7 +249,7 @@ class GateTest(unittest.TestCase):
     def test_mutating_publish_stops_before_ref_if_approval_missing(self):
         with patch.object(gate,"api") as remote, patch.object(gate,"preflight") as pre:
             with self.assertRaises(RuntimeError):
-                gate.publish("b"*64,"a"*40,12,"not approved","candidate","proof.json")
+                gate.publish("b"*64,"a"*40,12,"not approved","candidate","proof.json","legacy.json")
             pre.assert_not_called(); remote.assert_not_called()
 
 

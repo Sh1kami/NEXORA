@@ -2,9 +2,9 @@
 [CmdletBinding()]
 param([string]$ResumeSession)
 $ErrorActionPreference = 'Stop'
-$sourceExpected = '02ca58e72f9e8bd422a28cbe8c095d4942a8df01'
-$treeExpected = 'b210e2a5527d1fd6951a398cf8e13b7ec12fd945'
-$overlayExpected = '6f4a9ee411bb52728e05e815bddfe69ed6f01b084aed8ea5042f843f78be980a'
+$sourceExpected = 'b053fda48975b93d6df7290f86c2203725f87443'
+$treeExpected = 'a4766a04f06f262891a9a323bb9a9236f1f14cf0'
+$overlayExpected = '2f75c84bb96f36eac0cde6cf2305730c40b9fcf804a7986b2eb707d1dfdc07e2'
 $marker = 'NEXORA-STABLE-GOOGLE-QA-V1'
 $artifactName = 'Nexora-Google-QA.exe'
 $artifact = Join-Path $PSScriptRoot $artifactName
@@ -30,7 +30,7 @@ if ($proofItem.Length -gt 16000) { throw 'Invalid QA build proof.' }
 $proof = Get-Content -LiteralPath $proofPath -Raw | ConvertFrom-Json
 if ($proof.kind -cne 'isolated-google-qa-not-a-release' -or $proof.source_sha -cne $sourceExpected -or
     $proof.source_tree -cne $treeExpected -or $proof.overlay_sha256 -cne $overlayExpected -or
-    $proof.isolation_unit_tests -ne $true -or $proof.drive_readback_mock_tests -ne $true -or $proof.native_close_reopen_fixture -ne $true -or
+    $proof.isolation_unit_tests -ne $true -or $proof.drive_readback_mock_tests -ne $true -or $proof.sync_catchup_tests -ne $true -or $proof.native_close_reopen_fixture -ne $true -or
     $proof.exe_sha256 -cnotmatch '^[a-f0-9]{64}$' -or $proof.exe_size -ne $binary.Length -or
     $binary.Length -le 0 -or $binary.Length -gt 120000000 -or
     (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant() -cne $proof.exe_sha256) {

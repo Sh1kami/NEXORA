@@ -22,7 +22,7 @@ from native_main_visual import HOST_VISUAL_CHECKS, verify_main_surface
 ROOT = Path(__file__).resolve().parent.parent
 # Exact stable report contract, independently checked by the release gate.
 MODES = {
-    "fresh": {"recoveryView","startupReadable","localOnboarding","pendingStatic","financeForms","noDonationNavigation","offline","noGame",
+    "fresh": {"languageBeforeServer","recoveryView","startupReadable","localOnboarding","pendingStatic","financeForms","noDonationNavigation","offline","noGame",
               "mainWindowGeometry","mainWindowControls","desktopTransparencySettings","appearancePersisted"} | HOST_VISUAL_CHECKS,
     "upgrade": {"legacyProfile","legacyBalance","legacyStaticUnconfirmed","offline","noGame"},
     "offline": {"localOnboarding","pendingStatic","offlineSyncQueue","offlineMedia","goalStockRental","offline","noGame"},
@@ -93,6 +93,7 @@ def db_proof(db, mode, account=None):
             # The explicit user-selected desktop opacity/blur survives the
             # real WebView2 reload and native process close.
             stored = dict(conn.execute("SELECT key,value FROM local_settings"))
+            assert stored["ui_locale"] == "ru"
             assert stored["ui_window_opacity"] == "65"
             assert stored["ui_glass_system_blur"] == "0"
             assert stored["ui_backdrop_strength"] == "63"
@@ -188,7 +189,13 @@ def main():
                         assert conn.execute("PRAGMA user_version").fetchone()==(21,)
                         assert conn.execute("SELECT COUNT(*) FROM cloud_identity").fetchone()==(0,)
                         assert conn.execute("SELECT COUNT(*) FROM accounts").fetchone()==(0,)
-                        settings(conn,FIXTURE_SETTINGS)
+                        # Fresh native QA must exercise the actual first-run
+                        # language chooser; other scenarios keep seeded locale.
+                        prefs=FIXTURE_SETTINGS.copy()
+                        if mode=="fresh":
+                            del prefs["ui_locale"]
+                            conn.execute("DELETE FROM local_settings WHERE key='ui_locale'")
+                        settings(conn,prefs)
                     desktop.phase=mode
                 profile=fresh_webview_profile(fixture,mode)
                 port=free_port()

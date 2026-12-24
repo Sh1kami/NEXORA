@@ -84,7 +84,7 @@ index 7cc9a0a..f15939c 100644
      if url.scheme() != "https"
          || !url.host_str()?.ends_with(".workers.dev")
 diff --git a/src/desktop/google_drive.rs b/src/desktop/google_drive.rs
-index a8715b6..5590a8b 100644
+index 94d3bb8..cca3fb6 100644
 --- a/src/desktop/google_drive.rs
 +++ b/src/desktop/google_drive.rs
 @@ -18,7 +18,8 @@ use zeroize::{Zeroize, Zeroizing};
@@ -126,7 +126,7 @@ index a8715b6..5590a8b 100644
      let recovery=profile_recovery_mode(&name,confirmed)?;
      let request=request_id.as_deref().map(Uuid::parse_str).transpose().map_err(err)?;
      if name=="cancel"{
-@@ -836,6 +841,17 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
+@@ -840,6 +845,17 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
      }).await
  }
  
@@ -551,10 +551,10 @@ index c79715d..a9944bf 100644
          "width": 1280,
          "height": 800,
 diff --git a/ui/src/App.svelte b/ui/src/App.svelte
-index e755383..dc7d65d 100644
+index 7a757e4..4cc09c2 100644
 --- a/ui/src/App.svelte
 +++ b/ui/src/App.svelte
-@@ -417,7 +417,7 @@
+@@ -424,7 +424,7 @@
        </div>
      {/if}
      <div class="title-drag" role="presentation" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}

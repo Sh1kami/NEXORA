@@ -114,10 +114,30 @@ const testImage=fill=>page.evaluate(fill=>{
 },fill);
 try{
   const choice=page.locator('#startup-language');
-  await choice.or(page.locator('.shell')).or(page.locator('.welcome-shell')).waitFor();
-  if(await choice.count()){
+  if(mode==='fresh'){
+    await choice.waitFor();
+    const first=await command('bootstrap');
+    assert.equal(first.locale,null);assert.equal(first.server,null);
+    // The real application can receive a visibility refresh on this screen.
+    // It must not surface a server validation error while choosing language.
+    await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForTimeout(400);
+    assert.equal(await page.getByRole('alert').count(),0);
     await choice.selectOption('ru');
     await page.getByRole('button',{name:'Продолжить',exact:true}).click();
+    await page.getByRole('heading',{name:'Добро пожаловать',exact:true}).waitFor();
+    const next=await command('bootstrap');
+    assert.equal(next.locale,'ru');assert.equal(next.server,null);
+    await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForTimeout(400);
+    assert.equal(await page.getByRole('alert').count(),0);
+    checks.languageBeforeServer=true;
+  }else{
+    await choice.or(page.locator('.shell')).or(page.locator('.welcome-shell')).first().waitFor();
+    if(await choice.count()){
+      await choice.selectOption('ru');
+      await page.getByRole('button',{name:'Продолжить',exact:true}).click();
+    }
   }
   if(mode==='fresh'){
     await onboard('NEXORA_QA_Stable_Fresh',true);
@@ -145,7 +165,7 @@ try{
       getComputedStyle(document.documentElement).backgroundColor,
       getComputedStyle(document.body).backgroundColor,
       document.documentElement.style.getPropertyValue('--window-alpha')
-    ]),['rgba(0, 0, 0, 0)','rgba(0, 0, 0, 0)','0.7']);
+    ]),['rgba(0, 0, 0, 0)','rgba(0, 0, 0, 0)','0.85']);
     assert.equal(await page.locator('.main-glass-frame .lg-view,.main-glass-frame.lg-host').count(),0,'No second tinted viewport-wide optical plane');
     const maximize=page.getByRole('button',{name:'Развернуть',exact:true});
     await maximize.click();
@@ -161,10 +181,10 @@ try{
     const blur=page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'});
     const strength=page.getByLabel('Сила размытия за окном');
     assert.equal(await opacity.isVisible(),true);
-    assert.equal(await opacity.inputValue(),'30');
-    assert.equal(await blur.isChecked(),false);
-    assert.equal(await strength.isDisabled(),true);
-    assert.equal(await strength.inputValue(),'45');
+    assert.equal(await opacity.inputValue(),'15');
+    assert.equal(await blur.isChecked(),true);
+    assert.equal(await strength.isDisabled(),false);
+    assert.equal(await strength.inputValue(),'15');
     assert.equal(await page.locator('details.appearance-advanced').evaluate(el=>el.open),false);
     const preference=async(key,value)=>wait(async()=>(await command('preferences'))[key]===value);
     const alpha=value=>page.waitForFunction(expected=>
@@ -173,6 +193,7 @@ try{
     // Never change its OS settings or require a specific compositor theme:
     // check the real window region + client alpha and explicit preferences.
     await opacity.fill('35');await preference('ui_window_opacity','65');await alpha('0.65');
+    await blur.uncheck();await preference('ui_glass_system_blur','0');
     await blur.check();await preference('ui_glass_system_blur','1');
     await strength.fill('63');await preference('ui_backdrop_strength','63');
     await blur.uncheck();await preference('ui_glass_system_blur','0');

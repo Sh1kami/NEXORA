@@ -21,9 +21,9 @@ jobs:
       GIT_CONFIG_VALUE_0: 'false'
       GIT_CONFIG_KEY_1: 'core.eol'
       GIT_CONFIG_VALUE_1: 'lf'
-      QA_SOURCE: '02ca58e72f9e8bd422a28cbe8c095d4942a8df01'
-      QA_TREE: 'b210e2a5527d1fd6951a398cf8e13b7ec12fd945'
-      QA_OVERLAY_SHA256: '6f4a9ee411bb52728e05e815bddfe69ed6f01b084aed8ea5042f843f78be980a'
+      QA_SOURCE: 'b053fda48975b93d6df7290f86c2203725f87443'
+      QA_TREE: 'a4766a04f06f262891a9a323bb9a9236f1f14cf0'
+      QA_OVERLAY_SHA256: '2f75c84bb96f36eac0cde6cf2305730c40b9fcf804a7986b2eb707d1dfdc07e2'
       NEXORA_GOOGLE_QA_ISOLATED: '1'
       NEXORA_CLOUD_ENDPOINT: 'https://script.google.com/macros/s/AKfycbxN_ZeLTHGdt-h2FRD83TUOjBMWIQpobBvooEQdwl0xPLR8IDbEzmZKTMmSOVCX3NnVPA/exec'
       NEXORA_AI_ENDPOINT: 'https://qa-disabled.invalid/'
@@ -41,7 +41,7 @@ jobs:
       - name: Check out exact reviewed stable source
         uses: actions/checkout@v4
         with:
-          ref: '02ca58e72f9e8bd422a28cbe8c095d4942a8df01'
+          ref: 'b053fda48975b93d6df7290f86c2203725f87443'
           path: stable-source
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -98,6 +98,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm --prefix ui run check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --experimental-strip-types --test ui/tests/manual-sync.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm --prefix ui run build
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force target | Out-Null
@@ -136,6 +138,13 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ((Get-Content target/google-qa-profile-recovery-tests.log -Raw) -notmatch 'stale_backup_failure_never_rotates_and_explicit_confirmed_recovery_bypasses_backup \.\.\. ok') {
             throw 'Missing non-rotating recovery-test success.'
+          }
+          # The local pull cursor/marker must not claim a clean queue means
+          # remote replay complete. Exercise exact native SQLite regression.
+          cargo test --locked --release --features custom-protocol --target x86_64-pc-windows-msvc --lib --bin nexora clean_outgoing_queue_is_not_complete_while_global_pull_has_more_pages | Tee-Object -FilePath target/google-qa-sync-catchup-tests.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-Content target/google-qa-sync-catchup-tests.log -Raw) -notmatch 'clean_outgoing_queue_is_not_complete_while_global_pull_has_more_pages \.\.\. ok') {
+            throw 'Missing actual pull-completeness regression success.'
           }
       - name: Compile unsigned QA-only client using approved installed Google OAuth configuration
         shell: pwsh
@@ -371,6 +380,7 @@ jobs:
             oauth_configured=$true
             isolation_unit_tests=$true
             drive_readback_mock_tests=$true
+            sync_catchup_tests=$true
             refused_direct_launch=$true
             native_close_reopen_fixture=$true
             real_google_signin_verified=$false

@@ -74,10 +74,21 @@ jobs:
           path: target/rc13-compatibility.json
           if-no-files-found: error
           retention-days: 7
+      - name: Rehearse real signed local upgrade from v0.5.3 and RC13
+        shell: pwsh
+        run: |
+          node packaging/verify-stable-upgrade.mjs candidate 0.6.0 target/legacy-upgrade-report.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stable-legacy-upgrade-report
+          path: target/legacy-upgrade-report.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Publish only after final independent stable guard
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          python packaging/stable_release_gate.py publish --marker-sha $env:STABLE_MARKER_SHA --source $env:STABLE_SOURCE --run-id $env:STABLE_RUN --approval $env:STABLE_APPROVAL --directory candidate --compat-report target/rc13-compatibility.json
+          python packaging/stable_release_gate.py publish --marker-sha $env:STABLE_MARKER_SHA --source $env:STABLE_SOURCE --run-id $env:STABLE_RUN --approval $env:STABLE_APPROVAL --directory candidate --compat-report target/rc13-compatibility.json --legacy-report target/legacy-upgrade-report.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

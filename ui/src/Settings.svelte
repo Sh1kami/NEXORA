@@ -10,7 +10,7 @@
   import { identityText } from './static-identity';
   import { languages, tr, type Locale } from './i18n';
   import { uiText } from './ui-text';
-  import { applyAppearance, backdropStrength, palettes, windowOpacity, systemBackdropEnabled } from './appearance';
+  import { applyAppearance, backdropStrength, palettes, windowOpacity, systemBackdropEnabled, preferredBackdropStrength } from './appearance';
   import { applyNativeBackdrop, nativeBackdropStatus } from './native-backdrop';
 
   type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null;background:boolean;outline:boolean;blur:number|null};
@@ -262,11 +262,13 @@
       <output for="window-opacity">{100-windowOpacity(prefs,true)}%</output></div>
     <label class="switch-row"><span>{ui("Размытие рабочего стола и окон Windows")}</span><input type="checkbox" role="switch" checked={systemBackdropEnabled(prefs,true)}
       onchange={(event)=>changeGlass('ui_glass_system_blur',event.currentTarget.checked)}/></label>
-    <div class="field-line"><label for="backdrop-strength">{ui("Сила размытия за окном")}</label><input id="backdrop-strength" type="range" min="0" max="100" value={Number(prefs.ui_backdrop_strength??45)} disabled={!systemBackdropEnabled(prefs,true)}
+    <div class="field-line"><label for="backdrop-strength">{ui("Сила размытия за окном")}</label><input id="backdrop-strength" type="range" min="0" max="100" value={preferredBackdropStrength(prefs,true)} disabled={!systemBackdropEnabled(prefs,true)}
       oninput={(event)=>previewBackdrop(event.currentTarget.value)} onchange={(event)=>{previewBackdrop(event.currentTarget.value);void set('ui_backdrop_strength',event.currentTarget.value)}}/>
-      <output for="backdrop-strength">{prefs.ui_backdrop_strength??'45'}%</output></div>
+      <output for="backdrop-strength">{preferredBackdropStrength(prefs,true)}%</output></div>
     {#if systemBackdropEnabled(prefs,true)&&$nativeBackdropStatus?.state==='fallback'}
       <p class="muted" role="status">{t('desktopBlurFallback')}</p>
+    {:else if systemBackdropEnabled(prefs,true)&&$nativeBackdropStatus?.state==='error'}
+      <p class="muted" role="status">{t('desktopBlurError')}</p>
     {/if}
     {#if systemBackdropEnabled(prefs,true)&&windowOpacity(prefs,true)===100}
       <p class="muted">{ui("Увеличьте прозрачность фона окна, чтобы увидеть размытие рабочего стола.")}</p>

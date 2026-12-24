@@ -9,6 +9,8 @@ const profiles={
   opaque:{opacity:'100',blur:'0',strength:'45',background:'solid'},
   clear:{opacity:'70',blur:'0',strength:'45',background:'solid'},
   blurred:{opacity:'70',blur:'1',strength:'45',background:'solid'},
+  'perimeter-clear':{opacity:'85',blur:'0',strength:'15',background:'gradient'},
+  'perimeter-blurred':{opacity:'85',blur:'1',strength:'15',background:'gradient'},
   restore:{opacity:'65',blur:'0',strength:'63',background:'gradient'},
 };
 assert.ok(Object.hasOwn(profiles,profile));
@@ -28,10 +30,22 @@ try{
     document.documentElement.dataset.background===background,values);
   assert.equal(await page.locator('.main-glass-frame .lg-view,.main-glass-frame.lg-host').count(),0);
   assert.equal(await page.evaluate(()=>document.documentElement.dataset.fx),'off');
+  // Additional isolated raster proof of the real root/client/native chrome.
+  // Do not replace or modify the root's background/clip or native compositor.
+  // Only hide inner UI contents (not their geometry) for uniform edge sampling.
+  // The regular native desktop captures above still contain the full real UI.
+  await page.evaluate(perimeter=>{
+    document.getElementById('nexora-hosted-perimeter-qa')?.remove();
+    if(perimeter){
+      const style=document.createElement('style');style.id='nexora-hosted-perimeter-qa';
+      style.textContent='.nexora-workspace>.shell,.titlebar>*,.notification-stack{visibility:hidden!important}';
+      document.head.append(style);
+    }
+  },profile.startsWith('perimeter-'));
   let nativeBlur='not-requested';
   const result=await command('native',{name:'backdrop-radius',data:{strength:values.blur==='1'?Number(values.strength):0}});
   assert.ok(result&&typeof result==='object','Missing actual native backdrop outcome');
-  if(profile==='blurred'){
+  if(values.blur==='1'){
     if(result.state==='active')nativeBlur='active';
     else{
       assert.equal(result.state,'fallback');

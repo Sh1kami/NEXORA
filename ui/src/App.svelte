@@ -162,6 +162,11 @@
   let pending=false;
   let refreshAgain=false;
   async function refresh(){
+    // A visibility event or a global refresh broadcast (including locale
+    // saves and Google sign-in) may arrive before a profile/server exists.
+    // Bootstrap/onboarding initializes the first server-bound workspace;
+    // never turn an expected pre-profile state into a workspace error.
+    if(!boot?.server||boot.recovery)return;
     if(pending){refreshAgain=true;return;}
     pending=true;
     try{
@@ -226,7 +231,9 @@
     document.documentElement.dataset.effects=String(options.ui_effects??'balanced');
     document.documentElement.classList.toggle('reduce-motion',options.ui_reduced_motion==='1');
     if(view!=='widget'){
-      void applyNativeBackdrop(backdropStrength(options)).catch(cause=>error=message(cause));
+      // Automatic main-window appearance is optional, never an auth or
+      // finance error. Settings exposes the genuine native failure status.
+      void applyNativeBackdrop(backdropStrength(options)).catch(cause=>{if(view!=='main')error=message(cause)});
     }
     if(view==='main'){
       document.documentElement.style.setProperty('--ui-scale',String(options.ui_zoom??'1'));

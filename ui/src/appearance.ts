@@ -1,6 +1,7 @@
 export type Preferences = Record<string, string | boolean | null>;
 
-export const DEFAULT_MAIN_WINDOW_OPACITY=70;
+export const DEFAULT_MAIN_WINDOW_OPACITY=85;
+export const DEFAULT_MAIN_BACKDROP_STRENGTH=15;
 const mainWindow=()=>typeof document!=='undefined'&&document.documentElement.classList.contains('main-window');
 
 export function windowOpacity(options:Preferences,main=mainWindow()){
@@ -9,26 +10,29 @@ export function windowOpacity(options:Preferences,main=mainWindow()){
   const opacity=value===null||value===undefined||value===''?fallback:Number(value);
   return Number.isFinite(opacity)?Math.max(0,Math.min(opacity,100)):fallback;
 }
-export function systemBackdropEnabled(options:Preferences,_main=mainWindow()){
-  // Clear real desktop glass is the safe default; system blur is opt-in
-  // because unsupported Windows host brushes can turn opaque.
-  return options.ui_glass_system_blur==='1'||options.ui_glass_system_blur===true;
+export function systemBackdropEnabled(options:Preferences,main=mainWindow()){
+  // Main window defaults to gentle real Windows blur. Preserve explicitly
+  // stored opt-outs, and do not enable blur by default in auxiliary windows.
+  const value=options.ui_glass_system_blur;
+  if(value===undefined||value===null||value==='')return main;
+  return value==='1'||value===true;
+}
+export function preferredBackdropStrength(options:Preferences,main=mainWindow()){
+  const fallback=main?DEFAULT_MAIN_BACKDROP_STRENGTH:45;
+  const value=options.ui_backdrop_strength;
+  const strength=value===null||value===undefined||value===''?fallback:Number(value);
+  return Number.isFinite(strength)?Math.max(0,Math.min(strength,100)):fallback;
 }
 export function backdropStrength(options: Preferences,main=mainWindow()) {
   // An explicitly opaque main background cannot show a native blur.
   if(!systemBackdropEnabled(options,main)||(main&&windowOpacity(options,true)>=100))return 0;
-  const value=options.ui_backdrop_strength;
-  const strength=value===null||value===undefined||value===''?45:Number(value);
-  return Number.isFinite(strength)?Math.max(0,Math.min(strength,100)):45;
+  return preferredBackdropStrength(options,main);
 }
 
-// Login/recovery is a different surface from an authenticated workspace.
-// Fresh startup may request native blur transiently, but never save it or
-// override a user's explicit system-blur off (or fully opaque background).
+// Keep the same gentle native preference on login/recovery and workspace,
+// while startup's stronger minimum tint keeps the unauthenticated UI legible.
 export function startupBackdropStrength(options:Preferences){
-  if(windowOpacity(options,true)>=100)return 0;
-  const value=options.ui_glass_system_blur;
-  return value===undefined||value===null||value===''?40:backdropStrength(options,true);
+  return backdropStrength(options,true);
 }
 
 export const palettes = {

@@ -31,7 +31,7 @@ try {
   await page.addInitScript(()=>{
     const owner='12345678-1234-4234-8234-123456789abc',endpoint='https://script.google.com/macros/s/synthetic/exec';
     const workspace={server:'Phoenix',nickname:'Sync QA',accounts:[],archived:[],capital:'0',available:'0',deposits:[],goals:[],stock:[],trades:[],trade:{in_stock:'0',revenue:'0',commission:'0',profit:'0',losses:'0',sales:0,profitable:0},farm:[],assets:[],days:[],achievements:[],game:false,advanced:true,templates:[],cloudActive:true,lastReconciliation:null,lastAccount:null};
-    const f=window.__fixture={calls:[],copy:true,verified:true,pending:0};
+    const f=window.__fixture={calls:[],copy:true,verified:true,pending:0,pullPending:false,pullCursor:12,globalRevision:12,financeRevision:12};
     const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     window.__TAURI_INTERNALS__={transformCallback:()=>1,invoke:async(command,args)=>{
       if(command==='bootstrap')return {locale:'ru',server:'Phoenix',nickname:workspace.nickname,cloudActive:true,cloudAvailable:true,cloudPromptDismissed:true};
@@ -40,10 +40,10 @@ try {
       if(command==='action'&&args?.name==='profile_summary')return {id:owner,createdAt:1};
       if(command==='action'&&args?.name==='static-status')return {server:'Phoenix',id:'12345',state:'locked',legacy:null,legacy_ambiguous:false};
       if(command==='google_drive'&&args?.name==='status')return {available:true,connected:true};
-      if(command==='cloud'&&args?.name==='status')return {owner,endpoint,profileEndpoint:endpoint,enabled:true,available:true,connected:true,staged:true,status:{pending:f.pending,conflicts:0,blocked:0},conflicts:[],stockRejections:[]};
-      if(command==='cloud'&&args?.name==='sync'){f.calls.push('sync');await pause(500);return {pending:f.pending,conflicts:0,blocked:0,refreshed:true};}
+      if(command==='cloud'&&args?.name==='status')return {owner,endpoint,profileEndpoint:endpoint,enabled:true,available:true,connected:true,staged:true,status:{pending:f.pending,conflicts:0,blocked:0,pull_pending:f.pullPending,pull_cursor:f.pullCursor},conflicts:[],stockRejections:[]};
+      if(command==='cloud'&&args?.name==='sync'){f.calls.push('sync');await pause(500);return {pending:f.pending,conflicts:0,blocked:0,pull_pending:f.pullPending,pull_cursor:f.pullCursor,refreshed:true};}
       if(command==='google_drive'&&args?.name==='backup-linked'){f.calls.push('backup-linked');await pause(450);return {copied:f.copy};}
-      if(command==='google_drive'&&args?.name==='publish-finances'){f.calls.push('publish-finances');await pause(450);return {revision:12,verified:f.verified};}
+      if(command==='google_drive'&&args?.name==='publish-finances'){f.calls.push('publish-finances');await pause(450);return {revision:f.globalRevision,finance_revision:f.financeRevision,verified:f.verified};}
       if(command==='google_drive'&&args?.name!=='status'){f.calls.push('unexpected:'+args?.name);throw Error('unexpected drive mutation');}
       if(command==='cloud'&&args?.name==='privacy')return {};
       if(command==='cloud'&&args?.name==='static-identity')return {server:'Phoenix',id:'12345',state:'locked',legacy:null,legacy_ambiguous:false};
@@ -87,6 +87,18 @@ try {
   await panel.getByText(/Не все изменения синхронизированы/).waitFor();
   assert.deepEqual(await page.evaluate(()=>window.__fixture.calls),['sync']);
   assert.match(await panel.textContent(),/В очереди: 2/u);
+  await page.evaluate(()=>{Object.assign(window.__fixture,{pending:0,pullPending:true,calls:[]});});
+  await button.click();
+  await panel.getByText(/Загрузка облачной истории ещё не завершена/).waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.__fixture.calls),['sync']);
+  await page.evaluate(()=>{Object.assign(window.__fixture,{pullPending:false,globalRevision:150,financeRevision:12,calls:[]});});
+  await button.click();
+  await panel.getByText('Данные синхронизированы. Копия доступа и журнал сохранены в Google Диске.',{exact:true}).waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.__fixture.calls),['sync','backup-linked','publish-finances']);
+  await page.evaluate(()=>{Object.assign(window.__fixture,{financeRevision:13,calls:[]});});
+  await button.click();
+  await panel.getByText(/Загрузка облачной истории ещё не завершена/).waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.__fixture.calls),['sync','backup-linked','publish-finances']);
   assert.deepEqual(errors,[]);
   console.log('Manual sync UI: one action across Profile and Settings, progress and permanent result, double click dedup, partial/pending, explicit recovery separate. Screenshots:',out);
 }finally{await browser?.close();await new Promise(resolve=>app.close(resolve));}
