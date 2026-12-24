@@ -147,7 +147,8 @@ try{
     const strength=page.getByLabel('Сила размытия за окном');
     assert.equal(await opacity.isVisible(),true);
     assert.equal(await opacity.inputValue(),'40');
-    assert.equal(await blur.isChecked(),true);
+    assert.equal(await blur.isChecked(),false);
+    assert.equal(await strength.isDisabled(),true);
     assert.equal(await strength.inputValue(),'45');
     assert.equal(await page.locator('details.appearance-advanced').evaluate(el=>el.open),false);
     const preference=async(key,value)=>wait(async()=>(await command('preferences'))[key]===value);
@@ -157,6 +158,7 @@ try{
     // Never change its OS settings or require a specific compositor theme:
     // check the real window region + client alpha and explicit preferences.
     await opacity.fill('35');await preference('ui_window_opacity','65');await alpha('0.65');
+    await blur.check();await preference('ui_glass_system_blur','1');
     await strength.fill('63');await preference('ui_backdrop_strength','63');
     await blur.uncheck();await preference('ui_glass_system_blur','0');
     assert.equal(await strength.isDisabled(),true);

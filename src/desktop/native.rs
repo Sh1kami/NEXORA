@@ -343,7 +343,7 @@ pub async fn native(
     state: tauri::State<'_, State>,
     name: String,
     data: Value,
-) -> Result<()> {
+) -> Result<Value> {
     match name.as_str() {
         "show" => window.show().map_err(err)?,
         "minimize" => window.minimize().map_err(err)?,
@@ -385,7 +385,8 @@ pub async fn native(
                     let _ = reply.send(super::backdrop::set(&on_main, strength));
                 })
                 .map_err(err)?;
-            blocking(move || result.recv_timeout(Duration::from_secs(3)).map_err(err)?).await?;
+            let outcome=blocking(move || result.recv_timeout(Duration::from_secs(3)).map_err(err)?).await?;
+            return serde_json::to_value(outcome).map_err(err);
         }
         #[cfg(windows)]
         "start-menu" => {
@@ -432,7 +433,7 @@ pub async fn native(
         }
         _ => return Err("Неизвестное действие окна".into()),
     }
-    Ok(())
+    Ok(Value::Null)
 }
 
 const TRAY_ID: &str = "nexora";

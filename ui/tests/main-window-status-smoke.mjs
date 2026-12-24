@@ -97,6 +97,9 @@ try{
   if(!baseline){
     assert.equal(await page.evaluate(()=>document.documentElement.style.getPropertyValue('--window-alpha')),'0.65');
     assert.equal(await page.locator('.main-glass-frame .lg-view,.main-glass-frame.lg-host').count(),0,'No second tinted viewport-wide optical plane');
+    const blurToggle=page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'});
+    assert.equal(await blurToggle.isChecked(),false);
+    await blurToggle.check();
     await page.waitForFunction(()=>window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength===45));
     await page.getByRole('switch',{name:'Интерактивные FX',exact:true}).click();
     await page.waitForFunction(()=>document.documentElement.dataset.fx==='off');
@@ -164,14 +167,15 @@ try{
     await page.goto(origin+'/?testDefaults=1');
     await page.locator('.simple-dashboard').waitFor();
     await page.waitForFunction(()=>document.documentElement.style.getPropertyValue('--window-alpha')==='0.6');
-    await page.waitForFunction(()=>window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength===45));
+    await page.waitForFunction(()=>window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength===0));
+    assert.equal(await page.evaluate(()=>window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength>0)),false);
     await page.locator('.nexora-workspace .lg-host .lg-view').first().waitFor();
     await corners('default-transparent');
     await page.locator('.bottom-nav').getByRole('button',{name:'Ещё',exact:true}).click();
     await page.locator('.more-grid').getByRole('button',{name:'Настройки',exact:true}).click();
     assert.equal(await page.getByLabel('Прозрачность фона окна').inputValue(),'40');
     assert.equal(await page.getByLabel('Прозрачность фона окна').isVisible(),true);
-    assert.equal(await page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'}).isChecked(),true);
+    assert.equal(await page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'}).isChecked(),false);
     assert.equal(await page.locator('details.appearance-advanced').evaluate(node=>node.open),false);
   }
   assert.deepEqual(errors,[]);

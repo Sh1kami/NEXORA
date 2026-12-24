@@ -29,14 +29,15 @@ try{
   assert.equal(await page.locator('.main-glass-frame .lg-view,.main-glass-frame.lg-host').count(),0);
   assert.equal(await page.evaluate(()=>document.documentElement.dataset.fx),'off');
   let nativeBlur='not-requested';
-  try{
-    await command('native',{name:'backdrop-radius',data:{strength:values.blur==='1'?Number(values.strength):0}});
-    if(profile==='blurred')nativeBlur='active';
-  }catch(error){
-    // Only the application's explicit Windows transparency-policy rejection
-    // qualifies as unsupported. Do not mask unexpected compositor errors.
-    if(profile!=='blurred'||!String(error).includes('В Windows отключены эффекты прозрачности.'))throw error;
-    nativeBlur='policy-disabled';
-  }
+  const result=await command('native',{name:'backdrop-radius',data:{strength:values.blur==='1'?Number(values.strength):0}});
+  assert.ok(result&&typeof result==='object','Missing actual native backdrop outcome');
+  if(profile==='blurred'){
+    if(result.state==='active')nativeBlur='active';
+    else{
+      assert.equal(result.state,'fallback');
+      assert.ok(['server-policy','remote-session','compositor-disabled','policy-disabled','effects-unsupported','effects-slow'].includes(result.reason),'Unknown runtime error is not a supported fallback');
+      nativeBlur=result.reason;
+    }
+  }else assert.equal(result.state,'clear');
   console.log(JSON.stringify({profile,nativeBlur}));
 }finally{await browser.close();}

@@ -6,13 +6,13 @@ use windows::{
     },
     System::{DispatcherQueue, DispatcherQueueController},
     UI::Composition::{
-        CompositionEffectBrush, CompositionEffectSourceParameter, CompositionGetValueStatus,
+        CompositionCapabilities, CompositionEffectBrush, CompositionEffectSourceParameter, CompositionGetValueStatus,
         CompositionRoundedRectangleGeometry, Compositor, Desktop::DesktopWindowTarget, SpriteVisual,
     },
     UI::ViewManagement::UISettings,
     Win32::{
         Foundation::{E_INVALIDARG, HWND},
-        Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute},
+        Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmIsCompositionEnabled, DwmSetWindowAttribute},
         System::WinRT::{
             Composition::ICompositorDesktopInterop,
             CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT,
@@ -228,6 +228,65 @@ fn blur_curve(strength: u8) -> (f32, f32) {
     )
 }
 
+// The host brush can silently return black even after successful API
+// calls. Never give that optional main-window visual the entire backdrop.
+fn visual_opacity(opacity:f32,main:bool)->f32{
+    if main{opacity*0.55}else{opacity}
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag="state",rename_all="kebab-case")]
+pub enum BackdropOutcome{
+    Clear,
+    Active,
+    Fallback{reason:&'static str},
+}
+
+fn server_edition()->bool{
+    use windows_sys::Win32::System::SystemInformation::{GetVersionExW,OSVERSIONINFOEXW};
+    let mut version=unsafe{std::mem::zeroed::<OSVERSIONINFOEXW>()};
+    version.dwOSVersionInfoSize=std::mem::size_of::<OSVERSIONINFOEXW>() as u32;
+    // Real product type: server (3) or domain controller (2).
+    (unsafe{GetVersionExW((&mut version as *mut OSVERSIONINFOEXW).cast())})!=0
+        && matches!(version.wProductType,2|3)
+}
+
+fn remote_session()->bool{
+    use windows_sys::Win32::{System::RemoteDesktop::{
+        WTSQuerySessionInformationW,WTSFreeMemory,WTSClientProtocolType,
+        WTS_CURRENT_SERVER_HANDLE,WTS_CURRENT_SESSION},
+        UI::WindowsAndMessaging::{GetSystemMetrics,SM_REMOTESESSION}};
+    if unsafe{GetSystemMetrics(SM_REMOTESESSION)}!=0{return true;}
+    let mut buffer=std::ptr::null_mut::<u16>();
+    let mut bytes=0u32;
+    let ok=unsafe{WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE,WTS_CURRENT_SESSION,
+        WTSClientProtocolType,&mut buffer,&mut bytes)};
+    let remote=ok!=0&&!buffer.is_null()&&bytes>=2&&matches!(unsafe{*buffer},1|2);
+    if !buffer.is_null(){unsafe{WTSFreeMemory(buffer.cast());}}
+    remote
+}
+
+fn clear_only_reason()->Option<&'static str>{
+    // Explicit NEXORA support policy: real hosted Server pixels returned
+    // opaque black despite API success. Do not claim Windows disables all
+    // effects there; choose usable transparent glass on that product type.
+    if server_edition(){return Some("server-policy");}
+    if remote_session(){return Some("remote-session");}
+    if unsafe{DwmIsCompositionEnabled()}.is_ok_and(|enabled|!enabled.as_bool()){
+        return Some("compositor-disabled");
+    }
+    if UISettings::new().and_then(|settings|settings.AdvancedEffectsEnabled()).is_ok_and(|enabled|!enabled){
+        return Some("policy-disabled");
+    }
+    // GetForCurrentView can be unavailable in Win32. API errors are not
+    // evidence of unsupported hardware; only explicit false qualifies.
+    if let Ok(capabilities)=CompositionCapabilities::GetForCurrentView(){
+        if capabilities.AreEffectsSupported().is_ok_and(|supported|!supported){return Some("effects-unsupported");}
+        if capabilities.AreEffectsFast().is_ok_and(|fast|!fast){return Some("effects-slow");}
+    }
+    None
+}
+
 thread_local! {
     static QUEUE: RefCell<Option<DispatcherQueueController>> = const { RefCell::new(None) };
     static MAIN_FRAME: RefCell<Option<MainFrame>> = const { RefCell::new(None) };
@@ -309,7 +368,7 @@ impl Backdrop {
         Ok(())
     }
 
-    fn radius(&self, strength: u8) -> windows::core::Result<()> {
+    fn radius(&self, strength: u8, main:bool) -> windows::core::Result<()> {
         if strength == 0 {
             self.visual.SetOpacity(0.0)?;
             self.visual.SetIsVisible(false)?;
@@ -321,6 +380,7 @@ impl Backdrop {
         }
         let property = HSTRING::from("Blur.BlurAmount");
         let (radius, opacity) = blur_curve(strength);
+        let opacity=visual_opacity(opacity,main);
         let properties = self.brush.Properties()?;
         properties.InsertScalar(&property, radius)?;
         let mut actual = 0.0;
@@ -339,7 +399,7 @@ impl Backdrop {
 
 #[cfg(test)]
 mod tests {
-    use super::blur_curve;
+    use super::{blur_curve,visual_opacity};
     #[test]
     fn native_blur_starts_gently_and_increases_monotonically() {
         assert_eq!(blur_curve(0), (0.0, 0.0));
@@ -349,11 +409,24 @@ mod tests {
             let (previous_radius, previous_opacity) = blur_curve(strength - 1);
             let (radius, opacity) = blur_curve(strength);
             assert!(radius > previous_radius && opacity >= previous_opacity && opacity <= 1.0);
+            assert!(visual_opacity(opacity,true)<=0.55);
+            assert!(visual_opacity(opacity,true)>=visual_opacity(previous_opacity,true));
+            assert_eq!(visual_opacity(opacity,false),opacity);
         }
     }
 }
 
-pub fn set(window: &tauri::WebviewWindow, strength: u8) -> Result<(), String> {
+fn clear(layer: &mut HashMap<String,(isize,Backdrop)>,label:&str,hwnd:HWND)->Result<(),String>{
+    if let Some((_,backdrop))=layer.remove(label){
+        let _=backdrop.radius(0,label=="main");
+        // Drop the target even if hiding its visual failed.
+        drop(backdrop);
+        enable_host_brush(hwnd,false).map_err(|error|error.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn set(window: &tauri::WebviewWindow, strength: u8) -> Result<BackdropOutcome, String> {
     let hwnd = HWND(window.hwnd().map_err(|error| error.to_string())?.0.cast());
     let main_frame=MainFrame::read(window);
     WINDOWS.with(|slot| {
@@ -366,35 +439,37 @@ pub fn set(window: &tauri::WebviewWindow, strength: u8) -> Result<(), String> {
         {
             windows.remove(label);
         }
-        if !windows.contains_key(label) && strength == 0 {
-            return Ok(());
+        if strength==0{
+            clear(&mut windows,label,hwnd)?;
+            return Ok(BackdropOutcome::Clear);
         }
-        if strength==0 {
-            if let Some((_,backdrop))=windows.remove(label){let _=backdrop.radius(0);}
-            return enable_host_brush(hwnd,false).map_err(|error|error.to_string());
-        }
-        // Windows may render a solid host backdrop when its transparency policy is off.
-        // Keep the ordinary transparent window usable instead of drawing that opaque layer.
-        if UISettings::new().and_then(|settings|settings.AdvancedEffectsEnabled()).is_ok_and(|enabled|!enabled){
-            if let Some((_,backdrop))=windows.remove(label){let _=backdrop.radius(0);}
-            let _=enable_host_brush(hwnd,false);
-            return Err("В Windows отключены эффекты прозрачности. Включите их в системных настройках для размытия фона.".into());
+        if let Some(reason)=clear_only_reason(){
+            clear(&mut windows,label,hwnd)?;
+            return Ok(BackdropOutcome::Fallback{reason});
         }
         if !windows.contains_key(label) {
-            enable_host_brush(hwnd, true).map_err(|error| error.to_string())?;
+            if let Err(error)=enable_host_brush(hwnd,true){
+                let _=enable_host_brush(hwnd,false);
+                return Err(error.to_string());
+            }
             match Backdrop::new(hwnd,label=="main") {
                 Ok(backdrop) => {
                     windows.insert(label.to_owned(), (handle, backdrop));
                 }
                 Err(error) => {
-                    let _ = enable_host_brush(hwnd, false);
+                    enable_host_brush(hwnd,false).map_err(|cleanup|cleanup.to_string())?;
                     return Err(error.to_string());
                 }
             }
         }
         let (_, backdrop) = windows.get(label).expect("initialized backdrop");
         if let Some(frame)=main_frame{let _=backdrop.clip_frame(frame);}
-        backdrop.radius(strength).map_err(|error| error.to_string())
+        let result=backdrop.radius(strength,label=="main");
+        if let Err(error)=result{
+            clear(&mut windows,label,hwnd)?;
+            return Err(error.to_string());
+        }
+        Ok(BackdropOutcome::Active)
     })
 }
 

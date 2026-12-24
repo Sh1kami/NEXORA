@@ -329,18 +329,18 @@ index e7de2e8..012568f 100644
  
  pub async fn blocking<T: Send + 'static>(
 diff --git a/src/desktop/native.rs b/src/desktop/native.rs
-index f2e2ca4..6e3e92c 100644
+index cbf3a11..076486f 100644
 --- a/src/desktop/native.rs
 +++ b/src/desktop/native.rs
 @@ -344,6 +344,7 @@ pub async fn native(
      name: String,
      data: Value,
- ) -> Result<()> {
+ ) -> Result<Value> {
 +    if matches!(name.as_str(),"start-menu"|"autostart"){return Err("Google QA: интеграция с Windows отключена".into());}
      match name.as_str() {
          "show" => window.show().map_err(err)?,
          "minimize" => window.minimize().map_err(err)?,
-@@ -447,7 +448,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+@@ -448,7 +449,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
          menu::{Menu, MenuItem},
          tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
      };
@@ -349,7 +349,7 @@ index f2e2ca4..6e3e92c 100644
      let quick = MenuItem::with_id(app, "quick", "Быстрое меню", true, None::<&str>)?;
      let widgets = MenuItem::with_id(app, "widgets", "Показать виджеты", true, None::<&str>)?;
      let sync = MenuItem::with_id(app, "sync", "Синхронизировать", true, None::<&str>)?;
-@@ -455,7 +456,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+@@ -456,7 +457,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
      let menu = Menu::with_items(app, &[&show, &quick, &widgets, &sync, &exit])?;
      let mut tray = TrayIconBuilder::with_id(TRAY_ID)
          .menu(&menu)
@@ -551,10 +551,10 @@ index c79715d..a9944bf 100644
          "width": 1280,
          "height": 800,
 diff --git a/ui/src/App.svelte b/ui/src/App.svelte
-index 47150ee..3591d07 100644
+index c0e7256..5c1648a 100644
 --- a/ui/src/App.svelte
 +++ b/ui/src/App.svelte
-@@ -399,7 +399,7 @@
+@@ -400,7 +400,7 @@
        </div>
      {/if}
      <div class="title-drag" role="presentation" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}

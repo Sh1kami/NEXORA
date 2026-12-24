@@ -184,6 +184,7 @@ class GateTest(unittest.TestCase):
         report={"schema":1,"sourceSha":source,"binarySha256":binary,"desktopMode":"hosted-interactive-default",
                 "allPassed":True,"visualComposition":{
                     "desktop":"verified","nativeBlur":"verified","outsideContrast":221,
+                    "hostEvidence":{"productType":1,"remoteSession":False,"wtsProtocol":0,"compositionEnabled":True},
                     "opaqueEdgeContrast":1,"clearEdgeContrast":80,"clearEdgeUniformity":2,
                     "clearFineContrast":79,"blurredEdgeContrast":78,"blurredFineContrast":10,
                     "opaqueWorkspaceContrast":1,"clearWorkspaceContrast":35,"blurredWorkspaceContrast":34},
@@ -208,11 +209,21 @@ class GateTest(unittest.TestCase):
         with self.assertRaises(RuntimeError): gate.user_native_proof(bad,source,binary)
         bad=copy.deepcopy(report);bad["visualComposition"]["blurredFineContrast"]=79
         with self.assertRaises(RuntimeError): gate.user_native_proof(bad,source,binary)
+        # An opaque black brush mixed at half opacity is just dimming, not blur.
+        bad=copy.deepcopy(report);bad["visualComposition"].update(blurredEdgeContrast=40,blurredFineContrast=39)
+        with self.assertRaises(RuntimeError): gate.user_native_proof(bad,source,binary)
         supported=copy.deepcopy(report);supported["visualComposition"].update(
-            nativeBlur="policy-disabled",blurredEdgeContrast=80,blurredFineContrast=None)
+            nativeBlur="server-policy",blurredEdgeContrast=80,blurredFineContrast=79,blurredWorkspaceContrast=35)
+        with self.assertRaises(RuntimeError): gate.user_native_proof(supported,source,binary)
+        supported["visualComposition"]["hostEvidence"]["productType"]=3
         gate.user_native_proof(supported,source,binary)
         supported["visualComposition"]["blurredEdgeContrast"]=0
         with self.assertRaises(RuntimeError): gate.user_native_proof(supported,source,binary)
+        remote=copy.deepcopy(report);remote["visualComposition"].update(
+            nativeBlur="remote-session",blurredEdgeContrast=80,blurredFineContrast=79,blurredWorkspaceContrast=35)
+        with self.assertRaises(RuntimeError): gate.user_native_proof(remote,source,binary)
+        remote["visualComposition"]["hostEvidence"]["wtsProtocol"]=2
+        gate.user_native_proof(remote,source,binary)
         sample={"mode":"fresh","success":True,"checks":dict.fromkeys(MODES["fresh"]-HOST_VISUAL_CHECKS,True)}
         self.assertEqual(scenario_reply(gate.json.dumps(sample),"fresh"),sample["checks"])
         with self.assertRaises(AssertionError): scenario_reply(gate.json.dumps(sample),"offline")

@@ -291,7 +291,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByText('Никнейм сохранён',{exact:true}).waitFor();
     assert.equal(await page.getByLabel('Прозрачность фона окна').isVisible(),true);
     assert.equal(await page.getByLabel('Прозрачность фона окна').inputValue(),'40');
-    assert.equal(await page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'}).isChecked(),true);
+    assert.equal(await page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'}).isChecked(),false);
     await page.getByLabel('Цветовая гамма').selectOption('ocean');
     const extras=page.locator('details.appearance-advanced');
     if(!await extras.evaluate(el=>el.open))await extras.locator('summary').click();
@@ -538,9 +538,12 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
       Array.from(document.querySelectorAll('feDisplacementMap')).some(node=>Number(node.getAttribute('scale'))!==0)&&
       Array.from(document.querySelectorAll('.lg-view')).some(node=>getComputedStyle(node).backdropFilter.includes('url(')));
     const radius=strength=>command('native',{name:'backdrop-radius',data:{strength}});
-    for(const strength of [0,1,2,5,12,20,48,100,0,1,0])await radius(strength);
+    for(const strength of [0,1,2,5,12,20,48,100,0,1,0]){
+      const result=await radius(strength);
+      assert.ok(strength===0?result.state==='clear':['active','fallback'].includes(result.state));
+    }
     await assert.rejects(radius(101));
-    console.log('WebView2 applies the imported optical displacement filter; native host backdrop accepted Gaussian blur strengths and disabled at zero');
+    console.log('WebView2 applies the optical filter; native backdrop requests return active, clear or explicit capability fallback. Actual native blur requires separate pixel proof.');
   }else if(mode==='rc12-reported-bugs'){
     await onboard('NEXORA QA Reported Bugs',true);
     const results=await command('legal',{name:'search',data:{query:'УК5.5',scope:'ooc',title:'Дорожный кодекс',favorites:false}});

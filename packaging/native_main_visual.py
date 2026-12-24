@@ -11,29 +11,51 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 ROOT=Path(__file__).resolve().parent.parent
 HOST_VISUAL_CHECKS={"desktopComposition","nativeBlurVerifiedOrUnsupported"}
-METRIC_KEYS={"desktop","nativeBlur","outsideContrast","opaqueEdgeContrast",
+FALLBACK_REASONS={"server-policy","remote-session","compositor-disabled",
+                  "policy-disabled","effects-unsupported","effects-slow"}
+METRIC_KEYS={"desktop","nativeBlur","hostEvidence","outsideContrast","opaqueEdgeContrast",
             "clearEdgeContrast","clearEdgeUniformity","clearFineContrast",
             "blurredEdgeContrast","blurredFineContrast","opaqueWorkspaceContrast",
             "clearWorkspaceContrast","blurredWorkspaceContrast"}
 
 
 def composition_proof_valid(report):
-    """Fail closed: an unsupported-policy blur is not a verified blur."""
+    """Require real workspace light, and real detail attenuation or clear fallback."""
     if not isinstance(report,dict) or set(report)!=METRIC_KEYS:
         return False
-    if report["desktop"]!="verified" or report["nativeBlur"] not in ("verified","policy-disabled"):
+    reason=report["nativeBlur"]
+    if report["desktop"]!="verified" or not isinstance(reason,str) or reason not in FALLBACK_REASONS|{"verified"}:
+        return False
+    host=report["hostEvidence"]
+    if not isinstance(host,dict) or set(host)!={"productType","remoteSession","wtsProtocol","compositionEnabled"}:
+        return False
+    if (type(host["productType"]) is not int or host["productType"] not in (1,2,3)
+            or type(host["remoteSession"]) is not bool
+            or (host["wtsProtocol"] is not None and (type(host["wtsProtocol"]) is not int or host["wtsProtocol"] not in (0,1,2)))
+            or (host["compositionEnabled"] is not None and type(host["compositionEnabled"]) is not bool)):
+        return False
+    server=host["productType"] in (2,3)
+    remote=host["remoteSession"] or host["wtsProtocol"] in (1,2)
+    # Verify independently observed Windows product/session/composition
+    # evidence; policy/effects reasons come from exact successful native
+    # capability queries, not from a failed pixel test or generic error.
+    if server != (reason=="server-policy"):
+        return False
+    if not server and remote != (reason=="remote-session"):
+        return False
+    if not server and not remote and host["compositionEnabled"] is False and reason!="compositor-disabled":
+        return False
+    if reason=="compositor-disabled" and host["compositionEnabled"] is not False:
         return False
     def number(key):
         value=report[key]
         return type(value) in (int,float) and math.isfinite(value) and 0<=value<=255
-    fixed=("outsideContrast","opaqueEdgeContrast","clearEdgeContrast",
-           "clearEdgeUniformity","clearFineContrast","blurredEdgeContrast",
-           "opaqueWorkspaceContrast","clearWorkspaceContrast","blurredWorkspaceContrast")
-    if not all(number(key) for key in fixed):
+    if not all(number(key) for key in METRIC_KEYS-{"desktop","nativeBlur","hostEvidence"}):
         return False
     if not (report["outsideContrast"]>=170 and report["opaqueEdgeContrast"]<=6
             and report["clearEdgeContrast"]>=20 and report["clearEdgeUniformity"]<=18
@@ -41,11 +63,39 @@ def composition_proof_valid(report):
             and report["opaqueWorkspaceContrast"]<=6 and report["clearWorkspaceContrast"]>=15
             and report["blurredWorkspaceContrast"]>=10):
         return False
-    if report["nativeBlur"]=="policy-disabled":
-        # Policy-disabled fallback must still pass desktop light through.
-        return report["blurredFineContrast"] is None
-    return (number("blurredFineContrast")
-            and report["blurredFineContrast"]<=report["clearFineContrast"]*.7)
+    if reason in FALLBACK_REASONS:
+        # Explicit fallback must be an actual removed host layer. Require
+        # clear broad, fine AND workspace responses to remain near baseline.
+        return all(abs(report[actual]-report[baseline])<=max(5,report[baseline]*.15)
+                   for actual,baseline in (("blurredEdgeContrast","clearEdgeContrast"),
+                    ("blurredFineContrast","clearFineContrast"),("blurredWorkspaceContrast","clearWorkspaceContrast")))
+    # A black sheet with partial opacity attenuates broad and fine light
+    # equally. Compare normalized fine/broad response to reject fake blur.
+    return (report["blurredFineContrast"]*report["clearEdgeContrast"]
+            <=.7*report["clearFineContrast"]*report["blurredEdgeContrast"])
+
+
+def host_evidence(smoke):
+    c,w=smoke.c,smoke.w
+    product=int(sys.getwindowsversion().product_type)
+    metric=smoke.bind(smoke.user,"GetSystemMetrics",c.c_int,c.c_int)
+    remote=bool(metric(0x1000)) # SM_REMOTESESSION
+    protocol=None
+    wts=c.WinDLL("wtsapi32")
+    query=smoke.bind(wts,"WTSQuerySessionInformationW",w.BOOL,w.HANDLE,w.DWORD,c.c_int,
+                     c.POINTER(c.c_void_p),c.POINTER(w.DWORD))
+    free=smoke.bind(wts,"WTSFreeMemory",None,c.c_void_p)
+    buffer=c.c_void_p()
+    length=w.DWORD()
+    try:
+        if query(None,0xffffffff,16,c.byref(buffer),c.byref(length)) and buffer.value and length.value>=2:
+            protocol=int(c.cast(buffer,c.POINTER(c.c_ushort)).contents.value)
+    finally:
+        if buffer.value:free(buffer)
+    dwm=smoke.bind(c.WinDLL("dwmapi"),"DwmIsCompositionEnabled",c.c_long,c.POINTER(w.BOOL))
+    enabled=w.BOOL()
+    composition=bool(enabled.value) if dwm(c.byref(enabled))>=0 else None
+    return {"productType":product,"remoteSession":remote,"wtsProtocol":protocol,"compositionEnabled":composition}
 
 
 def verify_main_surface(smoke, hwnd, port, node_env, output, work):
@@ -58,7 +108,7 @@ def verify_main_surface(smoke, hwnd, port, node_env, output, work):
     c,w=smoke.c,smoke.w
     output.mkdir(parents=True,exist_ok=False)
     previous=smoke.set_thread_dpi(c.c_void_p(-4))
-    metrics={"desktop":"unverified","nativeBlur":"unverified",
+    metrics={"desktop":"unverified","nativeBlur":"unverified","hostEvidence":host_evidence(smoke),
              "outsideContrast":None,"opaqueEdgeContrast":None,"clearEdgeContrast":None,
              "clearEdgeUniformity":None,"clearFineContrast":None,
              "blurredEdgeContrast":None,"blurredFineContrast":None,
@@ -157,7 +207,7 @@ def verify_main_surface(smoke, hwnd, port, node_env, output, work):
                     raise RuntimeError(redact_diagnostics(stderr.encode("utf-8"),work))
                 reply=json.loads(stdout.strip())
                 assert set(reply)=={"profile","nativeBlur"} and reply["profile"]==profile
-                assert reply["nativeBlur"] in (("active","policy-disabled") if profile=="blurred" else ("not-requested",))
+                assert reply["nativeBlur"] in ((FALLBACK_REASONS|{"active"}) if profile=="blurred" else {"not-requested"})
                 settle(1)
                 return reply["nativeBlur"]
             finally:
@@ -184,11 +234,8 @@ def verify_main_surface(smoke, hwnd, port, node_env, output, work):
         blurred_fine=capture("blurred","fine")
         metrics["blurredEdgeContrast"]=round(min(contrasts(blurred,near+deeper)),3)
         metrics["blurredWorkspaceContrast"]=round(mean(contrasts(blurred,workspace)),3)
-        if support=="active":
-            metrics["nativeBlur"]="verified"
-            metrics["blurredFineContrast"]=round(mean(contrasts(blurred_fine,near+deeper)),3)
-        else:
-            metrics["nativeBlur"]="policy-disabled"
+        metrics["nativeBlur"]="verified" if support=="active" else support
+        metrics["blurredFineContrast"]=round(mean(contrasts(blurred_fine,near+deeper)),3)
         assert composition_proof_valid(metrics),f"Native desktop composition regression: {metrics}"
         return metrics
     finally:

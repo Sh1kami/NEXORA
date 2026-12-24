@@ -21,9 +21,9 @@ jobs:
       GIT_CONFIG_VALUE_0: 'false'
       GIT_CONFIG_KEY_1: 'core.eol'
       GIT_CONFIG_VALUE_1: 'lf'
-      QA_SOURCE: 'bd4777ba3bd8bdd78e4ca7edc1c5a82602309518'
-      QA_TREE: 'ede5b9b075c414c10d59b66cc6eea1c737d81035'
-      QA_OVERLAY_SHA256: '4c6f0524fb371e65138cbb597e12442b506a2373d5bbe3b8f93a7ead617f0252'
+      QA_SOURCE: '8a62454df1409a3a8a77b91ef7e80b014548c4d0'
+      QA_TREE: 'efbf42c512937c314073aece848a9a58f818f863'
+      QA_OVERLAY_SHA256: '57c4926e0cb90e7605726c5c1c8681d80f4172de8b2750a9835d9a70f1069853'
       NEXORA_GOOGLE_QA_ISOLATED: '1'
       NEXORA_CLOUD_ENDPOINT: 'https://script.google.com/macros/s/AKfycbxN_ZeLTHGdt-h2FRD83TUOjBMWIQpobBvooEQdwl0xPLR8IDbEzmZKTMmSOVCX3NnVPA/exec'
       NEXORA_AI_ENDPOINT: 'https://qa-disabled.invalid/'
@@ -41,7 +41,7 @@ jobs:
       - name: Check out exact reviewed stable source
         uses: actions/checkout@v4
         with:
-          ref: 'bd4777ba3bd8bdd78e4ca7edc1c5a82602309518'
+          ref: '8a62454df1409a3a8a77b91ef7e80b014548c4d0'
           path: stable-source
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -228,10 +228,11 @@ jobs:
 
           def scan(child):
               handles = []
-              counts = {"owned": 0, "visible": 0, "untitled": 0, "exact": 0}
+              counts = {"enumerated": 0, "owned": 0, "visible": 0, "untitled": 0, "exact": 0}
 
               @enum_callback
               def collect(hwnd, _):
+                  counts["enumerated"] += 1
                   pid = w.DWORD()
                   pid_for_window(hwnd, c.byref(pid))
                   if pid.value != child.pid:
@@ -249,7 +250,15 @@ jobs:
                       handles.append(hwnd)
                   return True
 
-              check(enumerate_windows(child.desktop, collect, 0))
+              # A newly created private desktop may have no windows yet.
+              # Win32 can return zero with no last error in that case.
+              # Never accept partial enumeration or a real native error.
+              c.set_last_error(0)
+              if not enumerate_windows(child.desktop, collect, 0):
+                  error = c.get_last_error()
+                  if error != 0 or counts["enumerated"] != 0:
+                      raise RuntimeError(f"QA native window enumeration failed (WinError {error}); counts={counts}")
+                  # Empty, no-error scan: caller retries until its deadline.
               return handles, counts
 
           def require_alive(child, cycle):
