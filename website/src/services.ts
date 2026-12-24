@@ -14,7 +14,8 @@ export type Release = {
 };
 export type CloudStats = {registered:number;online:number;checked:number;window_seconds:number};
 export type SupportEntry = {name:string|null;amount:number|null;status?:string|null;founding?:boolean;anonymous:boolean};
-export type Hall = {configured:boolean;providers:unknown[];count:number|null;leaders:SupportEntry[];recent:SupportEntry[]};
+export type SupportProvider = {id:'donatello'|'wayforpay'|'kofi'|'mono-jar';label:string;url:string};
+export type Hall = {configured:boolean;providers:SupportProvider[];count:number|null;leaders:SupportEntry[];recent:SupportEntry[]};
 export type LoadState = 'loading' | 'ready' | 'unavailable';
 
 const isObject = (x: unknown): x is Record<string,unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
@@ -112,10 +113,37 @@ function parseEntry(value: unknown): SupportEntry|null {
   const anonymous=value.anonymous===true;
   return {name:anonymous?null:text(value.name),amount:isCount(value.amount)?value.amount:null,status:text(value.status),founding:value.founding===true,anonymous};
 }
+// Only render hosted checkout links whose provider/domain/path matches the
+// supported server configuration. Strings, lookalikes, redirects via query
+// parameters and arbitrary payment destinations never become active buttons.
+export function parseSupportProvider(value:unknown):SupportProvider|null{
+  if(!isObject(value)||typeof value.url!=='string'||/[\s\\?#]/u.test(value.url))return null;
+  const id=value.id;
+  if(id!=='donatello'&&id!=='wayforpay'&&id!=='kofi'&&id!=='mono-jar')return null;
+  try{
+    const url=new URL(value.url);
+    if(url.protocol!=='https:'||url.port||url.username||url.password||url.search||url.hash)return null;
+    const reservedDonatello=new Set('main,open,rules,individuals,verification,terms,privacy,about,contacts,login,register,customer-account,faq,blog,api,dashboard,help,support,pricing,fop,en,uk,ru'.split(','));
+    const slug=url.pathname.replace(/^\//,'').replace(/\/$/,'').toLowerCase();
+    const approved=id==='donatello'
+      ?url.hostname==='donatello.to'&&/^\/[A-Za-z0-9_-]{1,80}\/?$/.test(url.pathname)&&!reservedDonatello.has(slug)
+      :id==='wayforpay'
+      ?url.hostname==='secure.wayforpay.com'&&/^\/donate\/[A-Za-z0-9_-]{1,100}$/.test(url.pathname)
+      :id==='kofi'
+        ?['ko-fi.com','www.ko-fi.com'].includes(url.hostname)&&/^\/[A-Za-z0-9_-]{1,100}$/.test(url.pathname)
+        :url.hostname==='send.monobank.ua'&&/^\/jar\/[A-Za-z0-9]{1,100}$/.test(url.pathname);
+    if(!approved)return null;
+    const labels={donatello:'Donatello',wayforpay:'WayForPay',kofi:'Ko-fi','mono-jar':'monobank Банка'} as const;
+    return {id,label:labels[id],url:url.href};
+  }catch{return null;}
+}
 function parseHall(value:unknown):Hall|null{
   if(!isObject(value)||typeof value.configured!=='boolean'||!Array.isArray(value.providers)||!Array.isArray(value.leaders)||!Array.isArray(value.recent))return null;
   const entries=(rows:unknown[])=>rows.map(parseEntry).filter((entry):entry is SupportEntry=>entry!==null);
-  return {configured:value.configured,providers:value.providers,count:isCount(value.count)?value.count:null,leaders:entries(value.leaders),recent:entries(value.recent)};
+  const providers=value.providers.map(parseSupportProvider).filter((provider):provider is SupportProvider=>provider!==null)
+    .filter((provider,index,all)=>all.findIndex(item=>item.id===provider.id)===index)
+    .sort((left,right)=>['donatello','kofi','wayforpay','mono-jar'].indexOf(left.id)-['donatello','kofi','wayforpay','mono-jar'].indexOf(right.id));
+  return {configured:value.configured,providers,count:isCount(value.count)?value.count:null,leaders:entries(value.leaders),recent:entries(value.recent)};
 }
 export function useSupportHall(period:'all'|'month'){
   const [hall,setHall]=useState<Hall|null>(null);
