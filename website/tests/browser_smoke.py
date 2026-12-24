@@ -1,0 +1,200 @@
+"""Browser checks for the built GitHub Pages site; all fixtures are test-only.
+
+From website/: npm ci && npm run build
+Then: python -m pip install playwright && python -m playwright install chromium
+Run: python tests/browser_smoke.py
+Optionally set NEXORA_CHROMIUM_EXECUTABLE for an existing Chromium executable.
+"""
+from pathlib import Path
+import json
+import os
+import subprocess
+import time
+import urllib.request
+
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = "http://127.0.0.1:4188/NEXORA/"
+REPO = "https://github.com/Sh1kami/NEXORA/releases"
+
+
+def release(tag, prerelease, downloads):
+    return {
+        "tag_name": tag,
+        "prerelease": prerelease,
+        "draft": False,
+        "html_url": REPO + "/tag/" + tag,
+        "assets": [
+            {"name": name, "browser_download_url": f"{REPO}/download/{tag}/{name}",
+             "download_count": downloads if name in ("Nexora.exe", "Nexora-Setup.exe") else 0}
+            for name in ("Nexora-Setup.exe", "Nexora.exe", "SHA256SUMS.txt", "SHA256SUMS.sig", "update-manifest.json")
+        ],
+    }
+
+
+def json_response(route, obj, status=200):
+    route.fulfill(status=status, content_type="application/json", body=json.dumps(obj),
+                  headers={"access-control-allow-origin": "*"})
+
+
+def install_test_routes(context):
+    # Deliberately shuffled release order proves numerical version ordering and correct totals.
+    context.route("https://api.github.com/repos/Sh1kami/NEXORA/releases?**", lambda route:
+                  json_response(route, [
+                      release("v0.6.0-rc.9", True, 10),
+                      release("v0.5.3", False, 20),
+                      release("v0.6.0-rc.12", True, 30),
+                      {**release("v0.7.0", False, 10000), "draft": True},
+                  ]))
+    context.route("https://script.google.com/macros/s/**", lambda route:
+                  json_response(route, {"ok": True, "registered": 7, "online": 0,
+                                        "checked": 1798123087, "window_seconds": 300}))
+    context.route("https://nexora-ai.nexora-shikami.workers.dev/supporters?**", lambda route:
+                  json_response(route, {
+                      "configured": True, "providers": ["test-fixture"],
+                      "count": 1, "leaders": [
+                          {"name": "DO NOT DISPLAY THIS TEST NAME", "amount": None, "anonymous": True, "founding": True},
+                      ], "recent": [],
+                  } if "period=month" in route.request.url else {
+                      "configured": False, "providers": [], "count": 0, "leaders": [], "recent": [],
+                  }))
+
+
+def check_loaded(browser):
+    context = browser.new_context(viewport={"width": 1440, "height": 960}, locale="ru-RU", reduced_motion="reduce")
+    install_test_routes(context)
+    page = context.new_page()
+    errors = []
+    failed_local_assets = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("response", lambda response: failed_local_assets.append(response.url) if response.status >= 400 and response.url.startswith(BASE) else None)
+    try:
+        page.goto(BASE, wait_until="networkidle")
+        expect(page.get_by_role("heading", name="Капитал в фокусе. Игра в приоритете.")).to_be_visible()
+        expect(page.locator(".metrics-panel .metric strong").nth(0)).to_have_text("120")
+        expect(page.locator(".metrics-panel .metric strong").nth(1)).to_have_text("7")
+        expect(page.locator(".metrics-panel .metric strong").nth(2)).to_have_text("0")
+        expect(page.locator(".metrics-panel")).to_contain_text("Онлайн за 5 мин.")
+        assert page.locator(".lg-host").count() == 0, "Reduced-motion browser should not instantiate optical effect"
+        # Gallery mouse, keyboard and zoom interaction.
+        page.get_by_role("navigation", name="Разделы сайта").get_by_role("link", name="Возможности").click()
+        tab = page.get_by_role("tab", name="Сегодня")
+        expect(tab).to_have_attribute("aria-selected", "true")
+        tab.focus()
+        tab.press("ArrowRight")
+        expect(page.get_by_role("tab", name="Финансы")).to_have_attribute("aria-selected", "true")
+        page.get_by_role("tab", name="Финансы").press("End")
+        expect(page.get_by_role("tab", name="Мини-меню")).to_have_attribute("aria-selected", "true")
+        page.get_by_role("button", name="Увеличить снимок: Мини-меню").click()
+        expect(page.get_by_role("dialog")).to_be_visible()
+        expect(page.get_by_role("img", name="Увеличенный снимок — Мини-меню")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(page.get_by_role("dialog")).not_to_be_visible()
+        expect(page.get_by_role("button", name="Увеличить снимок: Мини-меню")).to_be_focused()
+        page.get_by_role("tab", name="Цели").click()
+        expect(page.get_by_role("heading", name="От желания к покупке.")).to_be_visible()
+        # Actual URLs from the release API, without visiting/downloading external files.
+        panel = page.locator("#download")
+        expect(panel.get_by_role("link", name="РЕКОМЕНДУЕМ Установщик Nexora-Setup.exe · Windows x64")).to_have_attribute("href", REPO+"/download/v0.5.3/Nexora-Setup.exe")
+        panel.get_by_role("button", name="Preview 0.6.0-rc.12").click()
+        expect(panel.get_by_role("link", name="РЕКОМЕНДУЕМ Установщик Nexora-Setup.exe · Windows x64")).to_have_attribute("href", REPO+"/download/v0.6.0-rc.12/Nexora-Setup.exe")
+        expect(panel.get_by_role("link", name="Подпись", exact=True)).to_have_attribute("href", REPO+"/download/v0.6.0-rc.12/SHA256SUMS.sig")
+        expect(panel.get_by_role("link", name="SHA-256")).to_have_attribute("href", REPO+"/download/v0.6.0-rc.12/SHA256SUMS.txt")
+        # FAQ and supporter languages, periods, configured status and anonymity.
+        page.get_by_text("Чем отличаются Setup и Portable?", exact=True).click()
+        expect(page.get_by_text("Setup устанавливает программу", exact=False)).to_be_visible()
+        support = page.locator("#supporters")
+        expect(support.locator(".support-status")).to_contain_text("Приём платежей пока не активирован.")
+        support.get_by_role("button", name="UK", exact=True).click()
+        expect(support).to_have_attribute("lang", "uk")
+        expect(support.locator(".support-status")).to_contain_text("Приймання платежів поки не активовано.")
+        support.get_by_role("button", name="EN", exact=True).click()
+        expect(support.locator(".support-status")).to_contain_text("Payments are not enabled yet.")
+        support.get_by_role("button", name="This month").click()
+        expect(support.locator(".support-place")).to_contain_text("Anonymous")
+        expect(support.locator(".support-place")).to_contain_text("Amount hidden")
+        expect(support.locator(".support-place")).not_to_contain_text("DO NOT DISPLAY THIS TEST NAME")
+        expect(support.locator(".support-status")).to_contain_text("Only confirmed support appears")
+        # Explicitly label future ecosystem, not shipped integration.
+        expect(page.get_by_text("В планах · нет в текущих сборках")).to_be_visible()
+        # Mobile menu / controls and no whole-document horizontal clipping.
+        for width in (320, 430, 768):
+            page.set_viewport_size({"width": width, "height": 900})
+            assert page.locator("body").evaluate("(body)=>body.scrollWidth<=innerWidth+1"), f"{width}px: page overflows"
+        page.set_viewport_size({"width": 430, "height": 932})
+        page.evaluate("scrollTo(0,0)")
+        page.get_by_role("button", name="Открыть меню").click()
+        expect(page.get_by_role("navigation", name="Разделы сайта")).to_be_visible()
+        page.get_by_role("navigation", name="Разделы сайта").get_by_role("link", name="Вопросы").click()
+        expect(page.get_by_role("button", name="Открыть меню")).to_have_attribute("aria-expanded", "false")
+        expect(page.get_by_role("navigation", name="Разделы сайта")).not_to_be_visible()
+        # Existing legal page and GitHub Pages base-relative assets.
+        privacy = page.get_by_role("link", name="Конфиденциальность")
+        expect(privacy).to_have_attribute("href", "/NEXORA/privacy.html")
+        privacy.click()
+        expect(page.get_by_role("heading", name="Privacy policy")).to_be_visible()
+        expect(page.get_by_role("heading", name="Политика конфиденциальности")).to_be_visible()
+        assert not errors, errors
+        assert not failed_local_assets, failed_local_assets
+        print("PASS: release order, counts, source URLs, signatures, gallery keyboard/zoom, mobile, FAQ, supports RU/UK/EN + period/privacy, legal page", flush=True)
+    finally:
+        context.close()
+
+
+def check_unavailable(browser):
+    context = browser.new_context(viewport={"width": 1280, "height": 880}, locale="ru-RU")
+    for pattern in ("https://api.github.com/repos/Sh1kami/NEXORA/releases?**",
+                    "https://script.google.com/macros/s/**",
+                    "https://nexora-ai.nexora-shikami.workers.dev/supporters?**"):
+        context.route(pattern, lambda route: json_response(route, {}, 503))
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        page.goto(BASE, wait_until="networkidle")
+        expect(page.locator(".metrics-panel .metric strong")).to_have_text(["—","—","—"])
+        expect(page.locator(".metrics-note")).to_contain_text("Данные временно недоступны")
+        expect(page.locator("#download").get_by_role("link", name="РЕКОМЕНДУЕМ Установщик Nexora-Setup.exe · Windows x64")).to_have_attribute("href", REPO+"/latest/download/Nexora-Setup.exe")
+        page.locator("#download").get_by_role("button", name="Preview", exact=True).click()
+        expect(page.get_by_role("link", name="Открыть официальный релиз Файлы и описание на GitHub")).to_have_attribute("href", REPO)
+        expect(page.locator("#supporters .support-status")).to_contain_text("Данные временно недоступны")
+        assert page.locator(".lg-host").count() <= 1, "At most one optical surface at once"
+        assert not errors,errors
+        print("PASS: unavailable GitHub/cloud/supporter fallback; no fake data or JS errors", flush=True)
+    finally:
+        context.close()
+
+
+def main():
+    server = subprocess.Popen(["npm","run","preview","--","--host","127.0.0.1","--port","4188","--strictPort"],
+                              cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    try:
+        for _ in range(60):
+            try:
+                if urllib.request.urlopen(BASE, timeout=1).status==200:
+                    break
+            except OSError:
+                pass
+            time.sleep(.25)
+        else:
+            raise RuntimeError("Built Vite preview did not start")
+        with sync_playwright() as pw:
+            binary = os.environ.get("NEXORA_CHROMIUM_EXECUTABLE")
+            kwargs = {"executable_path": binary, "args": ["--no-sandbox","--disable-gpu","--disable-dev-shm-usage"]} if binary else {}
+            browser = pw.chromium.launch(**kwargs)
+            try:
+                check_loaded(browser)
+                check_unavailable(browser)
+            finally:
+                browser.close()
+    finally:
+        server.terminate()
+        try:
+            server.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            server.kill()
+
+
+if __name__=="__main__":
+    main()
