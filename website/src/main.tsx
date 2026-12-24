@@ -129,12 +129,12 @@ function Demo(){
 function Ecosystem(){
   return <section className="ecosystem section">
     <div className="wrap ecosystem-shell">
-      <div className="ecosystem-copy"><Eyebrow>02 / ЭКОСИСТЕМА</Eyebrow><h2>Следующий шаг —<br/><span>понимать рынок.</span></h2><p>В будущем NEXORA планируется объединить с VEXORA — инструментом рыночной аналитики. Он задуман для изучения цен и поиска возможностей, а не для автопокупок.</p><span className="roadmap-label"><span/> В планах · нет в текущих сборках</span></div>
+      <div className="ecosystem-copy"><Eyebrow>02 / ЭКОСИСТЕМА</Eyebrow><h2>От учёта капитала —<br/><span>к анализу рынка.</span></h2><p>VEXORA — встроенный модуль рыночной аналитики NEXORA. В Preview RC13 он открывается в том же окне, без отдельной установки. Пока доступны ручной импорт и демонстрационные данные; актуальные объявления не подключены. Автопокупок нет.</p><a className="roadmap-label" href={releases+'/tag/v0.6.0-rc.13'}><span/> Впервые в Preview · RC13 <ArrowUpRight size={12}/></a></div>
       <div className="ecosystem-art" aria-hidden="true">
         <div className="orbit-ring ring-a"/><div className="orbit-ring ring-b"/><div className="orbit-ring ring-c"/>
         <div className="eco-core"><img src={asset('brand.png')} width="72" height="72" alt=""/></div>
         <div className="eco-beam"/><div className="eco-satellite"><Activity size={31}/></div>
-        <span className="eco-nexora-label">NEXORA</span><span className="eco-vexora-label">VEXORA <small>В ПЛАНАХ</small></span>
+        <span className="eco-nexora-label">NEXORA</span><span className="eco-vexora-label">VEXORA <small>PREVIEW · RC13</small></span>
       </div>
     </div>
   </section>

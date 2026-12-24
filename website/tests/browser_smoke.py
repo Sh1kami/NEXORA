@@ -43,6 +43,7 @@ def install_test_routes(context):
     context.route("https://api.github.com/repos/Sh1kami/NEXORA/releases?**", lambda route:
                   json_response(route, [
                       release("v0.6.0-rc.9", True, 10),
+                      release("v0.6.0-rc.13", True, 40),
                       release("v0.5.3", False, 20),
                       release("v0.6.0-rc.12", True, 30),
                       {**release("v0.7.0", False, 10000), "draft": True},
@@ -72,7 +73,7 @@ def check_loaded(browser):
     try:
         page.goto(BASE, wait_until="networkidle")
         expect(page.get_by_role("heading", name="Капитал в фокусе. Игра в приоритете.")).to_be_visible()
-        expect(page.locator(".metrics-panel .metric strong").nth(0)).to_have_text("120")
+        expect(page.locator(".metrics-panel .metric strong").nth(0)).to_have_text("200")
         expect(page.locator(".metrics-panel .metric strong").nth(1)).to_have_text("7")
         expect(page.locator(".metrics-panel .metric strong").nth(2)).to_have_text("0")
         expect(page.locator(".metrics-panel")).to_contain_text("Онлайн за 5 мин.")
@@ -97,10 +98,10 @@ def check_loaded(browser):
         # Actual URLs from the release API, without visiting/downloading external files.
         panel = page.locator("#download")
         expect(panel.get_by_role("link", name="РЕКОМЕНДУЕМ Установщик Nexora-Setup.exe · Windows x64")).to_have_attribute("href", REPO+"/download/v0.5.3/Nexora-Setup.exe")
-        panel.get_by_role("button", name="Preview 0.6.0-rc.12").click()
-        expect(panel.get_by_role("link", name="РЕКОМЕНДУЕМ Установщик Nexora-Setup.exe · Windows x64")).to_have_attribute("href", REPO+"/download/v0.6.0-rc.12/Nexora-Setup.exe")
-        expect(panel.get_by_role("link", name="Подпись", exact=True)).to_have_attribute("href", REPO+"/download/v0.6.0-rc.12/SHA256SUMS.sig")
-        expect(panel.get_by_role("link", name="SHA-256")).to_have_attribute("href", REPO+"/download/v0.6.0-rc.12/SHA256SUMS.txt")
+        panel.get_by_role("button", name="Preview 0.6.0-rc.13").click()
+        expect(panel.get_by_role("link", name="РЕКОМЕНДУЕМ Установщик Nexora-Setup.exe · Windows x64")).to_have_attribute("href", REPO+"/download/v0.6.0-rc.13/Nexora-Setup.exe")
+        expect(panel.get_by_role("link", name="Подпись", exact=True)).to_have_attribute("href", REPO+"/download/v0.6.0-rc.13/SHA256SUMS.sig")
+        expect(panel.get_by_role("link", name="SHA-256")).to_have_attribute("href", REPO+"/download/v0.6.0-rc.13/SHA256SUMS.txt")
         # FAQ and supporter languages, periods, configured status and anonymity.
         page.get_by_text("Чем отличаются Setup и Portable?", exact=True).click()
         expect(page.get_by_text("Setup устанавливает программу", exact=False)).to_be_visible()
@@ -116,8 +117,9 @@ def check_loaded(browser):
         expect(support.locator(".support-place")).to_contain_text("Amount hidden")
         expect(support.locator(".support-place")).not_to_contain_text("DO NOT DISPLAY THIS TEST NAME")
         expect(support.locator(".support-status")).to_contain_text("Only confirmed support appears")
-        # Explicitly label future ecosystem, not shipped integration.
-        expect(page.get_by_text("В планах · нет в текущих сборках")).to_be_visible()
+        # Explicit RC13 link; does not change the default stable channel.
+        expect(page.get_by_role("link", name="Впервые в Preview · RC13")).to_have_attribute("href", REPO+"/tag/v0.6.0-rc.13")
+        expect(page.locator(".ecosystem-copy")).to_contain_text("актуальные объявления не подключены")
         # Mobile menu / controls and no whole-document horizontal clipping.
         for width in (320, 430, 768):
             page.set_viewport_size({"width": width, "height": 900})

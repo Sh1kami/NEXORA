@@ -140,6 +140,7 @@ section[id]{scroll-margin-top:15px}
 .ecosystem-copy h2{font-size:clamp(31px,4vw,47px)}
 .ecosystem-copy>p{margin-top:15px;max-width:420px}
 .roadmap-label{display:inline-flex;align-items:center;gap:7px;padding:6px 10px;border:1px solid #c9b2ff30;background:#b199e713;border-radius:99px;color:#c8b8ef;font-size:10px;font-weight:650;margin-top:17px}
+.roadmap-label:hover{color:#ece4ff;border-color:#d4bfff75;text-decoration:underline;text-underline-offset:3px}
 .roadmap-label>span{width:6px;height:6px;border-radius:50%;border:1px solid #d4bfff;background:#9c84d6;box-shadow:0 0 7px #a98cf5}
 .ecosystem-art{position:relative;min-height:260px;z-index:0;isolation:isolate}
 .orbit-ring{position:absolute;left:50%;top:48%;width:83%;height:44%;border:1px solid #c6acff2e;border-radius:50%;transform:translate(-50%,-50%) rotate(-21deg);box-shadow:0 0 24px #a07aff14}
