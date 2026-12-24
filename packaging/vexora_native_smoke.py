@@ -256,6 +256,52 @@ def fresh_webview_profile(work, phase):
     return path
 
 
+@contextmanager
+def cdp_registry(port):
+    """Use Microsoft WebView2's app-specific policy on the disposable runner.
+
+    Elevated WebView2 150+ ignores environment and HKCU browser arguments
+    (MicrosoftEdge/WebView2Feedback#5645). Use only this application's HKLM
+    policy, keep debugging on loopback, and restore it even on test failure.
+    """
+    import winreg
+    path = r"Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+    names = ("com.nexora.desktop", "Nexora.exe")
+    access = winreg.KEY_READ | winreg.KEY_WRITE
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0, winreg.KEY_READ):
+            existed = True
+    except FileNotFoundError:
+        existed = False
+    try:
+        with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, path, 0, access) as key:
+            previous = {}
+            changed = []
+            try:
+                for name in names:
+                    try:
+                        previous[name] = winreg.QueryValueEx(key, name)
+                    except FileNotFoundError:
+                        previous[name] = None
+                    winreg.SetValueEx(key, name, 0, winreg.REG_SZ,
+                        f"--remote-debugging-port={port} --remote-debugging-address=127.0.0.1")
+                    changed.append(name)
+                yield
+            finally:
+                for name in reversed(changed):
+                    value = previous[name]
+                    if value is None:
+                        winreg.DeleteValue(key, name)
+                    else:
+                        winreg.SetValueEx(key, name, 0, value[1], value[0])
+    finally:
+        if not existed:
+            try:
+                winreg.DeleteKey(winreg.HKEY_LOCAL_MACHINE, path)
+            except OSError:
+                pass
+
+
 def cdp_snapshot(smoke, process, profile, port):
     """Fixture-only diagnostic metadata; never emit the browser command line."""
     details = {"processAlive": smoke.wait_process(process.process, 0) == 258,
@@ -464,6 +510,8 @@ def diagnostic_desktop(smoke, work, result, report_path, *, private):
             # stdin/stdout/stderr handles. GUI-subsystem Rust otherwise has no
             # stderr and a Tauri setup panic is reported only as exit code 101.
             env = {**os.environ, **(environment or {}), "RUST_BACKTRACE": "1"}
+            # An absent variable lets the documented per-EXE policy supply arguments.
+            env = {key: value for key, value in env.items() if value is not None}
             if exe.name.lower() == "nexora.exe":
                 env["WEBVIEW2_USER_DATA_FOLDER"] = env.get("WEBVIEW2_USER_DATA_FOLDER", str(exe.parent / ".qa-webview"))
             log = work / f"native-{len(self.logs)}.log"
@@ -579,9 +627,8 @@ def main():
             port = free_port()
             profile = fresh_webview_profile(work, mode)
             env = {**environment, "WEBVIEW2_USER_DATA_FOLDER": str(profile),
-                   "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS":
-                       f"--remote-debugging-port={port} --remote-debugging-address=127.0.0.1"}
-            with desktop.start(app, environment=env) as process:
+                   "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": None}
+            with cdp_registry(port), desktop.start(app, environment=env) as process:
                 def cdp_up():
                     if smoke.wait_process(process.process, 0) != 258:
                         process.wait(1)
