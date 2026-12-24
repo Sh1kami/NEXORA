@@ -59,14 +59,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     let state = window.state::<desktop::State>();
-                    let hidden = desktop::open(&state.path).ok().is_some_and(|db| {
-                        db.active_server().ok().flatten().is_some()
-                            && desktop::setting(&db, "close_to_tray")
-                                .ok()
-                                .flatten()
-                                .as_deref()
-                                != Some("0")
-                    });
+                    let hidden = desktop::native::tray_available(window.app_handle())
+                        && desktop::open(&state.path).ok().is_some_and(|db| {
+                            db.active_server().ok().flatten().is_some()
+                                && desktop::setting(&db, "close_to_tray")
+                                    .ok()
+                                    .flatten()
+                                    .as_deref()
+                                    != Some("0")
+                        });
                     desktop::native::remember_widgets(window.app_handle(), &state, None);
                     if hidden {
                         api.prevent_close();
@@ -105,7 +106,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if probe {
                 return Ok(());
             }
-            desktop::native::setup(app.handle(), &state, tray_start)?;
+            let has_tray = desktop::native::setup(app.handle(), &state, tray_start)?;
+            if tray_start && !has_tray {
+                // Autostart cannot leave NEXORA running invisibly if the
+                // tray could not be created.
+                window.show()?;
+            }
             #[cfg(windows)]
             desktop::farm_capture::start(app.handle().clone(),state.inner().clone());
             desktop::legal::start(app.handle().clone(), state.path.clone());

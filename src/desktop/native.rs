@@ -425,11 +425,14 @@ pub async fn native(
     Ok(())
 }
 
-pub fn setup(
-    app: &AppHandle,
-    state: &State,
-    tray_start: bool,
-) -> std::result::Result<(), Box<dyn std::error::Error>> {
+const TRAY_ID: &str = "nexora";
+
+/// Never hide the main window into a tray that failed to register.
+pub fn tray_available(app: &AppHandle) -> bool {
+    app.tray_by_id(TRAY_ID).is_some()
+}
+
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     use tauri::{
         menu::{Menu, MenuItem},
         tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -440,7 +443,7 @@ pub fn setup(
     let sync = MenuItem::with_id(app, "sync", "Синхронизировать", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "exit", "Выйти", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quick, &widgets, &sync, &exit])?;
-    let mut tray = TrayIconBuilder::with_id("nexora")
+    let mut tray = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .tooltip("NEXORA")
         .show_menu_on_left_click(false)
@@ -479,6 +482,24 @@ pub fn setup(
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
+    Ok(())
+}
+
+pub fn setup(
+    app: &AppHandle,
+    state: &State,
+    tray_start: bool,
+) -> std::result::Result<bool, Box<dyn std::error::Error>> {
+    // A missing shell notification area (including shell replacements) must
+    // not make the actual desktop application unusable. Only tray/menu setup
+    // failures are recoverable here; the remaining initialization still
+    // propagates its own errors normally.
+    if let Err(error) = setup_tray(app) {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr().lock(), "NEXORA: system tray unavailable: {error}");
+    }
+    let has_tray = tray_available(app);
+    let tray_start = tray_start && has_tray;
     if !tray_start {
         apply_widgets(app, state, true);
     }
@@ -487,7 +508,7 @@ pub fn setup(
     std::thread::Builder::new()
         .name("nexora-service".into())
         .spawn(move || monitor(handle, state, tray_start))?;
-    Ok(())
+    Ok(has_tray)
 }
 
 fn monitor(app: AppHandle, state: State, tray_start: bool) {

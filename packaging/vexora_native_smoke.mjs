@@ -6,7 +6,11 @@ import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const { chromium } = createRequire(new URL('../ui/package.json', import.meta.url))('playwright-core');
-const [, , port, mode, temporaryRoot, reportPath] = process.argv;
+const [, , port, mode, temporaryRoot, reportPath, fixtureId = ''] = process.argv;
+const fixtureName = 'Synthetic QA item: standalone handoff';
+const fixtureTarget = 7600;
+const fixturePreferences = {theme:'lagoon', interface_mode:'advanced', optical:'minimal',
+  onboarding_completed:true, ui_preferences_migrated:true};
 const browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { timeout: 20_000 });
 const context = browser.contexts()[0];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -75,6 +79,30 @@ function validateSession(connection) {
   assert.ok(typeof connection.generation === 'string' && connection.generation.length > 0);
 }
 
+async function verifyStandaloneFixture(connection) {
+  if (!fixtureId) return;
+  const headers = {Authorization:'Bearer ' + connection.token};
+  const request = async path => {
+    const response = await fetch(new URL(path, connection.url), {
+      headers, redirect:'error', signal:AbortSignal.timeout(5000)
+    });
+    assert.equal(response.status, 200, 'Cannot read transferred fixture');
+    return response.json();
+  };
+  const items = await request('api/catalog?server=Phoenix&q=' + encodeURIComponent(fixtureId));
+  const watched = await request('api/watchlist?server=Phoenix');
+  const preferences = await request('api/settings');
+  assert.ok(Object.entries(fixturePreferences).every(([key,value])=>preferences[key]===value),
+    'Standalone production appearance/onboarding preferences changed');
+  assert.ok(items.some(row=>row.item_id===fixtureId && row.name===fixtureName && row.source==='manual'),
+    'Standalone catalog entry missing or changed');
+  assert.ok(watched.some(row=>row.item_id===fixtureId && row.enabled===true &&
+    row.target_price===fixtureTarget && row.strategy_id==='balanced'),
+    'Standalone favorite missing or changed');
+  report.standaloneFixtureRead = true;
+  report.standalonePreferencesRead = true;
+}
+
 async function verifyConnected() {
   await page.locator('.vexora-center .module-status.online').waitFor({timeout:110_000});
   const frameElement = page.locator('iframe[title="VEXORA"]');
@@ -97,6 +125,7 @@ async function verifyConnected() {
   const status = await auth.json();
   assert.equal(status.sources.live, false);
   assert.notEqual(status.sources.status, 'demo');
+  await verifyStandaloneFixture(connection);
   // Avoid printing the session or its response if a check fails. Only
   // equality booleans are used for secret assertions.
   const nativeStatus = await command('get_vexora_status');
@@ -116,6 +145,16 @@ async function verifyConnected() {
   // frameElement.contentFrame() still exposes its own page context.
   const child = await frameElement.elementHandle().then(handle => handle.contentFrame());
   assert.ok(child, 'No WebView child frame');
+  if (fixtureId) {
+    await child.locator('.app-shell[data-theme=lagoon][data-optical=minimal]:not(.simple)')
+      .waitFor({state:'visible',timeout:15_000});
+    await child.getByRole('navigation',{name:'Разделы',exact:true}).waitFor({state:'visible',timeout:15_000});
+    // Allow the initial authenticated data render and onboarding decision to settle.
+    await delay(800);
+    assert.equal(await child.locator('dialog[open]').count(),0, 'First-run onboarding repeated after handoff');
+    report.standalonePreferencesApplied = true;
+    report.noRepeatedOnboarding = true;
+  }
   const leakedChild = await child.evaluate(token => {
     let storage = [];
     for (const read of [()=>localStorage,()=>sessionStorage]) {
@@ -155,6 +194,19 @@ try {
     assert.equal(await page.locator('iframe[title="VEXORA"]').count(),0);
     await navigate('Сегодня');
     report.missingArtifact = true;
+  } else if (mode === 'standalone-lock') {
+    stage = 'reject embedded startup while standalone owns SQLite';
+    assert.ok(fixtureId);
+    await page.getByRole('button',{name:'Открыть VEXORA',exact:true}).click();
+    await page.locator('.vexora-center .module-status.failed')
+      .filter({hasText:'Не удалось подключить VEXORA'}).waitFor({timeout:110_000});
+    const failure = await command('get_vexora_status');
+    assert.equal(failure.state, 'error');
+    assert.ok(typeof failure.detail === 'string' && failure.detail.includes('Закройте отдельный экземпляр'));
+    assert.equal(await page.locator('iframe[title="VEXORA"]').count(),0);
+    await navigate('Сегодня');
+    report.concurrentWriterRejected = true;
+    report.standaloneCloseHint = true;
   } else {
     stage = 'launch, authenticated API and browser handshake';
     let first = await openFromUi();

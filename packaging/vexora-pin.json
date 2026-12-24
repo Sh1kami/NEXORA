@@ -1,6 +1,6 @@
 {
-  "tag": "v0.1.0-rc.3",
-  "sha256": "f58d86bdadec42ed889c266f040ac219574116e70cf05a44b48a3a2aaf812717",
-  "size_bytes": 25456759,
-  "source_commit": "0cd6e4d5bb6c8ba10d105210c74fb18d75b1abed"
+  "tag": "v0.1.0-rc.4",
+  "sha256": "cf6fc7a078d0b9d126b26ef9c49dcf4fad5cef3de75ed1bbb33f0498f3949fd2",
+  "size_bytes": 25458120,
+  "source_commit": "03745d031f42d8be0d85bb0b04a055eb05fca4aa"
 }

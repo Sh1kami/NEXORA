@@ -14,6 +14,9 @@ on:
       - 'tauri.conf.json'
       - 'cloud/endpoint.txt'
       - 'packaging/build.ps1'
+      - 'packaging/prepare-vexora.ps1'
+      - 'packaging/vexora*'
+      - 'packaging/smoke_windows.py'
       - 'packaging/prepare-legal-corpus.py'
       - 'packaging/nexora.iss'
       - 'packaging/*.ico'
@@ -32,12 +35,18 @@ on:
       - 'tauri.conf.json'
       - 'cloud/endpoint.txt'
       - 'packaging/build.ps1'
+      - 'packaging/prepare-vexora.ps1'
+      - 'packaging/vexora*'
+      - 'packaging/smoke_windows.py'
       - 'packaging/prepare-legal-corpus.py'
       - 'packaging/nexora.iss'
       - 'packaging/*.ico'
       - 'packaging/wizard*.png'
       - '.github/workflows/windows.yml'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: windows-qa-${{ github.ref }}
@@ -48,6 +57,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - run: rustup update stable --no-self-update
       - uses: actions/setup-node@v4
         with:
@@ -58,10 +69,71 @@ jobs:
       - run: npm --prefix ui run check
       - run: npm --prefix ui run build
       - run: cargo test --locked --all-targets
-      - run: ./packaging/build.ps1 -SkipInstall
+      - name: Prepare the pinned VEXORA sidecar when integrated
+        id: vexora
+        shell: pwsh
+        run: |
+          $pin = Join-Path $env:GITHUB_WORKSPACE 'packaging/vexora-pin.json'
+          $tracked = @(git ls-files -- 'packaging/vexora-pin.json')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $entry = Get-Item -LiteralPath $pin -Force -ErrorAction SilentlyContinue
+          if ($tracked.Count -eq 0 -and $null -eq $entry) {
+            if (Test-Path -LiteralPath packaging/prepare-vexora.ps1 -PathType Leaf) { throw 'Integrated source requires its pinned VEXORA artifact.' }
+            'enabled=false' | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+            exit 0
+          }
+          # A declared or present pin is mandatory, even if malformed or missing.
+          $stage = Join-Path $env:RUNNER_TEMP 'nexora-vexora-pinned'
+          $verified = ./packaging/prepare-vexora.ps1 -PinFile $pin -StageRoot $stage
+          if (-not $verified.Path -or $verified.Sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or -not (Test-Path -LiteralPath $verified.Path -PathType Leaf)) {
+            throw 'Pinned VEXORA verification did not produce an executable and SHA-256.'
+          }
+          "path=$($verified.Path)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          "sha256=$($verified.Sha256)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          'enabled=true' | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+      - uses: actions/setup-python@v5
+        if: steps.vexora.outputs.enabled == 'true'
+        with:
+          python-version: '3.13'
+      - name: Build Windows package
+        shell: pwsh
+        run: |
+          if ($env:VEXORA_EMBED_REQUIRED -ceq 'true') {
+            if (-not $env:VEXORA_VERIFIED_PATH -or $env:VEXORA_VERIFIED_SHA256 -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Missing verified VEXORA input.' }
+            ./packaging/build.ps1 -SkipInstall -VexoraSidecar $env:VEXORA_VERIFIED_PATH -VexoraSha256 $env:VEXORA_VERIFIED_SHA256
+          } elseif ($env:VEXORA_EMBED_REQUIRED -ceq 'false') {
+            Remove-Item Env:NEXORA_VEXORA_PATH,Env:NEXORA_VEXORA_SHA256 -ErrorAction SilentlyContinue
+            ./packaging/build.ps1 -SkipInstall
+          } else { throw 'VEXORA preparation did not report its result.' }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
         env:
+          VEXORA_EMBED_REQUIRED: ${{ steps.vexora.outputs.enabled }}
+          VEXORA_VERIFIED_PATH: ${{ steps.vexora.outputs.path }}
+          VEXORA_VERIFIED_SHA256: ${{ steps.vexora.outputs.sha256 }}
           NEXORA_CLOUD_ENDPOINT: ${{ vars.NEXORA_CLOUD_ENDPOINT }}
           NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
+      - name: Verify packaged NEXORA and standalone VEXORA lifecycle on Windows
+        if: steps.vexora.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          VEXORA_VERIFIED_PATH: ${{ steps.vexora.outputs.path }}
+          PYTHONOPTIMIZE: '0'
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+        run: |
+          if (-not $env:VEXORA_VERIFIED_PATH) { throw 'Missing pinned VEXORA for native smoke.' }
+          python packaging/vexora_native_smoke.py dist/Nexora.exe target/vexora-release-qa/native-report.json --standalone $env:VEXORA_VERIFIED_PATH
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath target/vexora-release-qa/native-report.json -PathType Leaf)) { throw 'Native VEXORA smoke report missing.' }
+          $report = Get-Content -LiteralPath target/vexora-release-qa/native-report.json -Raw | ConvertFrom-Json
+          if ($report.bundled -ne $true -or $report.standaloneHandoffVerified -ne $true) { throw 'Standalone handoff evidence missing.' }
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.vexora.outputs.enabled == 'true'
+        with:
+          name: vexora-native-lifecycle-report
+          path: target/vexora-release-qa/native-report.json
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: nexora-windows-x64

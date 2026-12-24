@@ -102,6 +102,7 @@ jobs:
           }
 
       - name: Build test package with the explicit SHA-pinned sidecar
+        id: package
         env:
           VEXORA_VERIFIED_PATH: ${{ steps.vexora.outputs.path }}
           VEXORA_VERIFIED_SHA256: ${{ steps.vexora.outputs.sha256 }}
@@ -115,9 +116,15 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Run native NEXORA + embedded VEXORA lifecycle smoke
+        env:
+          VEXORA_VERIFIED_PATH: ${{ steps.vexora.outputs.path }}
+          PYTHONOPTIMIZE: '0'
         run: |
-          python packaging/vexora_native_smoke.py dist/Nexora.exe target/vexora-integration-qa/native-report.json
+          if (-not $env:VEXORA_VERIFIED_PATH) { throw 'Missing verified standalone fixture.' }
+          python packaging/vexora_native_smoke.py dist/Nexora.exe target/vexora-integration-qa/native-report.json --standalone $env:VEXORA_VERIFIED_PATH
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $report = Get-Content -LiteralPath target/vexora-integration-qa/native-report.json -Raw | ConvertFrom-Json
+          if ($report.bundled -ne $true -or $report.standaloneHandoffVerified -ne $true) { throw 'Standalone handoff evidence missing.' }
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -141,3 +148,17 @@ jobs:
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7
+
+      # A compiled package from a failed native smoke is diagnostic only;
+      # never treat it as a verified release or sign it. Preserve it briefly
+      # to reproduce harness failures without rebuilding all Rust dependencies.
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.package.outcome == 'success'
+        with:
+          name: nexora-vexora-diagnostics-not-a-release
+          path: |
+            dist/Nexora.exe
+            dist/Nexora-Setup.exe
+            dist/NEXORA-Portable-*.zip
+          if-no-files-found: ignore
+          retention-days: 3
