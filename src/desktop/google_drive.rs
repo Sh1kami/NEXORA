@@ -209,7 +209,7 @@ impl Drop for Token {
     }
 }
 
-fn cache_identity(ledger:&nexora::Ledger, token:&str) -> Result<()> {
+fn identity_cache_values(token:&str)->Result<(String,String)> {
     if token.len()>10_000{return Err("Некорректный токен Google".into());}
     let claims=token.split('.').nth(1).ok_or("Некорректный токен Google")?;
     let bytes=Zeroizing::new(URL_SAFE_NO_PAD.decode(claims).map_err(err)?);
@@ -217,9 +217,13 @@ fn cache_identity(ledger:&nexora::Ledger, token:&str) -> Result<()> {
     let now=super::now();
     let expires=claims["exp"].as_i64().filter(|value|*value>now+30).ok_or("Срок действия входа Google истёк")?;
     let protected=nexora::vault::protect(token.as_bytes()).map_err(err)?;
+    Ok((STANDARD.encode(protected),expires.min(now+900).to_string()))
+}
+fn cache_identity(ledger:&nexora::Ledger, token:&str) -> Result<()> {
+    let (protected,expires)=identity_cache_values(token)?;
     ledger.set_local_setting("google_identity_expires","0").map_err(err)?;
-    ledger.set_local_setting("google_identity_token",&STANDARD.encode(protected)).map_err(err)?;
-    ledger.set_local_setting("google_identity_expires",&expires.min(now+900).to_string()).map_err(err)
+    ledger.set_local_setting("google_identity_token",&protected).map_err(err)?;
+    ledger.set_local_setting("google_identity_expires",&expires).map_err(err)
 }
 
 fn clear_identity(ledger:&nexora::Ledger)->Result<()> {
@@ -501,7 +505,7 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
     }
     let state = state.inner().clone();
     blocking(move || {
-        if !matches!(name.as_str(),"status"|"connect"|"disconnect"|"revoke"|"backup"|"backup-linked"|"restore"|"publish-finances"|"pull-finances") { return Err("Неизвестное действие Google Drive".into()); }
+        if !matches!(name.as_str(),"status"|"signin"|"connect"|"disconnect"|"revoke"|"backup"|"backup-linked"|"restore"|"publish-finances"|"pull-finances") { return Err("Неизвестное действие Google Drive".into()); }
         let mut ledger = open(&state.path)?;
         if name == "status" { return Ok(json!({"available":configuration().is_some(),"connected":setting(&ledger,CREDENTIAL)?.is_some_and(|value|!value.is_empty())})); }
         let _guard = state.cloud.lock().map_err(err)?;
@@ -533,7 +537,7 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
         }
         if matches!(name.as_str(),"publish-finances"|"pull-finances")&&stored.is_none(){return Err("Сначала подключите Google в настройках".into());}
         let (id, desktop_secret) = configuration().ok_or("В этой сборке вход Google ещё не настроен")?;
-        let new_connection = name=="connect" || stored.is_none();
+        let new_connection = matches!(name.as_str(),"signin"|"connect") || stored.is_none();
         let (refresh,initial_identity) = if new_connection {
             authorize(&client,id,desktop_secret,request)?
         } else {
@@ -553,7 +557,17 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
         }
         let token = read_token(Ok(response))?;
         check_login(request)?;
-        if let Some(identity)=token.id_token.as_deref().or_else(||initial_identity.as_deref().map(String::as_str)){cache_identity(&ledger,identity)?;}
+        let identity=token.id_token.as_deref().or_else(||initial_identity.as_deref().map(String::as_str));
+        if name=="signin" {
+            // Commit the protected refresh credential and identity together,
+            // only after accepted OAuth response and cancellation check.
+            let (identity_sealed,expires)=identity_cache_values(identity.ok_or("Google не подтвердил личность. Повторите вход.")?)?;
+            let credential=STANDARD.encode(protected.as_ref().ok_or("Google не выдал разрешение")?);
+            check_login(request)?;
+            ledger.set_local_settings(&[(CREDENTIAL,&credential),("google_identity_token",&identity_sealed),("google_identity_expires",&expires)]).map_err(err)?;
+            return Ok(json!({"connected":true}));
+        }
+        if let Some(identity)=identity{cache_identity(&ledger,identity)?;}
         else if matches!(name.as_str(),"connect"|"restore"){return Err("Google не подтвердил личность. Повторите вход.".into());}
         let drive = Drive{client:&client,token:&token.access_token};
         if matches!(name.as_str(),"publish-finances"|"pull-finances") {

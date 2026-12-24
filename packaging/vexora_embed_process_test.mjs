@@ -61,10 +61,13 @@ try{
       deposits:[],goals:[],stock:[],trades:[],trade:{in_stock:'0',revenue:'0',commission:'0',profit:'0',losses:'0',sales:0,profitable:0},
       farm:[],assets:[],days:[],achievements:[],game:false,advanced:true,templates:[],cloudActive:true,lastReconciliation:null,lastAccount:null};
     let state='idle';
+    const prefs={ui_experimental_glass:'0',ui_fx_enabled:'1'};
     window.__TAURI_INTERNALS__={transformCallback:()=>1,invoke:async(command,args)=>{
       if(command==='bootstrap')return {locale:'ru',server:'Phoenix',cloudActive:true};
       if(command==='workspace')return workspace;
-      if(command==='preferences')return {ui_experimental_glass:'0'};
+      if(command==='preferences')return {...prefs};
+      if(command==='action'&&args.name==='preference'){prefs[args.data.key]=args.data.value;return null;}
+      if(command==='cloud'&&args.name==='status')return {connected:false,enabled:false,status:{pending:0,conflicts:0},conflicts:[],stockRejections:[]};
       if(command==='get_vexora_status')return {state,detail:null};
       if(command==='start_vexora'){state='running';return {url,token,generation:'interop'};}
       if(command==='stop_vexora'){state='idle';return {state,detail:null};}
@@ -83,13 +86,39 @@ try{
   await embedded.getByRole('heading',{name:'Рынок в фокусе.'}).waitFor();
   await embedded.getByRole('button',{name:'Открыть каталог'}).click();
   await embedded.getByText('Каталог пока пуст').waitFor();
+  const iframe=page.locator('iframe[title="VEXORA"]');
+  const frame=await (await iframe.elementHandle()).contentFrame();
+  const settings=async()=>(await fetch(handshake.url+'api/settings',{headers:{Authorization:'Bearer '+token}})).json();
+  await frame.waitForFunction(()=>document.querySelector('.app-shell')?.dataset.fx==='on',null,{polling:100});
+  assert.equal((await settings()).visual_fx,true);
+  await page.getByRole('tab',{name:'NEXORA',exact:true}).click();
+  await page.locator('.sidebar').getByRole('button',{name:'Настройки',exact:true}).click();
+  const fx=page.getByRole('switch',{name:'Интерактивные FX',exact:true});
+  assert.equal(await fx.isChecked(),true);
+  await fx.click();await page.waitForFunction(()=>document.documentElement.dataset.fx==='off');
+  await frame.waitForFunction(()=>document.querySelector('.app-shell')?.dataset.fx==='off',null,{polling:100});
+  assert.equal(await frame.locator('.app-shell').getAttribute('data-local-fx'),'on');
+  assert.equal((await settings()).visual_fx,true);
+  assert.equal(await iframe.isVisible(),false);
+  await page.getByRole('tab',{name:'VEXORA',exact:true}).click();
+  await embedded.getByText('Каталог пока пуст').waitFor();
+  assert.equal(await frame.locator('.app-shell').getAttribute('data-fx'),'off');
+  const shotDirFx=process.env.NEXORA_TEST_SCREENSHOTS;
+  if(shotDirFx){await mkdir(shotDirFx,{recursive:true});await page.screenshot({path:join(shotDirFx,'vexora-inherits-host-fx-off.png')});}
+  await page.getByRole('tab',{name:'NEXORA',exact:true}).click();
+  assert.equal(await fx.isChecked(),false);
+  await fx.click();await page.waitForFunction(()=>document.documentElement.dataset.fx==='on');
+  await frame.waitForFunction(()=>document.querySelector('.app-shell')?.dataset.fx==='on',null,{polling:100});
+  assert.equal((await settings()).visual_fx,true);
+  await page.getByRole('tab',{name:'VEXORA',exact:true}).click();
+  await embedded.getByText('Каталог пока пуст').waitFor();
   assert.equal(await page.evaluate(secret=>document.documentElement.outerHTML.includes(secret),token),false);
   const shotDir=process.env.NEXORA_TEST_SCREENSHOTS;
   if(shotDir){await mkdir(shotDir,{recursive:true});await page.screenshot({path:join(shotDir,'vexora-full-window.png')});}
   await page.getByRole('tab',{name:'NEXORA',exact:true}).click();
   assert.equal(await page.locator('iframe[title="VEXORA"]').count(),1);
   assert.equal(await page.locator('iframe[title="VEXORA"]').isVisible(),false);
-  if(shotDir){await page.locator('.finance-dashboard').waitFor();await page.screenshot({path:join(shotDir,'nexora-tab.png')});}
+  if(shotDir){await page.locator('.sidebar').getByRole('button',{name:'Сегодня',exact:true}).click();await page.locator('.finance-dashboard').waitFor();await page.screenshot({path:join(shotDir,'nexora-tab.png')});}
   await page.getByRole('tab',{name:'VEXORA',exact:true}).click();
   await embedded.getByText('Каталог пока пуст').waitFor();
   await page.getByRole('button',{name:'Закрыть вкладку VEXORA и остановить ядро',exact:true}).click();
@@ -99,7 +128,7 @@ try{
   for(let attempt=0;child.exitCode===null&&attempt<80;attempt++)await delay(100);
   assert.equal(child.exitCode,0);
   assert.equal(errors.length,0,errors.join('\n'));
-  console.log('PASS actual VEXORA embedded core+production Svelte UI through NEXORA iframe, authorized status, empty catalog and clean stop. Native Tauri process creation remains mocked.');
+  console.log('PASS actual VEXORA embedded core+production Svelte UI through NEXORA iframe, authorized status, empty catalog, real host master FX propagation/restoration without durable child preference mutation and clean stop. Native Tauri process creation remains mocked.');
 }catch(error){
   if(procError)console.error('Embedded process diagnostic:',procError.replaceAll(token,'[redacted]'));
   throw error;

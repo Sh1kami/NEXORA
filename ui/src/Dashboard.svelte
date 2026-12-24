@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ChevronRight, Clock3, Gamepad2, Target, Wallet } from 'lucide-svelte';
   import { api, amount, date, duration, money, net, progress, signed, type Workspace } from './api';
-  import { finishFarm, reconcile, startFarm, jobLabel, type FormSpec } from './forms';
+  import { finishFarm, reconcile, startFarm, jobLabel, goal as goalForm, type FormSpec } from './forms';
   import QuickActions from './QuickActions.svelte';
   import PhotoPreview from './PhotoPreview.svelte';
   import { tr, type Locale } from './i18n';
@@ -27,8 +27,11 @@
   let goalBar=$state<HTMLElement>();
   let previousAmount:bigint|undefined;
   let previousGoal:{id:string;percentage:number}|undefined;
+  function createMainGoal(){const spec=goalForm(w);open({...spec,values:{...spec.values,enabled:true}}); }
   function animate(node:HTMLElement|undefined,frames:Keyframe[],duration:number){
-    if(!matchMedia('(prefers-reduced-motion: reduce)').matches&&!document.documentElement.classList.contains('reduce-motion'))
+    const root=document.documentElement;
+    if(root.dataset.fx==='on'&&root.dataset.effects!=='minimal'&&root.dataset.glassIdle!=='1'&&!document.hidden&&
+      !(root.dataset.glassAdaptive==='1'&&root.dataset.glassGame==='1')&&!matchMedia('(prefers-reduced-motion: reduce)').matches&&!root.classList.contains('reduce-motion'))
       node?.animate(frames,{duration,easing:'ease-out'});
   }
   $effect(()=>{
@@ -57,14 +60,14 @@
 
   <div class="simple-overview">
     <section class="glass simple-balance" aria-label={t('available')}>
-      <p class="balance-label"><span class="hero-wallet"><Wallet size={17}/></span> {t('available')}</p>
+      <p class="balance-label" title={t('simpleBalanceHint')}><span class="hero-wallet"><Wallet size={17}/></span> {t('simpleBalance')}</p>
       <strong class="display-money" bind:this={balanceText}>{money(w.available,locale)}</strong>
       <div class="balance-foot">
         <p class="balance-change" class:negative={today < 0n} class:positive={today > 0n} class:muted={today === 0n}><strong>{signed(today,locale)}</strong> <span>{t('today')}</span></p>
-        <div class="balance-updated">{#if w.lastReconciliation}<small class="muted">{lastCheck}</small>{/if}<button class="secondary" title={lastCheck} onclick={() => open(reconcile(w))}>{t('reconcile')}</button></div>
+        <div class="balance-updated">{#if w.lastReconciliation}<small class="muted">{lastCheck}</small>{/if}<button class="secondary" title={lastCheck} onclick={() => open(reconcile(w))}>{t('simpleCheckBalance')}</button></div>
       </div>
     </section>
-    <section class="simple-action-panel" aria-label={t('quickActions')}><h2>{t('quickActions')}</h2><QuickActions {w} {open} {locale} simple /></section>
+    <section class="simple-action-panel" aria-label={t('quickActions')}><div class="simple-action-heading"><h2>{t('simpleRecord')}</h2><button class="text-button" onclick={()=>go('history')}>{t('simpleAllTransactions')} <ChevronRight size={15}/></button></div><QuickActions {w} {open} {locale} simple /></section>
   </div>
 
   <div class="simple-pair">
@@ -72,7 +75,7 @@
       <div class="simple-card-heading">
         <p class="panel-label"><Target size={16}/> {t('mainGoal')}</p>
         {#if goal}
-          <button class="icon-button" title={t('openGoals')} aria-label={t('openGoals')} onclick={() => go('goals')}><ChevronRight size={17}/></button>
+          <button class="text-button" title={t('openGoals')} aria-label={t('openGoals')} onclick={() => go('goals')}>{t('simpleGoalsLink')} <ChevronRight size={15}/></button>
         {/if}
       </div>
       {#if goal}
@@ -88,7 +91,7 @@
         </div>
       {:else}
         <h2>{t('addMainGoal')}</h2>
-        <button class="secondary simple-card-action" onclick={() => go('goals')}>{t('openGoals')}</button>
+        <button class="primary simple-card-action" onclick={createMainGoal}>{t('simpleCreateGoal')}</button>
       {/if}
     </section>
 

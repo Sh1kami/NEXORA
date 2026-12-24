@@ -35,8 +35,11 @@
         const alpha=frame?.10*(parseFloat(style.getPropertyValue('--window-alpha'))||0):outer?Math.min(1,Math.max(0,Number.isFinite(opacity)?opacity:.73)):.42;
         const options:GlassOptions={
           tone:'dark',tint:'rgb('+material+' / '+alpha+')',bezel:compact?18:28,depth:compact?23:40,
-          gap:compact?7:15,ior:1.52,blur:blur*.64,saturate:1.3,rainbow:compact?0:.8,shine:.60,glow:.13,
-          shade:.12,profile:'round',canvas:false,
+          gap:compact?7:15,ior:1.52,blur:blur*.64,saturate:1.3,rainbow:compact?0:.8,
+          // A diagonal, low-intensity rim with a much weaker transmitted
+          // reflection retains true refraction without bright twin stripes.
+          shine:frame?.10:.16,glow:frame?.035:.045,rim:.8,back:.22,side:.14,light:325,
+          shade:.07,profile:'round',canvas:false,
         };
         const signature=JSON.stringify(options);
         if(attached.get(node)===signature)continue;

@@ -116,8 +116,8 @@ pub async fn cloud(
         let _guard=state.cloud.lock().map_err(err)?;
         let _file=sync_lock(&state.path)?;
         let mut ledger=open(&state.path)?;
-        if matches!(name.as_str(),"enable"|"restore"|"rotate"|"resolve"|"privacy"|"directory"|"public-static"|"public-image"|
-            "shared-list"|"shared-notifications"|"shared-create"|"shared-invite"|"shared-join"|"shared-respond"|"shared-contribute")
+        if matches!(name.as_str(),"enable"|"restore"|"rotate"|"resolve"|"privacy"|"directory"|"public-static"|"static-identity"|"google-profile-status"|"public-image"|
+            "shared-list"|"shared-notifications"|"shared-create"|"shared-invite"|"shared-join"|"shared-respond"|"shared-contribute"|"identity-style")
             || (name=="rename"&&ledger.cloud_profile().map_err(err)?.is_some()) {
             super::google_drive::ensure_identity_token(&ledger)?;
         }
@@ -137,6 +137,10 @@ pub async fn cloud(
                     let url=endpoint(&ledger)?.ok_or("Облачный сервис не настроен")?;
                     let nick=setting(&ledger,"profile_nickname")?.ok_or("Укажите игровой никнейм")?;
                     let server=ledger.active_server().map_err(err)?.ok_or("Выберите сервер")?;
+                    let static_status=ledger.static_status(&server).map_err(err)?;
+                    if static_status.id.is_none()||matches!(static_status.state,nexora::cloud_static::StaticState::Conflict|nexora::cloud_static::StaticState::Unconfirmed){
+                        return Err("Подтвердите игровой статик в профиле перед подключением нового облачного аккаунта".into());
+                    }
                     ledger.stage_cloud_profile(&url,&nick,&server).map_err(err)?;
                 }
                 ledger.set_local_setting("cloud_disabled","0").map_err(err)?;
@@ -192,6 +196,15 @@ pub async fn cloud(
                 require_cloud(&ledger)?;
                 ledger.shared_goal_action(&name,&data).map_err(err)?
             }
+            "google-profile-status"=>{
+                let url=endpoint(&ledger)?.ok_or("Облачный сервис не настроен")?;
+                json!({"existing":ledger.google_profile_exists(&url).map_err(err)?})
+            }
+            "static-identity"=>{
+                require_cloud(&ledger)?;
+                let server=data["server"].as_str().map(str::to_owned).or(ledger.active_server().map_err(err)?).ok_or("Выберите сервер")?;
+                json!(ledger.refresh_static_identity(&server).map_err(err)?)
+            }
             "public-static" => {
                 require_cloud(&ledger)?;
                 let update = match data.get("staticId") {
@@ -206,6 +219,17 @@ pub async fn cloud(
                     }
                 };
                 json!(ledger.public_static(update).map_err(err)?)
+            }
+            "identity-style" => {
+                require_cloud(&ledger)?;
+                let fields=data.as_object().ok_or("Некорректные настройки оформления")?;
+                if fields.keys().any(|key|key!="style"){return Err("Некорректные настройки оформления".into());}
+                let update=match fields.get("style"){
+                    None=>None,
+                    Some(Value::Null)=>Some(None),
+                    Some(value)=>Some(Some(serde_json::from_value::<nexora::cloud::IdentityStyle>(value.clone()).map_err(err)?)),
+                };
+                json!(ledger.identity_style(update).map_err(err)?)
             }
             "public-image" => {
                 require_cloud(&ledger)?;
@@ -438,6 +462,7 @@ pub async fn preferences(state: tauri::State<'_, State>) -> Result<Value> {
             "ui_background",
             "ui_neon",
             "ui_neon_animation",
+            "ui_fx_enabled",
             "ui_window_opacity",
             "ui_zoom",
             "ui_reduced_motion",

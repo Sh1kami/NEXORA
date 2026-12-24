@@ -4,13 +4,15 @@
   import { Cloud, Database, ExternalLink, Gamepad2, KeyRound, LayoutGrid, Settings2, Shield, X } from 'lucide-svelte';
   import { api, message, money, servers, type Workspace } from './api';
   import UpdatePanel from './UpdatePanel.svelte';
+  import StaticIdentityEditor from './StaticIdentityEditor.svelte';
+  import { identityText } from './static-identity';
   import { languages, tr, type Locale } from './i18n';
   import { uiText } from './ui-text';
   import { applyAppearance, backdropStrength, palettes } from './appearance';
 
   type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null;background:boolean;outline:boolean;blur:number|null};
   type CloudInfo={available:boolean;enabled:boolean;connected:boolean;staged:boolean;endpoint:string|null;status:{pending:number;conflicts:number};conflicts:{entity:string;id:string;local:string;remote:string}[];stockRejections:[string,string,number][]};
-  let { page,w,refresh,locale,saveLocale }: {page:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale;saveLocale:(next:Locale)=>Promise<void>}=$props();
+  let { page,w,refresh,locale,saveLocale,openProfile }: {page:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale;saveLocale:(next:Locale)=>Promise<void>;openProfile:()=>void}=$props();
   const ui=(text:string)=>uiText(locale,text);
   const t=(key:string)=>tr(locale,key);
   const widgetTitles=['Баланс','Выбранная цель','Фарм','Перекуп','Цель','Доходы и расходы','Заработок в час','Игроки','Рейтинги','График капитала'];
@@ -32,8 +34,7 @@
   let exported=$state('');
   let confirmRevoke=$state(false);
   let visibility=$state<Record<string,boolean>>({});
-  let staticId=$state('');
-  let staticAvailable=$state(false);
+  let switchServer=$state<string|null>(null);
   let helper=$state<HTMLDialogElement>();
   let restore=$state<HTMLDialogElement>();
   let deletionDialog=$state<HTMLDialogElement>();
@@ -68,6 +69,18 @@
   async function set(key:string,value:string|boolean){
     prefs[key]=value;
     await run(()=>api.action('preference',{key,value:typeof value==='boolean'?(value?'1':'0'):value}));
+  }
+  async function setVisualFx(event:Event){
+    const control=event.currentTarget as HTMLInputElement;
+    const value=control.checked?'1':'0';
+    // A failed native write must not leave a misleading enabled switch.
+    control.checked=prefs.ui_fx_enabled!=='0';
+    if(busy)return;
+    await run(async()=>{
+      await api.action('preference',{key:'ui_fx_enabled',value});
+      prefs.ui_fx_enabled=value;applyAppearance(prefs);
+    });
+    control.checked=prefs.ui_fx_enabled!=='0';
   }
   function appearance(key:string,value:string){
     applyAppearance({...prefs,[key]:value});
@@ -105,8 +118,7 @@
   async function loadVisibility(){
     if(!info?.connected||!info.enabled)return;
     visibility=await api.cloud('privacy');
-    try{staticId=(await api.cloud<string|null>('public-static'))??'';staticAvailable=true;}
-    catch{staticAvailable=false;}
+
   }
   async function drive(action:string,caption:string){
     await run(async()=>{
@@ -205,12 +217,23 @@
   </div>
 {:else}
   <header class="page-heading"><h1>{ui("Настройки")}</h1><p>{ui("Профиль, приложение и данные.")}</p></header>
+  {#if !w.advanced}
+    <section class="glass card settings-card simple-account-card" aria-label={t('simpleAccountTitle')}>
+      <div class="simple-account-main"><div class="simple-account-icon"><Cloud size={24}/></div><div><h2>{t('simpleAccountTitle')}</h2>
+        <p class="simple-account-state"><span class="status-dot" class:positive={Boolean(info?.connected&&info.enabled||w.cloudActive)}></span>
+          {google?.connected&&(info?.connected&&info.enabled||w.cloudActive)?t('simpleAccountGoogle'):(info?.connected&&info.enabled||w.cloudActive)?t('simpleAccountCloud'):google?.connected?t('simpleAccountFinish'):t('simpleAccountLocal')}</p>
+        <p class="muted">{(info?.connected&&info.enabled||w.cloudActive)?t('simpleAccountCloudHint'):t('simpleAccountLocalHint')}</p>
+      </div></div>
+      <button class="primary" onclick={openProfile}>{(info?.connected&&info.enabled||w.cloudActive||google?.connected)?t('simpleAccountManage'):t('simpleAccountEntry')}</button>
+    </section>
+  {/if}
   <section class="glass card settings-card">
-    <h2><Settings2 size={19}/> {ui("Профиль и приложение")}</h2>
+    <h2><Settings2 size={19}/> {w.advanced?ui("Профиль и приложение"):t('simplePlayerSettings')}</h2>
     <div class="field-line"><label for="settings-server">{ui("Игровой сервер")}</label><select id="settings-server" bind:value={server}>
       {#if !servers.includes(w.server)}<option value={w.server}>{w.server}</option>{/if}
       {#each servers as option}<option value={option}>{option}</option>{/each}</select>
-      <button class="secondary" disabled={server===w.server||busy} onclick={()=>run(async()=>{await api.action('server',{server});await refresh()})}>{ui("Переключить")}</button></div>
+      <button class="secondary" disabled={server===w.server||busy} onclick={()=>switchServer=server}>{ui("Переключить")}</button></div>
+    {#if switchServer&&switchServer!==w.server}{#key switchServer}<StaticIdentityEditor server={switchServer} cloudActive={w.cloudActive} {locale} switchMode onDone={async()=>{switchServer=null;await refresh()}} onCancel={()=>switchServer=null}/>{/key}{/if}
     <form class="field-line" onsubmit={(event)=>{event.preventDefault();void run(async()=>{await api.cloud('rename',{nickname});await refresh();},ui("Никнейм сохранён"));}}>
       <label for="settings-nickname">{ui("Игровой никнейм")}</label><input id="settings-nickname" bind:value={nickname} minlength="3" maxlength="32" required autocomplete="nickname"/>
       <button class="secondary" type="submit" disabled={busy||nickname.trim()===w.nickname}>{ui("Сохранить никнейм")}</button>
@@ -224,19 +247,24 @@
     <div class="field-line"><label for="settings-language">{t('language')}</label><select id="settings-language" value={locale} onchange={event=>saveLocale(event.currentTarget.value as Locale)}>{#each Object.entries(languages) as [code,label]}<option value={code}>{label}</option>{/each}</select></div>
     <div class="field-line"><label for="theme">{ui("Цветовая гамма")}</label><select id="theme" value={String(prefs.ui_theme??'violet')} onchange={(event)=>appearance('ui_theme',event.currentTarget.value)}>
       {#each Object.entries(palettes) as [id,label]}<option value={id}>{ui(label)}</option>{/each}</select></div>
+    <label class="switch-row"><span>{t('visualFx')}</span><input type="checkbox" role="switch" checked={prefs.ui_fx_enabled!=='0'} disabled={busy} onchange={setVisualFx}/></label>
+    <p class="muted appearance-glow-hint">{t('visualFxHint')}</p>
+    <label class="switch-row"><span>{ui("Уменьшить анимацию")}</span><input type="checkbox" role="switch" checked={prefs.ui_reduced_motion==='1'} onchange={(event)=>{document.documentElement.classList.toggle('reduce-motion',event.currentTarget.checked);void set('ui_reduced_motion',event.currentTarget.checked)}}/></label>
+    <label class="switch-row"><span>{ui("Жидкое стекло")}</span><input type="checkbox" role="switch" checked={prefs.ui_experimental_glass!=='0'}
+      onchange={(event)=>changeGlass('ui_experimental_glass',event.currentTarget.checked)}/></label>
+    <div class="field-line"><label for="scale">{ui("Масштаб интерфейса")}</label><select id="scale" value={String(prefs.ui_zoom??'1')} onchange={(event)=>{document.documentElement.style.setProperty('--ui-scale',event.currentTarget.value);void set('ui_zoom',event.currentTarget.value)}}>
+      {#each ['0.85','1','1.15','1.3','1.5'] as scale}<option value={scale}>{Math.round(Number(scale)*100)}%</option>{/each}</select></div>
+    <details class="disclosure appearance-advanced" open={w.advanced}><summary>{t('simpleAppearanceAdvanced')}</summary>
     <div class="field-line"><label for="background">{ui("Фон окна")}</label><select id="background" value={String(prefs.ui_background??'gradient')} onchange={(event)=>appearance('ui_background',event.currentTarget.value)}>
       <option value="gradient">{ui("Градиент")}</option><option value="solid">{ui("Однотонный")}</option></select></div>
-    <label class="switch-row"><span>{ui("Неоновый контур")}</span><input type="checkbox" role="switch" checked={prefs.ui_neon==='1'} onchange={(event)=>appearance('ui_neon',event.currentTarget.checked?'1':'0')}/></label>
+    <label class="switch-row"><span>{ui("Неоновый контур")}</span><input type="checkbox" role="switch" checked={prefs.ui_neon==='1'} disabled={prefs.ui_fx_enabled==='0'} onchange={(event)=>appearance('ui_neon',event.currentTarget.checked?'1':'0')}/></label>
     {#if prefs.ui_neon==='1'}
-      <label class="switch-row"><span>{ui("Анимированное свечение")}</span><input type="checkbox" role="switch" checked={prefs.ui_neon_animation==='1'} onchange={(event)=>appearance('ui_neon_animation',event.currentTarget.checked?'1':'0')}/></label>
+      <label class="switch-row"><span>{ui("Анимированное свечение")}</span><input type="checkbox" role="switch" checked={prefs.ui_neon_animation==='1'} disabled={prefs.ui_fx_enabled==='0'} onchange={(event)=>appearance('ui_neon_animation',event.currentTarget.checked?'1':'0')}/></label>
     {/if}
     <div class="field-line"><label for="window-opacity">{ui("Прозрачность фона окна")}</label><input id="window-opacity" type="range" min="0" max="100" step="1" value={100-Number(prefs.ui_window_opacity??100)}
       oninput={(event)=>previewAppearance('ui_window_opacity',String(100-event.currentTarget.valueAsNumber))}
       onchange={(event)=>appearance('ui_window_opacity',String(100-event.currentTarget.valueAsNumber))}/>
       <output for="window-opacity">{100-Number(prefs.ui_window_opacity??100)}%</output></div>
-    <label class="switch-row"><span>{ui("Уменьшить анимацию")}</span><input type="checkbox" role="switch" checked={prefs.ui_reduced_motion==='1'} onchange={(event)=>{document.documentElement.classList.toggle('reduce-motion',event.currentTarget.checked);void set('ui_reduced_motion',event.currentTarget.checked)}}/></label>
-    <label class="switch-row"><span>{ui("Жидкое стекло")}</span><input type="checkbox" role="switch" checked={prefs.ui_experimental_glass!=='0'}
-      onchange={(event)=>changeGlass('ui_experimental_glass',event.currentTarget.checked)}/></label>
     <label class="switch-row"><span>{ui("Размытие рабочего стола и окон Windows")}</span><input type="checkbox" role="switch" checked={prefs.ui_glass_system_blur==='1'}
       onchange={(event)=>changeGlass('ui_glass_system_blur',event.currentTarget.checked)}/></label>
     <div class="field-line"><label for="backdrop-strength">{ui("Сила размытия за окном")}</label><input id="backdrop-strength" type="range" min="0" max="100" value={Number(prefs.ui_backdrop_strength??45)} disabled={prefs.ui_glass_system_blur!=='1'}
@@ -255,12 +283,11 @@
       <option value="high">{ui("Высокое")}</option><option value="balanced">{ui("Сбалансированное")}</option><option value="minimal">{ui("Минимальное")}</option>
     </select></div>
     <p class="muted appearance-glow-hint">{t('pointerGlowHint')}</p>
-    <div class="field-line"><label for="scale">{ui("Масштаб интерфейса")}</label><select id="scale" value={String(prefs.ui_zoom??'1')} onchange={(event)=>{document.documentElement.style.setProperty('--ui-scale',event.currentTarget.value);void set('ui_zoom',event.currentTarget.value)}}>
-      {#each ['0.85','1','1.15','1.3','1.5'] as scale}<option value={scale}>{Math.round(Number(scale)*100)}%</option>{/each}</select></div>
     <button class="secondary" disabled={busy} onclick={()=>run(async()=>{await api.action('reset-appearance');await preferences();applyAppearance(prefs);applyBackdrop();},'Оформление сброшено')}>{ui('Сбросить настройки интерфейса')}</button>
+    </details>
   </section>
   <UpdatePanel {locale}/>
-  <section class="glass card settings-card">
+  {#if w.advanced}<section class="glass card settings-card">
     <h2><Cloud size={19}/> {ui("Облачный профиль")}</h2>
     {#if googleLoginRequest}<p role="status" class="muted">{t('googleWaiting')}</p><button class="secondary" disabled={googleCancelling} onclick={cancelGoogle}>{t(googleCancelling?'googleCancelling':'cancel')}</button>{/if}
     <p class="muted">{info?.connected&&info.enabled?ui("Профиль подключён"):info?.staged&&info.enabled?ui("Ожидает синхронизации"):info?.available?ui("Можно синхронизировать данные между компьютерами"):ui("Данные сохраняются локально")}</p>
@@ -299,22 +326,16 @@
       <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(loadVisibility,ui("Видимость загружена"))}>{ui("Обновить настройки")}</button></div>
       <div class="profile-privacy-grid">{#each Object.entries(privacyOptions) as [key,label]}<label class="privacy-option switch-row"><span>{ui(label)}</span><input type="checkbox" role="switch" bind:checked={visibility[key]}/></label>{/each}</div>
       <button class="primary privacy-save" disabled={busy} onclick={()=>cloudTask('privacy',{options:visibility})}>{ui("Сохранить видимость")}</button>
-      {#if staticAvailable}
-        <form class="field-line" onsubmit={(event)=>{event.preventDefault();void cloudTask('public-static',{staticId:staticId.trim()||null})}}>
-          <label for="public-static">{ui("Публичный статик ·")} {w.server}</label>
-          <input id="public-static" inputmode="numeric" pattern={'[0-9]{1,12}'} maxlength="12" placeholder={ui("Например, 12345")} bind:value={staticId}/>
-          <button class="secondary" type="submit" disabled={busy}>{ui("Сохранить статик")}</button>
-        </form>
-        <p class="muted">{ui("Статик будет виден рядом с ником. Чтобы скрыть его, очистите поле и сохраните.")}</p>
-      {/if}
+      <p class="muted">{identityText(locale,'hint')}</p>
     </details>{/if}
-  </section>
+  </section>{/if}
   <section class="glass card settings-card">
     <h2><Database size={19}/> {ui("Данные и резервные копии")}</h2>
-    <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('backup'))}>{ui("Сохранить копию")}</button>
-      <button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('csv'))}>{ui("Экспорт CSV")}</button>
-      <button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('folder'),ui("Папка открыта"))}>{ui("Папка данных")} <ExternalLink size={15}/></button></div>
-    <details class="disclosure"><summary>{ui("Расширенные технические настройки")}</summary>
+    {#if !w.advanced}<p class="muted">{t('simpleBackupHint')}</p>{/if}
+    <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('backup'))}>{w.advanced?ui("Сохранить копию"):t('simpleLocalBackup')}</button>
+      {#if w.advanced}<button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('csv'))}>{ui("Экспорт CSV")}</button>
+      <button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('folder'),ui("Папка открыта"))}>{ui("Папка данных")} <ExternalLink size={15}/></button>{/if}</div>
+    {#if w.advanced}<details class="disclosure"><summary>{ui("Расширенные технические настройки")}</summary>
       {#if info}<p class="muted">{ui("Очередь ·")} {info.status.pending} {ui("· Конфликты ·")} {info.status.conflicts}</p>
         {#each info.stockRejections as [id,description,value]}<div class="row-detail"><p>{description} · {money(value)}</p><button class="secondary" onclick={()=>cloudTask('dismiss-stock',{id})}>{ui("Отметить обработанной")}</button></div>{/each}
         {#each info.conflicts as conflict}<div class="row-detail"><p>{conflict.entity} · {conflict.id}</p>
@@ -325,7 +346,7 @@
       <div class="field-line"><label for="reconcile-threshold">{ui("Порог сверки, $")}</label><input id="reconcile-threshold" inputmode="numeric" value={String(prefs.reconciliation_threshold??'200')} onchange={(event)=>set('reconciliation_threshold',event.currentTarget.value)}/></div>
       <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('check'))}>{ui("Проверить SQLite")}</button>
         {#if info?.connected}<button class="secondary" disabled={busy} onclick={()=>cloudTask('rotate')}>{ui("Сменить ключ")}</button>{/if}</div>
-    </details>
+    </details>{/if}
   </section>
   <section class="glass card settings-card">
     <h2><Shield size={19}/> {tr(locale,'deleteDataTitle')}</h2>

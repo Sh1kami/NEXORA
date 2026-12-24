@@ -30,8 +30,9 @@ const appOrigin=origin(app);
 const child=createServer((req,res)=>{
   res.writeHead(200,{'Content-Type':'text/html','Content-Security-Policy':"frame-ancestors "+appOrigin});
   res.end('<!doctype html><html><body><h1>Offline VEXORA fixture</h1><script>'+
-    'window.authCount=0;window.fixtureReady=()=>parent.postMessage({type:"vexora:ready",protocol:1},'+JSON.stringify(appOrigin)+');'+
+    'window.authCount=0;window.hostFx=null;window.hostAppearanceCount=0;window.fixtureReady=()=>parent.postMessage({type:"vexora:ready",protocol:1},'+JSON.stringify(appOrigin)+');'+
     'addEventListener("message",e=>{if(e.source!==parent||e.origin!=='+JSON.stringify(appOrigin)+')return;'+
+    'if(e.data?.type==="vexora:host-appearance"&&e.data.protocol===1&&document.body.dataset.authenticated==="yes"&&typeof e.data.visual_fx==="boolean"){window.hostFx=e.data.visual_fx;window.hostAppearanceCount++;return;}'+
     'if(e.data?.type!=="vexora:auth"||e.data.protocol!==1)return;window.authCount++;'+
     'if(e.data.token==='+JSON.stringify(token)+'){document.body.dataset.authenticated="yes";'+
     'parent.postMessage({type:"vexora:authenticated",protocol:1},'+JSON.stringify(appOrigin)+')}});'+
@@ -56,10 +57,20 @@ try{
       lastReconciliation:null, lastAccount:null,
     };
     window.fixture={state:'idle',invalid:false,hold:false,launches:0,stops:0,nativeSerial:0};
+    const prefs={ui_experimental_glass:'0',ui_fx_enabled:localStorage.getItem('qa-fx')??'1'};
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener(){}};
     window.__TAURI_INTERNALS__={transformCallback:()=>1,invoke:async(command,args)=>{
       if(command==='bootstrap')return {locale:new URL(location.href).searchParams.get('testLocale')??'ru',server:'Phoenix',cloudActive:true};
       if(command==='workspace')return workspace;
-      if(command==='preferences')return {ui_experimental_glass:'0'};
+      if(command==='history')return [];
+      if(command==='cloud'&&args.name==='status')return {available:true,enabled:true,connected:true,staged:false,status:{pending:0,conflicts:0},conflicts:[],stockRejections:[]};
+      if(command==='cloud'&&args.name==='privacy')return {};
+      if(command==='google_drive'&&args.name==='status')return {available:true,connected:true};
+      if(command==='preferences')return {...prefs};
+      if(command==='action'&&args.name==='preference'){
+        if(args.data.key==='ui_fx_enabled'){if(!['0','1'].includes(args.data.value))throw Error('invalid FX');prefs.ui_fx_enabled=args.data.value;localStorage.setItem('qa-fx',args.data.value);}
+        return null;
+      }
       if(command==='action'&&args.name==='advanced'){workspace.advanced=args.data.enabled;return null;}
       if(command==='get_vexora_status')return {state:window.fixture.state,detail:null};
       if(command==='start_vexora'){
@@ -84,7 +95,15 @@ try{
   const vexoraTab=page.getByRole('tab',{name:'VEXORA',exact:true});
   const closeTab=page.getByRole('button',{name:'Закрыть вкладку VEXORA и остановить ядро',exact:true});
   const openCore=page.getByRole('button',{name:'Открыть VEXORA',exact:true});
-  await bottom.waitFor();assert.equal(await tabs.count(),0,'Tabs appeared before opening VEXORA');
+  await bottom.waitFor();await page.waitForFunction(()=>document.documentElement.dataset.fx==='on');assert.equal(await tabs.count(),0,'Tabs appeared before opening VEXORA');
+  await page.getByRole('button',{name:'Доход',exact:true}).waitFor();
+  assert.ok(await page.getByRole('button',{name:'Доход',exact:true}).innerText().then(t=>t.includes('Записать заработок')));
+  await page.getByRole('button',{name:'Создать цель',exact:true}).click();
+  const goalDialog=page.getByRole('dialog').filter({hasText:'Новая цель'});await goalDialog.waitFor();
+  assert.equal(await goalDialog.getByLabel('Сделать главной целью').isChecked(),true);
+  await page.keyboard.press('Escape');await goalDialog.waitFor({state:'hidden'});
+  await page.getByRole('button',{name:'Все операции',exact:true}).click();await page.getByRole('main',{name:'История',exact:true}).waitFor();
+  await bottom.getByRole('button',{name:'Сегодня',exact:true}).click();
   await page.locator('.simple-balance').hover();
   await page.locator('.cursor-glow[data-lit=true]').waitFor();
   await page.evaluate(()=>document.documentElement.dataset.effects='minimal');
@@ -93,6 +112,40 @@ try{
   await page.locator('.simple-balance').hover();
   assert.equal(await page.locator('.cursor-glow').isVisible(),false);
   await page.evaluate(()=>document.documentElement.classList.remove('reduce-motion'));
+  const triggerWave=async expected=>{
+    const target=page.locator('.simple-tools button');await target.scrollIntoViewIfNeeded();
+    const box=await target.boundingBox();assert.ok(box);
+    await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();
+    if(expected){await page.locator('.fx-wave[data-active=true]').waitFor({state:'visible'});assert.equal(await page.locator('.fx-wave-ring').evaluate(el=>el.getAnimations().length),1);}
+    else assert.equal(await page.locator('.fx-wave').isVisible(),false);
+    await page.mouse.up();
+    await page.locator('.fx-wave').waitFor({state:'hidden'});
+    assert.equal(await page.locator('.fx-wave-ring').evaluate(el=>el.getAnimations().length),0);
+  };
+  await triggerWave(true);
+  await page.evaluate(()=>{document.documentElement.dataset.glassAdaptive='1';document.documentElement.dataset.glassGame='1';});
+  await triggerWave(false);
+  await page.evaluate(()=>{document.documentElement.dataset.glassAdaptive='0';document.documentElement.dataset.glassGame='0';});
+  const openSettings=async()=>{await bottom.getByRole('button',{name:'Ещё',exact:true}).click();await page.locator('.more-grid').getByRole('button',{name:'Настройки',exact:true}).click();};
+  const fx=page.getByRole('switch',{name:'Интерактивные FX',exact:true});
+  await openSettings();await page.locator('.simple-account-card').waitFor();
+  await page.locator('.simple-account-card button').click();await page.getByRole('main',{name:'Мой профиль',exact:true}).waitFor();
+  await openSettings();await page.locator('.simple-account-card').waitFor();
+  assert.equal(await page.getByRole('heading',{name:'Копия профиля в Google Диске'}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'Экспорт CSV',exact:true}).count(),0);
+  assert.equal(await page.locator('details.appearance-advanced').evaluate(el=>el.open),false);
+  await page.getByRole('button',{name:'Расширенный',exact:true}).click();
+  await page.getByRole('heading',{name:'Копия профиля в Google Диске'}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Экспорт CSV',exact:true}).count(),1);
+  await page.getByRole('button',{name:'Простой',exact:true}).click();await page.locator('.simple-account-card').waitFor();
+  assert.equal(await page.getByRole('heading',{name:'Копия профиля в Google Диске'}).count(),0);
+  await fx.click();await page.waitForFunction(()=>document.documentElement.dataset.fx==='off');
+  assert.equal(await page.evaluate(()=>localStorage.getItem('qa-fx')),'0');
+  await page.reload();await bottom.waitFor();await page.waitForFunction(()=>document.documentElement.dataset.fx==='off');
+  await page.locator('.simple-balance').hover();assert.equal(await page.locator('.cursor-glow').isVisible(),false);
+  await triggerWave(false);
+  await openSettings();assert.equal(await fx.isChecked(),false);await fx.click();await page.waitForFunction(()=>document.documentElement.dataset.fx==='on');
+  await bottom.getByRole('button',{name:'Сегодня',exact:true}).click();await triggerWave(true);
 
   await bottom.getByRole('button',{name:'Ещё',exact:true}).click();
   await page.locator('.more-grid').getByRole('button',{name:'VEXORA',exact:true}).click();
@@ -114,17 +167,28 @@ try{
   },origin(child));
   await page.waitForTimeout(150);
   assert.equal(await childFrame.evaluate(()=>window.authCount),0);
+  assert.equal(await childFrame.evaluate(()=>window.hostAppearanceCount),0);
   assert.equal(await iframe.evaluate(node=>getComputedStyle(node).visibility),'hidden');
   await childFrame.evaluate(()=>window.fixtureReady());
   await page.locator('.app-tab-status[data-phase=active]').waitFor();
   assert.equal(await childFrame.evaluate(()=>document.body.dataset.authenticated),'yes');
   assert.equal(await childFrame.evaluate(()=>window.authCount),1);
+  await childFrame.waitForFunction(()=>window.hostFx===true);
+  assert.equal(await childFrame.evaluate(()=>window.hostAppearanceCount),1);
   assert.equal(await iframe.getAttribute('src'),origin(child)+'/');
   assert.equal(await iframe.getAttribute('sandbox'),'allow-scripts allow-same-origin allow-forms allow-downloads');
   assert.equal(await page.evaluate(value=>document.documentElement.outerHTML.includes(value)||
        JSON.stringify({...localStorage,...sessionStorage}).includes(value),token),false);
   // Tabs change visibility only: keep the authenticated cross-origin frame.
   const sameFrame=await iframe.elementHandle();
+  await nexoraTab.click();assert.equal(await iframe.isVisible(),false);
+  await page.evaluate(()=>document.documentElement.dataset.fx='off');
+  await childFrame.waitForFunction(()=>window.hostFx===false,undefined,{polling:100});
+  await page.evaluate(()=>document.documentElement.dataset.fx='on');
+  await childFrame.waitForFunction(()=>window.hostFx===true,undefined,{polling:100});
+  assert.equal(await childFrame.evaluate(()=>window.authCount),1);
+  assert.equal(await childFrame.evaluate(()=>window.hostAppearanceCount),3);
+  await vexoraTab.click();
   async function checkGeometry(){
     const r=await page.evaluate(()=>{const f=document.querySelector('iframe[title="VEXORA"]').getBoundingClientRect(),h=document.querySelector('.titlebar').getBoundingClientRect();return {left:f.left,top:f.top,width:f.width,height:f.height,headerBottom:h.bottom,vw:innerWidth,vh:innerHeight};});
     assert.ok(Math.abs(r.left)<1&&Math.abs(r.top-r.headerBottom)<1&&Math.abs(r.width-r.vw)<1&&Math.abs(r.height-(r.vh-r.headerBottom))<1,JSON.stringify(r));

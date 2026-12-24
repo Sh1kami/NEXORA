@@ -27,6 +27,7 @@
   import ProfileCenter from './ProfileCenter.svelte';
   import Guide from './Guide.svelte';
   import VexoraCenter from './VexoraCenter.svelte';
+  import { identityText } from './static-identity';
   const params=new URL(location.href).searchParams;
   const view=params.get('view')??'main';
   const widget=params.get('widget')??'balance';
@@ -247,7 +248,7 @@
     if(cloudPromptBusy){
       if(connect||!cloudLoginRequest||cloudCancelling)return;
       const request=cloudLoginRequest;cloudGeneration++;cloudCancelling=true;
-      try{await api.googleDrive('cancel',request);await api.googleDrive('disconnect');}
+      try{await api.googleDrive('cancel',request);}
       catch(cause){cloudPromptError=message(cause);cloudPromptBusy=false;cloudLoginRequest=null;cloudCancelling=false;return;}
       cloudPromptBusy=false;cloudLoginRequest=null;cloudCancelling=false;
     }
@@ -257,7 +258,7 @@
       if(connect){
         cloudAttempted=true;
         const google=await api.googleDrive<{connected:boolean}>('status');
-        if(!google.connected){cloudLoginRequest=crypto.randomUUID();await api.googleDrive('connect',cloudLoginRequest);}
+        if(!google.connected){cloudLoginRequest=crypto.randomUUID();await api.googleDrive('signin',cloudLoginRequest);}
         if(attempt!==cloudGeneration)return;
         cloudLoginRequest=null;
         await api.cloud('enable');
@@ -314,8 +315,11 @@
         await tick();
         if(page==='home')document.querySelector('.workspace')?.scrollTo(0,0);
       };
-      if(document.startViewTransition&&!document.documentElement.classList.contains('reduce-motion')
-          &&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+      const visual=document.documentElement;
+      if(visual.dataset.fx==='on'&&visual.dataset.effects!=='minimal'&&
+          !(visual.dataset.glassAdaptive==='1'&&visual.dataset.glassGame==='1')&&
+          document.startViewTransition&&!visual.classList.contains('reduce-motion')&&
+          !matchMedia('(prefers-reduced-motion: reduce)').matches){
         await document.startViewTransition(apply).finished;
       }else{
         await apply();
@@ -441,14 +445,17 @@
       <main class="workspace" use:trackWorkspaceFade aria-label={page==='assistant'?'NEXORA AI':t(page)}>
         {#if guide}<Guide {locale} {go} close={()=>guide=false}/>{/if}
         <div class="workspace-content" class:finance-home={w.advanced&&page==='home'} class:simple-home={!w.advanced&&page==='home'}>
+          {#if page==='home'&&w.staticIdentity&&['unconfirmed','conflict'].includes(w.staticIdentity.state)}
+            <div class="notice" role="status"><span>{identityText(locale,'checkProfile')}</span> <button class="secondary" onclick={()=>go('profile')}>{t('profile')}</button></div>
+          {/if}
           {#if page==='home'}
             {#if w.advanced}<FinanceDashboard {w} {locale} open={(spec)=>form=spec} {go}/>
             {:else}<Dashboard {w} {locale} open={(spec)=>form=spec} {go} {run}/>{/if}
           {:else if page==='more'}
-            <header class="page-heading"><h1>{t('more')}</h1><p>{w.server} · {t(w.cloudActive?'cloud':'local')}</p></header>
+            <header class="page-heading"><h1>{t('more')}</h1><p>{t('simpleMoreHint')}</p></header>
             <div class="more-grid">
               {#each moreGroups as group (group.title)}
-                <section class="glass card">
+                <section class="glass card" class:simple-priority-group={group.id==='simpleEssentials'}>
                   <h2>{t(group.id)}</h2>
                   {#each group.items as route (route.id)}
                     <button class="more-link" onclick={()=>go(route.id)}>
@@ -464,7 +471,7 @@
           {:else if page==='supporters'}<div class="page-enter"><Supporters {locale}/></div>
           {:else if page==='profile'||page==='about'}{#key page}<div class="page-enter"><ProfileCenter {page} {w} {locale} {saveLocale} {refresh} openSettings={()=>go('settings')}/></div>{/key}
           {:else if page==='settings'||page==='widgets'}{#key page}<div class="page-enter">
-            <Settings {page} {w} {refresh} {locale} {saveLocale}/></div>{/key}
+            <Settings {page} {w} {refresh} {locale} {saveLocale} openProfile={()=>go('profile')}/></div>{/key}
           {:else}{#key page}<div class="page-enter"><Pages {page} {w} {locale} open={(spec)=>form=spec} {run} {revision}/></div>{/key}{/if}
         </div>
       </main>

@@ -18,6 +18,7 @@ export type Asset = {asset:{id:string;title:string;category:string;value:Money};
 export type Achievement={name:string;category:string;progress:Money;target:Money};
 export type Workspace={
   server:string;nickname:string|null;accounts:Account[];archived:Account[];capital:Money;available:Money;
+  staticIdentity?:import('./static-identity').StaticStatus;
   deposits:Deposit[];goals:Goal[];stock:Stock[];trades:Trade[];
   trade:{in_stock:Money;revenue:Money;commission:Money;profit:Money;losses:Money;sales:number;profitable:number};
   farm:Farm[];assets:Asset[];days:Day[];achievements:Achievement[];lastReconciliation:number|null;

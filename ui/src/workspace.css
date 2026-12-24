@@ -146,3 +146,96 @@
 }
 @container finance (max-width:900px){.finance-heading .quick-row{flex:1 1 100%;width:100%}}
 @container finance (max-width:680px){.finance-heading .quick-row{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Floating workspace tabs. The chrome is part of the canvas, not a separate
+   panel. Keep the 42px native drag/control geometry and existing close hitbox. */
+:root.main-window .titlebar{background:transparent;border-bottom:0;box-shadow:none}
+:root.main-window .titlebar.market-active{
+  --market-chrome-base:#121c2a;
+  background:linear-gradient(180deg,#151e2a,var(--market-chrome-base));
+  border-bottom:0;box-shadow:none;
+}
+/* The market UI is an independently themed cross-origin workspace. Blend
+   its very top edge without changing iframe geometry or intercepting input. */
+:root.main-window .titlebar.market-active::after{
+  content:"";position:absolute;top:100%;left:0;right:0;height:13px;pointer-events:none;
+  background:linear-gradient(to bottom,var(--market-chrome-base),transparent);
+}
+.app-tabstrip,.app-tabs{align-items:center}
+.app-tabs{padding-top:0;gap:5px}
+.app-tabs>button{
+  height:32px;min-height:32px;border-radius:999px;
+  border-color:color-mix(in srgb,var(--accent) 10%,transparent);
+  background:color-mix(in srgb,var(--surface) 32%,transparent);
+}
+.app-tabs>button:hover:not(.active){border-color:var(--accent-edge)}
+.app-tabs>button.active{
+  border-color:color-mix(in srgb,var(--accent) 37%,transparent);
+  background:linear-gradient(148deg,color-mix(in srgb,var(--accent) 16%,var(--surface)),color-mix(in srgb,var(--accent) 5%,var(--surface)));
+  box-shadow:inset 0 1px var(--accent-edge),0 3px 13px var(--accent-glow);
+}
+.app-tabs>button.app-tab-vexora{border-color:#86c8e21a}
+.app-tabs>button.app-tab-vexora.active{
+  border-color:#80ccf260;background:linear-gradient(145deg,#244052,#172838);
+  box-shadow:inset 0 1px #b4eaff2c,0 3px 13px #78d5fa1a;
+}
+.app-tab-close{top:50%;translate:0 -50%;border-radius:50%}
+:root[data-effects=minimal] .app-tabs>button.active{box-shadow:none}
+
+/* Decorative FX are independent of optical materials. A single reusable
+   water wave animates only transform and opacity; never intercepts input. */
+.fx-wave{position:fixed;inset:0 auto auto 0;z-index:11;width:0;height:0;overflow:hidden;pointer-events:none;visibility:hidden;--wave-color:var(--accent);--wave-rgb:var(--glow)}
+.fx-wave[data-active=true]{visibility:visible}
+.fx-wave[data-chrome=true]{z-index:13}
+.fx-wave[data-accent=market]{--wave-color:#8bdcfa;--wave-rgb:91 203 246}
+.fx-wave-ring{position:absolute;pointer-events:none;border-radius:50%;opacity:0;transform:translate(-50%,-50%) scale(.08);border:1.4px solid color-mix(in srgb,var(--wave-color) 46%,transparent);background:radial-gradient(circle,transparent 54%,rgb(var(--wave-rgb)/.025) 66%,rgb(var(--wave-rgb)/.12) 87%,transparent 98%);box-shadow:0 0 7px rgb(var(--wave-rgb)/.09),inset 0 0 9px rgb(var(--wave-rgb)/.12)}
+:root[data-fx=off] :is(.cursor-glow,.fx-wave),:root[data-effects=minimal] .fx-wave,:root.reduce-motion .fx-wave,:root[data-glass-idle="1"] .fx-wave,:root[data-glass-adaptive="1"][data-glass-game="1"] .fx-wave{display:none!important}
+@media(prefers-reduced-motion:reduce),(forced-colors:active){.fx-wave,.cursor-glow{display:none!important}}
+/* One short liquid highlight on a selected tab or hovered balance, not a loop. */
+.app-tabs>button{position:relative;--tab-fx-color:var(--accent)}
+.app-tabs>button.app-tab-vexora{--tab-fx-color:#8bdcfa}
+@media(prefers-reduced-motion:no-preference) and (forced-colors:none){
+  :root[data-fx=on]:not([data-effects=minimal]):not(.reduce-motion):not([data-glass-idle="1"]):not([data-glass-adaptive="1"][data-glass-game="1"]) .app-tabs>button.active::after{
+    content:"";position:absolute;inset:1px;border-radius:inherit;pointer-events:none;opacity:0;
+    background:radial-gradient(ellipse at 15% 0%,color-mix(in srgb,var(--tab-fx-color) 22%,transparent),transparent 76%);
+    animation:fx-tab-waterlight 480ms cubic-bezier(.2,.75,.3,1) both;
+  }
+  :root[data-fx=on][data-liquid=on]:not([data-effects=minimal]):not(.reduce-motion):not([data-glass-idle="1"]):not([data-glass-adaptive="1"][data-glass-game="1"]) .nexora-workspace .simple-balance.lg-host:hover::before{animation:fx-balance-waterlight 720ms ease-out both}
+}
+@keyframes fx-tab-waterlight{0%{opacity:0}28%{opacity:.85}100%{opacity:0}}
+@keyframes fx-balance-waterlight{0%{opacity:.75}45%{opacity:1}100%{opacity:.84}}
+
+/* Everyday, beginner-friendly controls keep short labels and visible intent. */
+.simple-action-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px}
+.simple-action-heading h2{font-size:1rem;font-weight:650;color:var(--text)}
+.simple-action-heading .text-button{min-height:24px;padding:3px 5px;font-size:.82rem;font-weight:560;gap:3px}
+.quick-simple .quick-copy{min-width:0;display:grid;gap:2px;text-align:left;line-height:1.25}
+.quick-simple .quick-copy strong{font-size:.93rem;font-weight:650;overflow-wrap:anywhere}
+.quick-simple .quick-copy small{font-weight:440;font-size:.73rem;color:var(--muted);overflow-wrap:anywhere}
+.quick-simple button.simple-income svg{color:var(--positive);background:color-mix(in srgb,var(--positive) 12%,transparent)}
+.quick-simple button.simple-expense svg{color:var(--negative);background:color-mix(in srgb,var(--negative) 11%,transparent)}
+.simple-card-heading .text-button{flex:none;font-size:.81rem;min-height:26px;gap:3px;padding:3px 5px}
+.simple-account-card{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:14px;border-color:var(--accent-edge)}
+.simple-account-main{display:flex;align-items:flex-start;min-width:0;gap:12px}
+.simple-account-main>div:last-child{min-width:0;display:grid;gap:4px}
+.simple-account-icon{display:grid;place-items:center;flex:none;width:50px;height:50px;border-radius:15px;background:var(--accent-soft);border:1px solid var(--accent-edge);color:var(--accent)}
+.simple-account-state{display:flex;gap:7px;align-items:center;font-weight:600;font-size:.95rem;color:var(--text)}
+.simple-account-main .muted{font-size:.85rem;line-height:1.5;max-width:68ch}
+.simple-account-card .primary{white-space:normal;text-align:center;min-height:42px;max-width:100%}
+.appearance-advanced{margin-top:12px;border-top:1px solid var(--line);padding-top:12px}
+.appearance-advanced summary{font-weight:600}
+.more-grid .simple-priority-group{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px 10px;border-color:var(--accent-edge)}
+.simple-priority-group h2{grid-column:1/-1;margin-bottom:3px}
+.simple-priority-group .more-link{border:1px solid var(--line);border-radius:13px;background:var(--accent-soft);min-height:55px;gap:7px;min-width:0;font-weight:620;line-height:1.35;overflow-wrap:anywhere}
+.simple-priority-group .more-link:hover{border-color:var(--accent-line);background:var(--surface-active)}
+.simple-priority-group .more-link span{min-width:0;overflow-wrap:anywhere}
+@media(max-width:850px){.quick-simple .quick-copy{text-align:center;gap:2px}.quick-simple .quick-copy small{font-size:.68rem}}
+@media(max-width:740px){.more-grid .simple-priority-group{grid-template-columns:repeat(2,minmax(0,1fr))}.simple-account-card{grid-template-columns:minmax(0,1fr)}.simple-account-card .primary{justify-self:start}}
+@media(max-width:560px){.quick-simple .quick-copy{text-align:left}}
+
+/* Turning off decorative FX also removes ornamental page/chart/dialog
+   entrance motion; native loading/operation feedback remains functional. */
+:root[data-fx=off] :is(.page-enter,dialog[open],.toast.glass,.chart-series,.update-banner),
+:root[data-effects=minimal] :is(.page-enter,dialog[open],.toast.glass,.chart-series,.update-banner),
+:root[data-glass-adaptive="1"][data-glass-game="1"] :is(.page-enter,dialog[open],.toast.glass,.chart-series,.update-banner){animation:none!important}
+:root[data-fx=off] .bottom-nav::before{transition:none!important}

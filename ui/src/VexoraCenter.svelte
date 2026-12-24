@@ -23,6 +23,7 @@
   let inspecting=false;
   let serial=0;
   let authSent=false;
+  let sentHostFx:boolean|undefined;
   let handshakeTimer:ReturnType<typeof setTimeout>|undefined;
   let pendingLaunch:Promise<VexoraSession>|null=null;
   $effect(()=>onPhaseChange(phase,stateKeys[phase]));
@@ -43,14 +44,14 @@
   function resetFrame(){
     if(handshakeTimer)clearTimeout(handshakeTimer);
     handshakeTimer=undefined;
-    authSent=false;
+    authSent=false;sentHostFx=undefined;
     session=null;
     frame=undefined;
   }
   function beginHandshake(){
     if(handshakeTimer)clearTimeout(handshakeTimer);
     const expected=session;
-    authSent=false;
+    authSent=false;sentHostFx=undefined;
     phase='connecting';
     handshakeTimer=setTimeout(()=>{
       if(active&&session===expected&&phase==='connecting'){
@@ -58,6 +59,17 @@
         phase='error';
       }
     },20000);
+  }
+  function sendHostAppearance(){
+    const expected=session;
+    const target=frame?.contentWindow;
+    if(!active||phase!=='active'||!expected||!target)return;
+    const visualFx=document.documentElement.dataset.fx==='on';
+    if(sentHostFx===visualFx)return;
+    // The authenticated child receives only an ephemeral boolean preference,
+    // never a persisted VEXORA setting, token, user data or broad origin.
+    target.postMessage({type:'vexora:host-appearance',protocol:1,visual_fx:visualFx},expected.origin);
+    sentHostFx=visualFx;
   }
   function onChildMessage(event:MessageEvent){
     const expected=session;
@@ -73,6 +85,7 @@
       if(handshakeTimer)clearTimeout(handshakeTimer);
       handshakeTimer=undefined;
       phase='active';
+      sendHostAppearance();
     }
   }
 
@@ -164,6 +177,8 @@
   onMount(()=>{
     active=true;
     window.addEventListener('message',onChildMessage);
+    const appearanceObserver=new MutationObserver(sendHostAppearance);
+    appearanceObserver.observe(document.documentElement,{attributes:true,attributeFilter:['data-fx']});
     void inspect(true,true);
     const poll=setInterval(()=>{
       if(!document.hidden)void inspect(phase==='starting'&&!busy);
@@ -173,6 +188,7 @@
       serial++;
       clearInterval(poll);
       window.removeEventListener('message',onChildMessage);
+      appearanceObserver.disconnect();
       resetFrame(); // the native parent may keep its own core running in background
     };
   });

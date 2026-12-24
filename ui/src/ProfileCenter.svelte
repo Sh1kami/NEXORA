@@ -3,6 +3,9 @@
   import { onMount } from 'svelte';
   import { CircleUserRound, Github } from 'lucide-svelte';
   import Logo from './Logo.svelte';
+  import StaticIdentityEditor from './StaticIdentityEditor.svelte';
+  import IdentityCosmeticsEditor from './IdentityCosmeticsEditor.svelte';
+  import { identityText, type StaticText } from './static-identity';
   import { api, message, type Workspace } from './api';
   import { languages, tr, type Locale } from './i18n';
   import { update, messages, type UpdateResult } from './update';
@@ -10,8 +13,9 @@
   let {page,w,locale,saveLocale,refresh,openSettings}:{page:string;w:Workspace;locale:Locale;saveLocale:(next:Locale)=>Promise<void>;refresh:()=>Promise<void>;openSettings:()=>void}=$props();
   const t=(key:string)=>tr(locale,key);
   const ui=(label:string)=>uiText(locale,label);
-  let staticId=$state('');
-  let staticReady=$state(false);
+  const idText=(key:StaticText)=>identityText(locale,key);
+  let google=$state<{available:boolean;connected:boolean}|null>(null);
+  let loginRequest=$state<string|null>(null);
   let nickname=$state('');
   let editing=$state(false);
   let confirming=$state(false);
@@ -27,7 +31,7 @@
     if(page==='about')void api.appDetails().then(value=>details=value).catch(cause=>error=message(cause));
     if(page==='profile'){
       void api.action<{id:string;createdAt:number|null}>('profile_summary').then(value=>profile=value).catch(cause=>error=message(cause));
-      if(w.cloudActive)void api.cloud<string|null>('public-static').then(value=>{staticId=value??'';staticReady=true;}).catch(cause=>error=message(cause));
+      void api.googleDrive<{available:boolean;connected:boolean}>('status').then(value=>google=value).catch(()=>{});
     }
   });
   async function checkUpdate(){
@@ -42,10 +46,21 @@
       editing=false;confirming=false;toast=t('saved');
     }catch(cause){error=message(cause)}finally{busy=false}
   }
-  async function saveStatic(){
+  async function signIn(){
     busy=true;error='';toast='';
-    try{await api.cloud('public-static',{staticId:staticId.trim()||null});await refresh();toast=t('saved');}
-    catch(cause){error=message(cause)}finally{busy=false;}
+    const request=crypto.randomUUID();loginRequest=request;
+    try{
+      await api.googleDrive('signin',request);
+      if(loginRequest!==request)return;
+      loginRequest=null;
+      google=await api.googleDrive<{available:boolean;connected:boolean}>('status');
+      await api.cloud('enable');await refresh();toast=idText('googleLinked');
+    }catch(cause){if(loginRequest===request||loginRequest===null)error=message(cause)}
+    finally{if(loginRequest===request||loginRequest===null){loginRequest=null;busy=false;}}
+  }
+  async function cancelSignIn(){
+    const request=loginRequest;if(!request)return;loginRequest=null;
+    try{await api.googleDrive('cancel',request)}catch(cause){error=message(cause)}finally{busy=false}
   }
 </script>
 <header class="page-heading"><h1>{t(page)}</h1></header>
@@ -90,16 +105,18 @@
     {:else}
       <button class="secondary" onclick={()=>{nickname=w.nickname??'';editing=true;toast=''}}>{t('changeNickname')}</button>
     {/if}
-    {#if w.cloudActive&&staticReady}
-      <form class="field-line" onsubmit={(event)=>{event.preventDefault();void saveStatic()}}>
-        <label>{ui('Публичный статик ·')} {w.server}<input inputmode="numeric" pattern={'[0-9]{1,12}'} maxlength="12" placeholder={ui('Например, 12345')} bind:value={staticId}/></label>
-        <button class="secondary" disabled={busy}>{ui('Сохранить статик')}</button>
-      </form>
-      <p class="muted">{ui('Статик будет виден рядом с ником. Чтобы скрыть его, очистите поле и сохраните.')}</p>
-    {/if}
+    <StaticIdentityEditor server={w.server} cloudActive={w.cloudActive} {locale} onDone={refresh}/>
     <button class="text-button" onclick={openSettings}>{t('settings')}</button>
     {#if toast}<p role="status">{toast}</p>{/if}
   </section>
+  <section class="glass card">
+    <h2>Google · NEXORA</h2>
+    <p class="muted">{google?.connected?idText('googleLinked'):idText('signInHint')}</p>
+    {#if google?.available}<div class="actions"><button class="primary" disabled={busy} onclick={signIn}>{google.connected?idText('googleRetry'):idText('signIn')}</button>
+      {#if loginRequest}<button class="secondary" onclick={cancelSignIn}>{t('cancel')}</button>{/if}</div>{/if}
+    <p class="muted">{idText('recoverHint')}</p>
+  </section>
+  <IdentityCosmeticsEditor nickname={w.nickname??w.server} {locale} active={w.cloudActive} identityKey={w.server}/>
   <section class="glass card">
     <div class="field-line"><label for="profile-language">{t('language')}</label>
       <select id="profile-language" value={locale} onchange={event=>saveLocale(event.currentTarget.value as Locale)}>

@@ -9,4 +9,6 @@ const updater = view === 'updater';
 document.documentElement.classList.add(view === 'main' ? 'main-window' : 'child-window');
 document.documentElement.dataset.liquid = 'on';
 document.documentElement.dataset.effects = 'balanced';
+// Wait for durable appearance preferences before allowing decorative effects.
+document.documentElement.dataset.fx = 'off';
 mount(updater ? Updater : App, { target: document.getElementById('app')! });

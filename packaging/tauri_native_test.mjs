@@ -93,9 +93,14 @@ const testImage=(fill='#9175de')=>page.evaluate((fill)=>{
 },fill);
 async function onboard(nickname,walkGuide=false){
   await page.getByRole('heading',{name:'Добро пожаловать',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Продолжить без Google',exact:true}).click();
   await page.getByLabel('Игровой сервер').selectOption('Phoenix');
   await page.getByLabel('Игровой никнейм').fill(nickname);
-  await page.getByRole('button',{name:'Продолжить без облака',exact:true}).click();
+  await page.getByLabel('Игровой статик').fill('0012345');
+  await page.getByRole('button',{name:'Продолжить',exact:true}).click();
+  await page.getByRole('heading',{name:'Перепроверьте статик'}).waitFor();
+  await page.getByText('#12345',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Подтвердить статик',exact:true}).click();
   if(walkGuide){
     const guide=page.locator('aside.guide');
     for(const heading of ['Сегодня','Цели','Перекуп','Фарм','Правовой центр','Виджеты']){
@@ -145,7 +150,7 @@ with sqlite3.connect(sys.argv[1]) as db:
 try{
   if(!mode.startsWith('updater')){
     const choice=page.locator('#startup-language');
-    await choice.or(page.locator('.shell')).or(page.locator('#server-select')).waitFor();
+    await choice.or(page.locator('.shell')).or(page.locator('.welcome-shell')).waitFor();
     if(await choice.count()){
       if(mode==='profile-rules'){
         await choice.selectOption('uk');
@@ -265,7 +270,17 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('button',{name:'Сохранить никнейм'}).click();
     await page.getByText('Никнейм сохранён',{exact:true}).waitFor();
     await page.getByLabel('Цветовая гамма').selectOption('ocean');
+    const extras=page.locator('details.appearance-advanced');
+    if(!await extras.evaluate(el=>el.open))await extras.locator('summary').click();
     await page.getByLabel('Фон окна').selectOption('solid');
+    const fx=page.getByRole('switch',{name:'Интерактивные FX',exact:true});
+    await fx.click();await page.waitForFunction(()=>document.documentElement.dataset.fx==='off');
+    assert.equal((await command('preferences')).ui_fx_enabled,'0');
+    assert.equal(await fx.isChecked(),false);
+    await assert.rejects(action('preference',{key:'ui_fx_enabled',value:'invalid'}));
+    assert.equal((await command('preferences')).ui_fx_enabled,'0');
+    await fx.click();await page.waitForFunction(()=>document.documentElement.dataset.fx==='on');
+    assert.equal((await command('preferences')).ui_fx_enabled,'1');
     assert.equal(await page.getByRole('switch',{name:'Сворачивать в трей при закрытии'}).isChecked(),true);
     await page.getByLabel('Прозрачность фона окна').fill('0');
     assert.deepEqual(await page.evaluate(()=>[document.documentElement.dataset.theme,document.documentElement.dataset.background,
@@ -911,10 +926,13 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByLabel('Код восстановления').waitFor();
     await screenshot('02-recover-profile');
     await page.getByRole('button',{name:'К первому запуску'}).click();
+    await page.getByRole('button',{name:'Продолжить без Google',exact:true}).click();
     await page.getByLabel('Игровой сервер').selectOption('Phoenix');
     await page.getByLabel('Игровой никнейм').fill('Shikami QA');
+    await page.getByLabel('Игровой статик').fill('12345');
     await screenshot('01-onboarding');
-    await page.getByRole('button',{name:'Продолжить без облака'}).click();
+    await page.getByRole('button',{name:'Продолжить',exact:true}).click();
+    await page.getByRole('button',{name:'Подтвердить статик',exact:true}).click();
     await page.getByRole('button',{name:'Пропустить обучение',exact:true}).click();
     await page.getByRole('heading',{name:'Привет, Shikami QA!',exact:true}).waitFor();
     await page.getByRole('button',{ name:'Доход',exact:true}).first().click();

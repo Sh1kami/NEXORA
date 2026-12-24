@@ -43,6 +43,8 @@ impl Ledger {
             .transpose()?;
         Ok(Api::new(endpoint)?.with_google_token(token).with_owner(owner))
     }
+    pub fn google_profile_exists(&self,endpoint:&str)->Result<bool>{self.cloud_api(endpoint)?.google_profile_exists()}
+
     pub fn verify_cloud_account_deletion(&self) -> Result<bool> {
         let auth = self.cloud_credentials()?.ok_or(CloudError::Credential)?;
         auth.profile.owner.ok_or(CloudError::Credential)?;
@@ -125,7 +127,16 @@ impl Ledger {
     ) -> Result<()> {
         let pending = self.local_setting("cloud_server_pending")?;
         if let Some(server) = pending.as_deref().filter(|value| *value != identity.server) {
-            api.set_profile_server(&identity.nickname, &auth.secret, server)?;
+            let status=self.static_status(server)?;
+            if status.state==crate::cloud_static::StaticState::Conflict {return Ok(());}
+            match api.set_profile_server(&identity.nickname,&auth.secret,server,Some(&status)) {
+                Ok(reply)=>self.observe_static_reply(&reply)?,
+                Err(CloudError::StaticIdUnavailable|CloudError::StaticIdLocked|CloudError::StaticLegacyChanged)=>{
+                    self.mark_static_conflict(server)?;
+                    return Ok(()); // keep pending server transition, let ledger sync continue
+                },
+                Err(error)=>return Err(error),
+            }
         }
         let tx = self
             .db
@@ -305,7 +316,9 @@ impl Ledger {
             }
             identity
         } else {
-            let identity = match api.register(&profile.nickname, &profile.server, &settings.secret)
+            let static_status=self.static_status(&profile.server)?;
+            if static_status.state==crate::cloud_static::StaticState::Conflict {return Err(CloudError::StaticIdUnavailable);}
+            let identity = match api.register_static(&profile.nickname,&profile.server,&settings.secret,&static_status)
             {
                 Ok(identity) => identity,
                 Err(CloudError::NicknameUnavailable) => {
@@ -315,6 +328,9 @@ impl Ledger {
                     )?;
                     return Err(CloudError::NicknameUnavailable);
                 }
+                Err(error @ (CloudError::StaticIdUnavailable|CloudError::StaticIdLocked|CloudError::StaticLegacyChanged))=>{
+                    self.mark_static_conflict(&profile.server)?;return Err(error);
+                },
                 Err(error) => return Err(error),
             };
             let updated = self.db.execute(
@@ -332,6 +348,7 @@ impl Ledger {
             }
             identity
         };
+        self.observe_static_identity(&identity)?;
         Ok(identity)
     }
 }

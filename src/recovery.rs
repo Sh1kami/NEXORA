@@ -151,6 +151,7 @@ impl Ledger {
         )?;
         tx.execute("INSERT INTO local_settings(key,value) VALUES('profile_nickname',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[&remote.nickname])?;
         tx.commit()?;
+        self.observe_static_identity(remote)?;
         Ok(())
     }
 

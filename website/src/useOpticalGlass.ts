@@ -27,7 +27,9 @@ export function useOpticalGlass(){
         if(attached.size>=1)break;
         if(attached.has(element)||failed.has(element))continue;
         try{
-          glass(element,{tone:'dark',tint:'rgb(53 41 77 / .33)',bezel:16,depth:26,gap:10,ior:1.52,blur:5,shine:.42,glow:.09,shade:.12,profile:'round',canvas:false});
+          // A restrained rim: keep identical refraction and frost, but spread a
+          // softer light instead of a strong top/bottom specular line.
+          glass(element,{tone:'dark',tint:'rgb(53 41 77 / .33)',bezel:16,depth:26,gap:10,ior:1.52,blur:5,light:15,shine:.20,glow:.035,shade:.08,rim:.85,back:.42,side:.18,profile:'round',canvas:false});
           attached.add(element);
         }catch{failed.add(element);detach(element)}
       }
