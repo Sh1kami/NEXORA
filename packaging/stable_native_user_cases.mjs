@@ -115,6 +115,65 @@ try{
     if(!(await command('workspace')).advanced)await navigate('Ещё');
     assert.equal(await page.getByRole('button',{name:'Поддержка проекта',exact:true}).count(),0);
     checks.noDonationNavigation=true;
+    // Exercise actual packaged WebView2 + the Win32 custom window. The
+    // Python hosted harness independently verifies the restored HWND shape.
+    await page.locator('.main-glass-frame.lg-host').waitFor();
+    const waitRadii=radius=>page.waitForFunction(expected=>{
+      const nodes=['#app','.main-glass-frame','.main-glass-frame .lg-pane'];
+      return nodes.every(selector=>{
+        const node=document.querySelector(selector);
+        return node&&getComputedStyle(node).borderTopLeftRadius===expected;
+      });
+    },radius);
+    await waitRadii('26px');
+    assert.deepEqual(await page.evaluate(()=>[
+      getComputedStyle(document.documentElement).backgroundColor,
+      getComputedStyle(document.body).backgroundColor,
+      document.documentElement.style.getPropertyValue('--window-alpha')
+    ]),['rgba(0, 0, 0, 0)','rgba(0, 0, 0, 0)','0.74']);
+    assert.ok(Number(await page.locator('.main-glass-frame .lg-view').evaluate(el=>getComputedStyle(el).opacity))<=.17);
+    const maximize=page.getByRole('button',{name:'Развернуть',exact:true});
+    await maximize.click();
+    await page.waitForFunction(()=>document.documentElement.dataset.windowMaximized==='1');
+    await waitRadii('0px');
+    await maximize.click();
+    await page.waitForFunction(()=>document.documentElement.dataset.windowMaximized==='0');
+    await waitRadii('26px');
+    checks.mainWindowGeometry=true;
+    checks.mainWindowControls=true;
+    await navigate('Настройки');
+    const opacity=page.getByLabel('Прозрачность фона окна');
+    const blur=page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'});
+    const strength=page.getByLabel('Сила размытия за окном');
+    assert.equal(await opacity.isVisible(),true);
+    assert.equal(await opacity.inputValue(),'26');
+    assert.equal(await blur.isChecked(),true);
+    assert.equal(await strength.inputValue(),'45');
+    assert.equal(await page.locator('details.appearance-advanced').evaluate(el=>el.open),false);
+    const preference=async(key,value)=>wait(async()=>(await command('preferences'))[key]===value);
+    const alpha=value=>page.waitForFunction(expected=>
+      document.documentElement.style.getPropertyValue('--window-alpha')===expected, value);
+    // The hosted runner may disable native Windows transparency effects.
+    // Never change its OS settings or require a specific compositor theme:
+    // check the real window region + client alpha and explicit preferences.
+    await opacity.fill('35');await preference('ui_window_opacity','65');await alpha('0.65');
+    await strength.fill('63');await preference('ui_backdrop_strength','63');
+    await blur.uncheck();await preference('ui_glass_system_blur','0');
+    assert.equal(await strength.isDisabled(),true);
+    await opacity.fill('0');await preference('ui_window_opacity','100');await alpha('1');
+    await opacity.fill('35');await preference('ui_window_opacity','65');await alpha('0.65');
+    assert.equal(await page.evaluate(()=>document.documentElement.dataset.fx),'off');
+    checks.desktopTransparencySettings=true;
+    // Fresh document, real SQLite/IPC, not a mocked preference/localStorage.
+    await page.reload();
+    await page.locator('.shell').waitFor();
+    await alpha('0.65');
+    await navigate('Настройки');
+    await wait(async()=>await opacity.inputValue()==='35'&&!(await blur.isChecked())&&await strength.inputValue()==='63');
+    assert.equal(await strength.isDisabled(),true);
+    await waitRadii('26px');
+    assert.equal(await page.evaluate(()=>document.documentElement.dataset.fx),'off');
+    checks.appearancePersisted=true;
   }else if(mode==='upgrade'){
     await page.locator('.shell').waitFor();
     const w=await command('workspace');
