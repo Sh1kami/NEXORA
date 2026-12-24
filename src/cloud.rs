@@ -1,3 +1,4 @@
+use crate::cloud_static::{RemoteStaticIdentity, StaticReply, StaticStatus, static_payload};
 use reqwest::blocking::{Client, Response};
 use reqwest::{redirect, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -31,6 +32,14 @@ pub enum CloudError {
     GoogleProfileMissing,
     #[error("Этот Static ID уже указан у другого профиля на выбранном сервере")]
     StaticIdUnavailable,
+    #[error("Подтвердите игровой статик: от 1 до 12 цифр, не ноль")]
+    StaticIdRequired,
+    #[error("Статик уже подтверждён. Изменение возможно только через поддержку.")]
+    StaticIdLocked,
+    #[error("Ранее указанный статик изменился. Перепроверьте и подтвердите значение.")]
+    StaticLegacyChanged,
+    #[error("Облачная фиксация статика ещё недоступна. Локальные данные сохранены.")]
+    StaticNotInitialized,
     #[error("Сервер занят или достигнута квота")]
     Busy,
     #[error("Сервис проверки Google временно недоступен")]
@@ -127,6 +136,8 @@ pub struct Identity {
     pub rental_sync: bool,
     #[serde(default)]
     pub farm_trip_sync: bool,
+    #[serde(default)] pub static_locking: bool,
+    #[serde(default)] pub static_identity: Option<RemoteStaticIdentity>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -223,6 +234,14 @@ impl Api {
         parse_ok(self.post("google_recover","google-recovery",secret,serde_json::json!({}))?)
     }
 
+    pub(crate) fn google_profile_exists(&self)->Result<bool>{
+        #[derive(Deserialize)] struct Status{existing:bool}
+        if self.google_token.is_none(){return Err(CloudError::GoogleRequired);}
+        let temporary=Secret::generate()?;
+        let response=self.post("google_profile_status","google-recovery",&temporary,serde_json::json!({}))?;
+        parse_ok::<Status>(response).map(|status|status.existing)
+    }
+
     pub fn health(&self) -> Result<()> {
         self.health_details().map(|_|())
     }
@@ -253,6 +272,14 @@ impl Api {
             secret,
             serde_json::json!({ "server": server }),
         )?)
+    }
+
+    pub(crate) fn register_static(&self,nick:&str,server:&str,secret:&Secret,status:&StaticStatus)->Result<Identity>{
+        parse_ok(self.post("register",nick,secret,static_payload(serde_json::json!({"server":server}),Some(status)))?)
+    }
+
+    pub(crate) fn static_identity(&self,nick:&str,secret:&Secret,server:&str,status:Option<&StaticStatus>)->Result<StaticReply>{
+        parse_ok(self.post("profile_static",nick,secret,static_payload(serde_json::json!({"server":server}),status))?)
     }
 
     pub fn authenticate(&self, nick: &str, secret: &Secret) -> Result<Identity> {
@@ -350,14 +377,10 @@ impl Api {
         nick: &str,
         secret: &Secret,
         server: &str,
-    ) -> Result<()> {
-        let response = self.post(
-            "profile_server",
-            nick,
-            secret,
-            serde_json::json!({ "server": server }),
-        )?;
-        parse_ok::<serde_json::Value>(response).map(|_| ())
+        status: Option<&StaticStatus>,
+    ) -> Result<StaticReply> {
+        let response = self.post("profile_server",nick,secret,static_payload(serde_json::json!({"server":server}),status))?;
+        parse_ok(response)
     }
 
     pub fn pull(&self, nick: &str, secret: &Secret, cursor: u64) -> Result<Pull> {
@@ -487,6 +510,10 @@ fn parse_ok<T: DeserializeOwned>(value: serde_json::Value) -> Result<T> {
             Some("google_already_linked") => CloudError::GoogleAlreadyLinked,
             Some("google_profile_missing") => CloudError::GoogleProfileMissing,
             Some("static_id_unavailable") => CloudError::StaticIdUnavailable,
+            Some("static_id_required" | "invalid_static_id") => CloudError::StaticIdRequired,
+            Some("static_id_locked") => CloudError::StaticIdLocked,
+            Some("static_legacy_changed") => CloudError::StaticLegacyChanged,
+            Some("static_not_initialized") => CloudError::StaticNotInitialized,
             Some("google_mismatch") => CloudError::GoogleMismatch,
             Some("busy" | "temporarily_unavailable") => CloudError::Busy,
             Some("ai_identity_unavailable")=>CloudError::AiIdentityUnavailable,
@@ -517,6 +544,43 @@ mod tests {
         ] {
             assert!(parse_endpoint(endpoint).is_err());
         }
+    }
+
+    #[test]
+    fn directory_cosmetics_are_optional_and_only_visual_fields_survive() {
+        let legacy: Directory = serde_json::from_value(serde_json::json!({
+            "players": [{"nickname":"Fixture", "server":"QA", "self":false, "stats":{}}], "more":false
+        })).unwrap();
+        assert!(legacy.players[0].cosmetics.is_none());
+        let decorated: Directory = serde_json::from_value(serde_json::json!({
+            "players": [{"nickname":"Fixture", "server":"QA", "self":false, "stats":{},
+                "cosmetics":{"owner":true,"supporter":"gold","owner_id":"not-public","permissions":["admin"]}}], "more":false
+        })).unwrap();
+        let serialized = serde_json::to_value(decorated).unwrap();
+        assert_eq!(serialized["players"][0]["cosmetics"], serde_json::json!({"owner":true,"supporter":"gold"}));
+    }
+
+    #[test]
+    fn identity_styles_reject_untrusted_css_and_degrade_unentitled_names() {
+        let valid=serde_json::json!({"gradient":"aurora","glow":"soft","shimmer":"subtle","font":"noto"});
+        let decoded:IdentityStyle=serde_json::from_value(valid.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(),valid);
+        for bad in [
+            serde_json::json!({"gradient":"url(https://invalid.example)","glow":"soft","shimmer":"subtle","font":"noto"}),
+            serde_json::json!({"gradient":"aurora","glow":"soft","shimmer":"subtle","font":"https://invalid.example/font.woff"}),
+            serde_json::json!({"gradient":"aurora","glow":"soft","shimmer":"subtle","font":"noto","owner":true}),
+            serde_json::json!({"gradient":"aurora","glow":"soft","font":"noto"}),
+        ]{
+            assert!(serde_json::from_value::<IdentityStyle>(bad.clone()).is_err());
+            let cosmetics:PublicCosmetics=serde_json::from_value(serde_json::json!({"owner":true,"style":bad})).unwrap();
+            assert!(cosmetics.style.is_none());
+        }
+        for rank in [serde_json::Value::Null,serde_json::json!("fake-owner")]{
+            let cosmetics:PublicCosmetics=serde_json::from_value(serde_json::json!({"owner":false,"supporter":rank,"style":valid})).unwrap();
+            assert!(cosmetics.style.is_none());
+        }
+        let cosmetics:PublicCosmetics=serde_json::from_value(serde_json::json!({"owner":false,"supporter":"gold","style":valid})).unwrap();
+        assert!(cosmetics.style.is_some());
     }
 
     #[test]
@@ -553,7 +617,67 @@ pub struct PublicPlayer {
     pub last_work: Option<String>,
     pub last_sync: Option<i64>,
     pub static_id: Option<String>,
+    /// Optional visual-only metadata supplied by the authenticated directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cosmetics: Option<PublicCosmetics>,
 }
+
+/// Only locally known presets can cross the desktop IPC boundary. Never carry
+/// raw colors, CSS, remote font URLs, entitlement grants or arbitrary strings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IdentityGradient { None, Aurora, Violet, Ember, Ocean, Mint }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IdentityGlow { None, Soft, Bright }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IdentityShimmer { None, Subtle }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IdentityFont { Default, Inter, Noto, Display }
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdentityStyle {
+    pub gradient: IdentityGradient,
+    pub glow: IdentityGlow,
+    pub shimmer: IdentityShimmer,
+    pub font: IdentityFont,
+}
+
+#[derive(Serialize)]
+pub struct PublicCosmetics {
+    pub owner: bool,
+    pub supporter: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<IdentityStyle>,
+}
+impl<'de> Deserialize<'de> for PublicCosmetics {
+    fn deserialize<D:serde::Deserializer<'de>>(deserializer:D)->std::result::Result<Self,D::Error>{
+        #[derive(Deserialize)]
+        struct Wire {
+            #[serde(default)] owner: bool,
+            #[serde(default)] supporter: Option<String>,
+            #[serde(default)] style: Option<serde_json::Value>,
+        }
+        let wire=Wire::deserialize(deserializer)?;
+        let supporter=wire.supporter.filter(|value|matches!(value.as_str(),"supporter"|"silver"|"gold"|"diamond"|"legendary"));
+        // A malformed style degrades one name, never the entire directory.
+        // Unknown supporter labels cannot authorize a decoration.
+        let style=if wire.owner||supporter.is_some(){
+            wire.style.and_then(|value|serde_json::from_value::<IdentityStyle>(value).ok())
+        }else{None};
+        Ok(Self{owner:wire.owner,supporter,style})
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct IdentityStyleState {
+    pub entitled: bool,
+    pub style: Option<IdentityStyle>,
+}
+
 
 #[derive(Deserialize, serde::Serialize)]
 pub struct PublicGoal {
@@ -660,6 +784,30 @@ impl crate::Ledger {
             )?
         };
         parse_ok::<Reply>(response).map(|reply| reply.options)
+    }
+
+    /// Entitlement and persistence are decided only by the authenticated
+    /// server. No local rank, nickname or UI preference can grant access.
+    pub fn identity_style(&self, update: Option<Option<IdentityStyle>>) -> Result<IdentityStyleState> {
+        let auth = self.cloud_credentials()?.ok_or(CloudError::Unauthorized)?;
+        let owner = auth.profile.owner.ok_or(CloudError::Unauthorized)?;
+        let api = self.cloud_api(&auth.profile.endpoint)?;
+        let (action,payload)=match update {
+            Some(style)=>("identity_style_set",serde_json::json!({"owner":owner,"style":style})),
+            None=>("identity_style_get",serde_json::json!({"owner":owner})),
+        };
+        let value=api.post(action,&auth.profile.nickname,&auth.secret,payload)?;
+        // A verified refusal removes the editor immediately; it must not keep
+        // a stale entitlement or cache the rejected style.
+        if value.get("error").and_then(serde_json::Value::as_str)==Some("not_entitled")&&
+            value.get("entitled").and_then(serde_json::Value::as_bool)==Some(false)&&
+            value.get("style").is_some_and(serde_json::Value::is_null){
+            return Ok(IdentityStyleState{entitled:false,style:None});
+        }
+        if value.get("ok").and_then(serde_json::Value::as_bool)==Some(true)&&value.get("style").is_none(){return Err(CloudError::InvalidResponse);}
+        let mut state:IdentityStyleState=parse_ok(value)?;
+        if !state.entitled{state.style=None;}
+        Ok(state)
     }
 
     pub fn public_static(&self, update: Option<Option<&str>>) -> Result<Option<String>> {

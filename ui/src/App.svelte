@@ -6,6 +6,7 @@
   import { entry, reconcile, startFarm, stock, type FormSpec } from './forms';
   import Onboarding from './Onboarding.svelte';
   import Logo from './Logo.svelte';
+  import vexoraMark from '../../assets/brand/vexora-mark.svg';
   import Dashboard from './Dashboard.svelte';
   import FinanceDashboard from './FinanceDashboard.svelte';
   import Pages from './Pages.svelte';
@@ -14,6 +15,7 @@
   import Reconcile from './Reconcile.svelte';
   import Overlay from './Overlay.svelte';
   import LiquidOptics from './LiquidOptics.svelte';
+  import PointerGlow from './PointerGlow.svelte';
   import { update, type UpdateResult } from './update';
   import { applyAppearance, backdropStrength } from './appearance';
   import { moreGroups, routeGroups, routes, simpleRoutes } from './routes';
@@ -22,9 +24,11 @@
   import LegalCenter from './LegalCenter.svelte';
   import AssistantCenter from './AssistantCenter.svelte';
   import Supporters from './Supporters.svelte';
+  import { donationUiEnabled } from '../../assets/release-features';
   import ProfileCenter from './ProfileCenter.svelte';
   import Guide from './Guide.svelte';
   import VexoraCenter from './VexoraCenter.svelte';
+  import { identityText } from './static-identity';
   const params=new URL(location.href).searchParams;
   const view=params.get('view')??'main';
   const widget=params.get('widget')??'balance';
@@ -34,6 +38,49 @@
   const ui=(text:string)=>uiText(locale,text);
   let w=$state<Workspace|null>(null);
   let page=$state('home');
+  type AppTab='nexora'|'vexora';
+  let activeApp=$state<AppTab>('nexora');
+  let vexoraOpen=$state(false);
+  let vexoraClosing=$state(false);
+  let vexoraPhase=$state('checking');
+  let vexoraStatusKey=$state('vexoraChecking');
+  let vexoraController=$state<{requestClose:()=>Promise<boolean>}|undefined>();
+  let vexoraOpener:HTMLElement|null=null;
+  function switchApplication(next:AppTab,focus=false){
+    if(next==='vexora'&&!vexoraOpen)return;
+    activeApp=next;
+    if(focus)void tick().then(()=>document.getElementById('app-tab-'+next)?.focus({preventScroll:true}));
+  }
+  function openVexora(){
+    if(document.querySelector('dialog[open]'))return;
+    if(!vexoraOpen){vexoraOpener=document.activeElement instanceof HTMLElement?document.activeElement:null;vexoraOpen=true;}
+    switchApplication('vexora',true);
+  }
+  function applicationTabKeys(event:KeyboardEvent){
+    let next:AppTab|undefined;
+    if(event.key==='Home')next='nexora';
+    else if(event.key==='End')next='vexora';
+    else if(event.key==='ArrowLeft'||event.key==='ArrowRight')next=activeApp==='nexora'?'vexora':'nexora';
+    if(!next)return;
+    event.preventDefault();switchApplication(next,true);
+  }
+  function vexoraPhaseChanged(phase:string,key:string){vexoraPhase=phase;vexoraStatusKey=key;}
+  async function closeVexoraTab(){
+    if(!vexoraOpen||vexoraClosing||vexoraPhase==='stopping')return;
+    vexoraClosing=true;
+    try{
+      await tick();
+      if(!await vexoraController?.requestClose()){
+        switchApplication('vexora',true);return;
+      }
+      activeApp='nexora';vexoraOpen=false;
+      vexoraPhase='checking';vexoraStatusKey='vexoraChecking';
+      await tick();
+      const target=vexoraOpener?.isConnected?vexoraOpener:document.querySelector<HTMLElement>('.sidebar nav button[aria-current="page"],.bottom-nav button.active');
+      target?.focus({preventScroll:true});vexoraOpener=null;
+    }finally{vexoraClosing=false;}
+  }
+  $effect(()=>{if(view==='main')document.documentElement.dataset.activeApp=activeApp;});
   let tabHistory=['home'];
   let tabIndex=0;
   function trackWorkspaceFade(node:HTMLElement){
@@ -202,7 +249,7 @@
     if(cloudPromptBusy){
       if(connect||!cloudLoginRequest||cloudCancelling)return;
       const request=cloudLoginRequest;cloudGeneration++;cloudCancelling=true;
-      try{await api.googleDrive('cancel',request);await api.googleDrive('disconnect');}
+      try{await api.googleDrive('cancel',request);}
       catch(cause){cloudPromptError=message(cause);cloudPromptBusy=false;cloudLoginRequest=null;cloudCancelling=false;return;}
       cloudPromptBusy=false;cloudLoginRequest=null;cloudCancelling=false;
     }
@@ -212,7 +259,7 @@
       if(connect){
         cloudAttempted=true;
         const google=await api.googleDrive<{connected:boolean}>('status');
-        if(!google.connected){cloudLoginRequest=crypto.randomUUID();await api.googleDrive('connect',cloudLoginRequest);}
+        if(!google.connected){cloudLoginRequest=crypto.randomUUID();await api.googleDrive('signin',cloudLoginRequest);}
         if(attempt!==cloudGeneration)return;
         cloudLoginRequest=null;
         await api.cloud('enable');
@@ -238,11 +285,16 @@
     catch(cause){error=message(cause);}
   }
   function go(next:string,remember=true){
+    // Old native shortcuts/links must not open a disabled feature or leave a
+    // blank workspace. The About screen still provides issue/feedback links.
+    if(next==='supporters'&&!donationUiEnabled)next='about';
+    if(next==='vexora'){openVexora();return;}
+    switchApplication('nexora');
     if(remember&&next!==page){tabHistory=tabHistory.slice(0,tabIndex+1);tabHistory.push(next);tabIndex=tabHistory.length-1;}
     page=next;error='';form=null;if(next==='goals')sharedPending=0;document.querySelector('.workspace')?.scrollTo(0,0);
   }
   function mouseHistory(event:PointerEvent){
-    if(view!=='main'||!w||![3,4].includes(event.button))return;
+    if(view!=='main'||!w||activeApp!=='nexora'||![3,4].includes(event.button))return;
     event.preventDefault();
     if(event.type!=='pointerup'||document.querySelector('dialog[open]'))return;
     const next=tabIndex+(event.button===3?-1:1);
@@ -267,8 +319,11 @@
         await tick();
         if(page==='home')document.querySelector('.workspace')?.scrollTo(0,0);
       };
-      if(document.startViewTransition&&!document.documentElement.classList.contains('reduce-motion')
-          &&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+      const visual=document.documentElement;
+      if(visual.dataset.fx==='on'&&visual.dataset.effects!=='minimal'&&
+          !(visual.dataset.glassAdaptive==='1'&&visual.dataset.glassGame==='1')&&
+          document.startViewTransition&&!visual.classList.contains('reduce-motion')&&
+          !matchMedia('(prefers-reduced-motion: reduce)').matches){
         await document.startViewTransition(apply).finished;
       }else{
         await apply();
@@ -297,7 +352,7 @@
 <svelte:window onfocus={()=>focused=true} onblur={()=>focused=false} onpointerdown={mouseHistory} onpointerup={mouseHistory} onkeydown={event=>{if(view==='assistant'&&event.key==='Escape'&&!document.querySelector('dialog[open]'))void api.native('close');}} onauxclick={event=>{if([3,4].includes(event.button))event.preventDefault();}}/>
 <svelte:document onvisibilitychange={()=>{visible=!document.hidden;if(visible){void refresh();void pollShared()}}}/>
 <LiquidOptics/>
-{#if view==='main'}<div class="main-glass-frame" aria-hidden="true"></div>{/if}
+{#if view==='main'}<PointerGlow/><div class="main-glass-frame" hidden={activeApp==='vexora'} aria-hidden="true"></div>{/if}
 {#if view==='main'}
   <dialog class="dialog glass" bind:this={cloudPrompt} oncancel={(event)=>{event.preventDefault();void decideCloud(false)}}>
     <header class="dialog-header"><div><h2>{t('cloudPrompt')}</h2><p>{t('cloudPromptText')}</p></div></header>
@@ -313,18 +368,28 @@
     <section class="overlay glass assistant-overlay"><header class="overlay-header"><strong class="overlay-title" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}>NEXORA AI</strong><button class="icon-button" aria-label={t('close')} onclick={()=>api.native('close')}><X size={18}/></button></header><div class="assistant-overlay-content"><AssistantCenter {locale} game={w.game} compact voiceOnOpen={params.get('voice')==='1'}/></div></section>
   {:else if w}<Overlay {view} {widget} {w} {refresh} {locale}/>{:else}<section class="overlay glass"><Logo size={33}/><p>{error||ui("Загрузка…")}</p><button class="secondary" onclick={()=>api.native('close')}>{ui("Закрыть")}</button></section>{/if}
 {:else}
-  <header class="titlebar">
+  <header class="titlebar" class:app-tabs-open={vexoraOpen} class:market-active={activeApp==='vexora'}>
+    {#if vexoraOpen}
+      <div class="app-tabstrip">
+        <div class="app-tabs" role="tablist" aria-label={t('appTabs')}>
+          <button type="button" id="app-tab-nexora" role="tab" onkeydown={applicationTabKeys} aria-selected={activeApp==='nexora'} aria-controls="app-panel-nexora" tabindex={activeApp==='nexora'?0:-1} class:active={activeApp==='nexora'} onclick={()=>switchApplication('nexora')}><Logo size={20}/><span>NEXORA</span></button>
+          <button type="button" id="app-tab-vexora" role="tab" onkeydown={applicationTabKeys} aria-label="VEXORA" aria-describedby="app-vexora-status" aria-selected={activeApp==='vexora'} aria-controls="app-panel-vexora" tabindex={activeApp==='vexora'?0:-1} class="app-tab-vexora" class:active={activeApp==='vexora'} onclick={()=>switchApplication('vexora')}><img src={vexoraMark} width={19} height={19} alt="" draggable="false"/><span>VEXORA</span><i class="app-tab-status" data-phase={vexoraPhase} aria-hidden="true"></i></button>
+        </div>
+        <span id="app-vexora-status" class="app-tab-announcement" aria-live={activeApp==='nexora'||vexoraPhase==='active'?'polite':'off'}>{t(vexoraStatusKey)}</span>
+        <button type="button" class="app-tab-close" title={t('vexoraCloseTab')} aria-label={t('vexoraCloseTab')} disabled={vexoraClosing||vexoraPhase==='stopping'} onclick={()=>void closeVexoraTab()}><X size={15}/></button>
+      </div>
+    {/if}
     <div class="title-drag" role="presentation" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}
-      ondblclick={()=>api.native('maximize')}><Logo size={21}/><span>NEXORA</span></div>
-    {#if w&&!boot?.recovery}
+      ondblclick={()=>api.native('maximize')}>{#if !vexoraOpen}<Logo size={21}/><span>NEXORA</span>{/if}</div>
+    {#if w&&!boot?.recovery&&activeApp==='nexora'}
       <div class="segment mode-switch" class:glass-toggle={page==='home'} role="group" aria-label={ui("Режим интерфейса")}>
         <button class:active={!w.advanced} aria-pressed={!w.advanced} onclick={()=>void changeMode(false)}>{t('simple')}</button>
         <button class:active={w.advanced} aria-pressed={w.advanced} onclick={()=>void changeMode(true)}>{t('advanced')}</button>
       </div>
     {/if}
     <div class="window-controls">
-      {#if boot?.server&&boot.locale}<button class="icon-button service-indicator" aria-label={t('services')+' · '+serviceText(servicesState==='ready'?true:servicesState==='error'?false:null)} title={'Apps Script · '+serviceText(services.storage)+'\nCloudflare AI · '+serviceText(services.ai)} onclick={()=>void checkServices()}><span class="server-dot" data-state={servicesState}></span></button>{/if}
-      {#if boot?.server&&boot.locale}<button class="icon-button" title={t('profile')} aria-label={t('profile')} onclick={()=>go('profile')}><CircleUserRound size={17}/></button>{/if}
+      {#if boot?.server&&boot.locale&&activeApp==='nexora'}<button class="icon-button service-indicator" aria-label={t('services')+' · '+serviceText(servicesState==='ready'?true:servicesState==='error'?false:null)} title={'Apps Script · '+serviceText(services.storage)+'\nCloudflare AI · '+serviceText(services.ai)} onclick={()=>void checkServices()}><span class="server-dot" data-state={servicesState}></span></button>{/if}
+      {#if boot?.server&&boot.locale&&activeApp==='nexora'}<button class="icon-button window-profile" title={t('profile')} aria-label={t('profile')} onclick={()=>go('profile')}><CircleUserRound size={17}/></button>{/if}
       <button class="icon-button" aria-label={t('minimize')} onclick={()=>api.native('minimize')}><Minus size={16}/></button>
       <button class="icon-button" aria-label={t('maximize')} onclick={()=>api.native('maximize')}><Square size={13}/></button>
       <button class="icon-button window-close" aria-label={t('close')} onclick={()=>api.native('close')}><X size={17}/></button></div>
@@ -358,6 +423,7 @@
   {:else if boot&&!boot.server}
     <Onboarding {boot} {locale} onDone={async()=>{await initialize();await showPreferences();guide=true;}}/>
   {:else if w}
+    <div id="app-panel-nexora" class="nexora-workspace" role={vexoraOpen?'tabpanel':undefined} aria-labelledby={vexoraOpen?'app-tab-nexora':undefined} hidden={activeApp==='vexora'} inert={activeApp==='vexora'}>
     <div class="shell" class:glass-home={page==='home'} class:simple-shell={!w.advanced} class:sidebar-collapsed={w.advanced&&sidebarCollapsed}>
       {#if w.advanced}
       <aside class="sidebar glass">
@@ -383,14 +449,17 @@
       <main class="workspace" use:trackWorkspaceFade aria-label={page==='assistant'?'NEXORA AI':t(page)}>
         {#if guide}<Guide {locale} {go} close={()=>guide=false}/>{/if}
         <div class="workspace-content" class:finance-home={w.advanced&&page==='home'} class:simple-home={!w.advanced&&page==='home'}>
+          {#if page==='home'&&w.staticIdentity&&['unconfirmed','conflict'].includes(w.staticIdentity.state)}
+            <div class="notice" role="status"><span>{identityText(locale,'checkProfile')}</span> <button class="secondary" onclick={()=>go('profile')}>{t('profile')}</button></div>
+          {/if}
           {#if page==='home'}
             {#if w.advanced}<FinanceDashboard {w} {locale} open={(spec)=>form=spec} {go}/>
             {:else}<Dashboard {w} {locale} open={(spec)=>form=spec} {go} {run}/>{/if}
           {:else if page==='more'}
-            <header class="page-heading"><h1>{t('more')}</h1><p>{w.server} · {t(w.cloudActive?'cloud':'local')}</p></header>
+            <header class="page-heading"><h1>{t('more')}</h1><p>{t('simpleMoreHint')}</p></header>
             <div class="more-grid">
               {#each moreGroups as group (group.title)}
-                <section class="glass card">
+                <section class="glass card" class:simple-priority-group={group.id==='simpleEssentials'}>
                   <h2>{t(group.id)}</h2>
                   {#each group.items as route (route.id)}
                     <button class="more-link" onclick={()=>go(route.id)}>
@@ -403,11 +472,10 @@
             <button class="text-button dashboard-shortcut" onclick={()=>api.native('quick')}><kbd>Alt + N</kbd> {ui("Быстрое меню поверх игры")}</button>
           {:else if page==='legal'}{#key w.server}<div class="page-enter"><LegalCenter {locale} server={w.server}/></div>{/key}
           {:else if page==='assistant'}<div class="page-enter"><AssistantCenter {locale} game={w.game}/></div>
-          {:else if page==='vexora'}<VexoraCenter {locale} simple={!w.advanced}/>
-          {:else if page==='supporters'}<div class="page-enter"><Supporters {locale}/></div>
+          {:else if donationUiEnabled&&page==='supporters'}<div class="page-enter"><Supporters {locale}/></div>
           {:else if page==='profile'||page==='about'}{#key page}<div class="page-enter"><ProfileCenter {page} {w} {locale} {saveLocale} {refresh} openSettings={()=>go('settings')}/></div>{/key}
           {:else if page==='settings'||page==='widgets'}{#key page}<div class="page-enter">
-            <Settings {page} {w} {refresh} {locale} {saveLocale}/></div>{/key}
+            <Settings {page} {w} {refresh} {locale} {saveLocale} openProfile={()=>go('profile')}/></div>{/key}
           {:else}{#key page}<div class="page-enter"><Pages {page} {w} {locale} open={(spec)=>form=spec} {run} {revision}/></div>{/key}{/if}
         </div>
       </main>
@@ -422,6 +490,12 @@
         </nav>
       {/if}
     </div>
+    </div>
+    {#if vexoraOpen}
+      <div id="app-panel-vexora" class="vexora-workspace" role="tabpanel" aria-labelledby="app-tab-vexora" hidden={activeApp!=='vexora'} inert={activeApp!=='vexora'}>
+        <VexoraCenter {locale} bind:this={vexoraController} onPhaseChange={vexoraPhaseChanged}/>
+      </div>
+    {/if}
     {#if form}<Operation spec={form} workspace={w} {locale} onClose={()=>form=null} onSaved={saved}
       onMulti={()=>{form=null;multiReconcile=true}}/>{/if}
     {#if multiReconcile}<Reconcile {w} {locale} close={()=>multiReconcile=false} {saved}/>{/if}
@@ -434,16 +508,16 @@
 
 {#if view==='main'}
 <div class="notification-stack">
-{#if starPrompt&&!w?.game&&!guide&&!form&&!successOffer&&!offer}
+{#if activeApp==='nexora'&&starPrompt&&!w?.game&&!guide&&!form&&!successOffer&&!offer}
   <aside class="toast glass" role="status"><span>{t('starPrompt')}</span><button class="secondary" onclick={()=>dismissStar(true)}>{t('starAction')}</button><button class="icon-button" aria-label={t('close')} onclick={()=>dismissStar()}><X size={17}/></button></aside>
 {/if}
-{#if sharedPending>0&&page!=='goals'}
+{#if activeApp==='nexora'&&sharedPending>0&&page!=='goals'}
   <aside class="toast glass" role="status">
     <span>{t('sharedInvitations')} · {sharedPending}</span>
     <button class="secondary" onclick={()=>go('goals')}>{t('sharedGoals')}</button>
   </aside>
 {/if}
-{#if w&&boot?.locale&&!boot.recovery}
+{#if activeApp==='nexora'&&w&&boot?.locale&&!boot.recovery}
   {#if error}<div class="toast glass error" role="alert"><CircleAlert size={17}/><span>{error}</span><button class="icon-button" aria-label={ui("Закрыть предупреждение")} onclick={()=>error=''}><X size={18}/></button></div>
   {:else if toast}<div class="toast glass" role="status"><Check size={17}/><span>{toast}</span><button class="icon-button" aria-label={ui("Закрыть уведомление")} onclick={()=>toast=''}><X size={17}/></button></div>{/if}
 {/if}

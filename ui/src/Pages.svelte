@@ -10,6 +10,8 @@
   import SharedGoals from './SharedGoals.svelte';
   import FarmCapture from './FarmCapture.svelte';
   import RowMenu from './RowMenu.svelte';
+  import IdentityName from './IdentityName.svelte';
+  import type { PlayerCosmetics } from './identity-cosmetics';
   import { tr, type Locale } from './i18n';
   import { uiText } from './ui-text';
   let listing=$state<{card:string;title:string}|null>(null);
@@ -44,7 +46,7 @@
   let publicPhoto=$state<string|null>(null);
   let publicPhotoError=$state('');
   let photoDialog=$state<HTMLDialogElement>();
-  type Player={nickname:string;server:string;static_id?:string|null;stats:Record<string,string>;goals:{id:string;title:string;percent:number|null;photo:boolean;target?:string|null}[];last_work:string|null;last_sync:number|null};
+  type Player={nickname:string;cosmetics?:PlayerCosmetics|null;server:string;static_id?:string|null;stats:Record<string,string>;goals:{id:string;title:string;percent:number|null;photo:boolean;target?:string|null}[];last_work:string|null;last_sync:number|null};
   let players=$state<Player[]>([]);
   let directoryMore=$state(false);
   let directoryPage=$state(0);
@@ -379,7 +381,7 @@
       {#each players as player,index (player.nickname)}
         <button class="glass player-card" onclick={()=>{publicPhotoError='';selectedPlayer=player;profileDialog?.showModal()}}>
           <span class="entry-icon"><UserRound size={20}/></span>
-          <span class="player-title"><strong>{page==='rankings'?(directoryPage+index+1)+'. ':''}{player.nickname}</strong>
+          <span class="player-title"><strong><IdentityName nickname={player.nickname} cosmetics={player.cosmetics} {locale} prefix={page==='rankings'?(directoryPage+index+1)+'. ':''}/></strong>
             <small>{player.server}{player.static_id?' · #'+player.static_id:''}</small></span>
           {#if page==='rankings'&&player.stats[rank]}<strong class="accent">{statValue(rank,player.stats[rank])}</strong>{/if}
           <ChevronRight size={17}/>
@@ -392,7 +394,7 @@
   <dialog class="dialog glass" aria-labelledby="public-player-name" bind:this={profileDialog} onclose={()=>selectedPlayer=null}>
     {#if selectedPlayer}
       {@const player=selectedPlayer}
-      <header class="dialog-header"><div><h2 id="public-player-name">{player.nickname}</h2><p>{player.server}{player.static_id?' · #'+player.static_id:''}</p></div><button class="secondary" onclick={()=>profileDialog?.close()}>{t('close')}</button></header>
+      <header class="dialog-header"><div><h2 id="public-player-name"><IdentityName nickname={player.nickname} cosmetics={player.cosmetics} {locale}/></h2><p>{player.server}{player.static_id?' · #'+player.static_id:''}</p></div><button class="secondary" onclick={()=>profileDialog?.close()}>{t('close')}</button></header>
       <div class="stack">
         {#each Object.entries(player.stats) as [key,value]}<div class="player-detail between"><span>{statNames[key]?t(statNames[key]):key}</span><strong>{statValue(key,value)}</strong></div>{/each}
         {#if player.last_work}<div class="player-detail between"><span>{t('lastWork')}</span><strong>{player.last_work}</strong></div>{/if}

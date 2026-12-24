@@ -69,6 +69,7 @@ pub use backups::{recover_database, recovery_backups, recovery_pending};
 pub mod cloud;
 mod cloud_profile;
 mod cloud_sync;
+pub mod cloud_static;
 pub use cloud_profile::CloudProfile;
 pub use cloud_sync::{CloudConflict, SyncStatus};
 mod deposits;

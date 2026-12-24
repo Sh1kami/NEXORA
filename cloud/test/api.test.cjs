@@ -68,6 +68,17 @@ function fixture(options = {}) {
         if(settings.method==='delete'){files.delete(id);return {getResponseCode:()=>204};}
         return {getResponseCode:()=>200,getContentText:()=>JSON.stringify({name:file.name,parents:['test-drive-folder']})};
       }
+      if(url==='https://nexora-ai-qa.nexora-shikami.workers.dev/supporters/profile-badges'){
+        assert.equal(settings.followRedirects,false);
+        assert.equal(scriptLocked,false,'cosmetic network request must not hold script lock');
+        const [proof,expiry,hash,mac]=settings.headers.Authorization.slice(7).split('.');
+        assert.equal(proof,'nexora-badges-v1');
+        assert.equal(hash,createHash('sha256').update(settings.payload).digest('hex'));
+        assert.equal(mac,createHmac('sha256',properties.get('NEXORA_AI_GRANT_KEY')).update([proof,expiry,hash].join('.')).digest('hex'));
+        const owners=JSON.parse(settings.payload).owners;
+        const data=options.badgeReply?.(owners);
+        return {getResponseCode:()=>data?200:503,getContentText:()=>JSON.stringify(data)};
+      }
       assert.equal(url,'https://nexora-ai.nexora-shikami.workers.dev/google-identity');
       assert.equal(settings.followRedirects,false);
       const [proof,expiry,hash,mac]=settings.headers.Authorization.slice(7).split('.');
@@ -652,4 +663,300 @@ test('rankings, percentages and negative hourly totals remain exact beyond safe 
     initial, goal, change('transactions', { kind: 1, amount: '9007199254740999', credit: initial.id })
   ] }).ok);
   assert.equal(call('players', alice).players.find(row => row.nickname === 'Charlie').goals[0].percent, 99);
+});
+
+
+test('directory cosmetic owner is exact verified linked identity and optional signed support bridge never leaks owner UUIDs', () => {
+  const tokenA='aaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbb';
+  const tokenB='bbb.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccc';
+  const subjectA='1'.repeat(64),subjectB='2'.repeat(64);
+  let received=[];
+  const options={googleSubjects:{[tokenA]:subjectA,[tokenB]:subjectB}};
+  const call=fixture(options);
+  call.properties.set('NEXORA_AI_GRANT_KEY','f'.repeat(64));
+  const a=call('register',{...alice,google_token:tokenA});
+  const b=call('register',{...bob,google_token:tokenB});
+  const auth={...alice,owner:a.owner,google_token:tokenA};
+  assert.ok(a.ok&&b.ok);
+  const unlinked=call('register',{nickname:'Unlinked',server:'Alpha',secret:'e'.repeat(64)});
+  const qa=call('register',{nickname:'NEXORA_QA_badges',server:'Alpha',secret:'c'.repeat(64)});
+  assert.ok(unlinked.ok&&qa.ok);
+  const get=()=>call('players',{...auth,period:'all'});
+  assert.ok(get().players.every(player=>!player.cosmetics));
+  call.properties.set('NEXORA_OWNER_PROFILE_ID',a.owner);
+  assert.ok(get().players.every(player=>!player.cosmetics)); // UUID alone is not sufficient.
+  call.properties.set('NEXORA_OWNER_GOOGLE_SUBJECT_HASH',subjectB);
+  assert.ok(get().players.every(player=>!player.cosmetics)); // wrong Google subject.
+  call.properties.set('NEXORA_OWNER_GOOGLE_SUBJECT_HASH',subjectA);
+  assert.deepEqual(get().players.find(player=>player.nickname==='Alice').cosmetics,{owner:true});
+  assert.equal(get().players.find(player=>player.nickname==='Bob').cosmetics,undefined);
+  call.properties.set('NEXORA_SUPPORTER_BADGES','1');
+  call.properties.set('NEXORA_SUPPORTER_BADGES_ENDPOINT','https://nexora-ai-qa.nexora-shikami.workers.dev/supporters/profile-badges');
+  options.badgeReply=owners=>{received=owners; return {badges:[{owner:b.owner,tier:'diamond'}]};};
+  let page=get();
+  assert.deepEqual(new Set(received),new Set([a.owner,b.owner]));
+  assert.ok(!received.includes(unlinked.owner)&&!received.includes(qa.owner));
+  assert.deepEqual(page.players.find(player=>player.nickname==='Bob').cosmetics,{supporter:'diamond'});
+  assert.deepEqual(page.players.find(player=>player.nickname==='Alice').cosmetics,{owner:true});
+  assert.ok(![a.owner,b.owner,subjectA,subjectB].some(value=>JSON.stringify(page).includes(value)));
+  assert.equal(call('players',{...auth,secret:'d'.repeat(64),cosmetics:{owner:true}}).ok,false);
+  assert.ok(call('profile_nickname',{...auth,next_nickname:'Renamed'}).ok);
+  page=get();
+  assert.deepEqual(page.players.find(player=>player.nickname==='Renamed').cosmetics,{owner:true});
+  options.badgeReply=()=>({badges:[{owner:b.owner,tier:'owner'}]});
+  assert.equal(get().players.find(player=>player.nickname==='Bob').cosmetics,undefined);
+  options.badgeReply=()=>({badges:[{owner:b.owner,tier:'gold'},{owner:unlinked.owner,tier:'gold'}]});
+  assert.equal(get().players.find(player=>player.nickname==='Bob').cosmetics,undefined);
+  call.properties.set('NEXORA_SUPPORTER_BADGES_ENDPOINT','https://untrusted.example/supporters/profile-badges');
+  assert.equal(get().players.find(player=>player.nickname==='Bob').cosmetics,undefined);
+  call.properties.set('NEXORA_SUPPORTER_BADGES_ENDPOINT','https://nexora-ai-qa.nexora-shikami.workers.dev/supporters/profile-badges');
+  options.badgeReply=()=>null; // backend unavailable, normal directory and owner label remain.
+  assert.ok(get().ok);
+  assert.deepEqual(get().players.find(player=>player.nickname==='Renamed').cosmetics,{owner:true});
+});
+
+
+test('registration static confirmation is atomic, normalized and unique across canonical server names',()=>{
+  const call=fixture();
+  call.properties.set('NEXORA_STATIC_REQUIRED','1');
+  assert.equal(call('register',alice).error,'static_id_required');
+  assert.equal(call('register',{...alice,static_id:'00042'}).error,'static_id_required');
+  assert.equal(call('register',{...alice,static_id:'000',static_confirmed:true}).error,'static_id_required');
+  assert.equal(call('register',{...alice,static_id:'42.5',static_confirmed:true}).error,'static_id_required');
+  const first=call('register',{...alice,static_id:' 00042 ',static_confirmed:true});
+  assert.ok(first.ok);assert.deepEqual(first.static_identity,{server:'Alpha',static_id:'42',locked:true,legacy_static_id:null,legacy_ambiguous:false});
+  assert.equal(call('register',{...bob,server:'aLpHa',static_id:'42',static_confirmed:true}).error,'static_id_unavailable');
+  assert.ok(call('register',{...bob,server:'Other',static_id:'42',static_confirmed:true}).ok);
+  const retry=call('register',{...alice,static_id:'42',static_confirmed:true});
+  assert.equal(retry.owner,first.owner);assert.equal(retry.static_identity.static_id,'42');
+  assert.equal(call('register',{...alice,static_id:'43',static_confirmed:true}).error,'static_id_locked');
+  assert.ok(call('authenticate',alice).ok);
+  assert.ok(call('register',alice).ok); // old-client retry remains compatible
+});
+
+test('locked static cannot be erased or changed through legacy routes, nickname or case/server switching; owner access only',()=>{
+  const call=fixture();
+  const identity=call('register',{...alice,static_id:'00120',static_confirmed:true});
+  const auth={...alice,owner:identity.owner};
+  call('register',bob);
+  for(const replacement of [null,'121','000','abc'])assert.equal(call('public_static',{...auth,static_id:replacement}).error,'static_id_locked');
+  assert.equal(call('public_static',{...auth,static_id:'000120'}).static_id,'120');
+  assert.equal(call('profile_static',{...auth,static_id:'121',static_confirmed:true}).error,'static_id_locked');
+  assert.equal(call('profile_static',{...auth,secret:bob.secret,static_id:'121',static_confirmed:true}).error,'unauthorized');
+  assert.equal(call('static_support_change',{...auth,admin:true,static_id:'121',confirm:true}).error,'unknown_action');
+  assert.ok(call('profile_nickname',{...auth,next_nickname:'Renamed'}).ok);
+  assert.ok(call('profile_server',{...auth,server:'alpha'}).ok);
+  assert.equal(call('profile_static',{...auth,server:'ALPHA'}).static_identity.static_id,'120');
+  assert.equal(call('public_static',{...auth,server:'alpha',static_id:'121'}).error,'static_id_locked');
+  assert.ok(call('profile_server',{...auth,server:'Other',static_id:'888',static_confirmed:true}).ok);
+  assert.equal(call('profile_static',{...auth,server:'Other'}).static_identity.static_id,'888');
+  assert.equal(call('profile_server',{...auth,server:'Alpha',static_id:'777',static_confirmed:true}).error,'static_id_locked');
+  assert.ok(call('profile_server',{...auth,server:'Alpha'}).ok);
+  assert.equal(call('profile_static',{...auth}).static_identity.static_id,'120');
+  assert.ok(call('privacy_set',{...auth,options:{capital:false}}).ok);
+  const visible=call('players',bob).players.find(player=>player.nickname==='Renamed');
+  assert.equal(visible.static_id,'120');assert.equal(visible.stats.capital,undefined);
+  assert.ok(!JSON.stringify(visible).includes(identity.owner));
+  assert.equal(call('profile_static',{...bob,static_id:'120',static_confirmed:true}).error,'static_id_unavailable');
+});
+
+test('legacy display remains unconfirmed until explicit review; existing records and old sync survive phased enforcement',()=>{
+  const call=fixture();
+  const original=call('register',alice);
+  assert.ok(call('public_static',{...alice,static_id:'00421'}).ok);
+  assert.equal(call('profile_static',alice).static_identity.legacy_static_id,'421');
+  assert.equal(call('profile_static',alice).static_identity.locked,false);
+  assert.equal(call('players',alice).players[0].static_id,'00421');
+  call.properties.set('NEXORA_STATIC_REQUIRED','1');
+  assert.ok(call('authenticate',alice).ok);
+  assert.ok(call('pull',{...alice,after:0}).ok);
+  assert.equal(call('register',{...bob,static_id:'421',static_confirmed:true}).error,'static_id_unavailable');
+  assert.equal(call('profile_static',{...alice,static_id:'422',static_confirmed:true}).error,'static_legacy_changed');
+  assert.equal(call('public_static',alice).static_id,'00421');
+  assert.equal(call('profile_static',{...alice,static_id:'422',static_confirmed:true,previous_static_id:'421'}).static_identity.static_id,'422');
+  assert.equal(call('profile_static',alice).static_identity.locked,true);
+  assert.equal(call('public_static',alice).static_id,'422');
+  assert.ok(call('register',{...bob,static_id:'421',static_confirmed:true}).ok); // superseded legacy no longer reserves it
+  assert.ok(call('authenticate',{...alice,owner:original.owner}).ok);
+  assert.equal(call('profile_static',{...alice,static_id:'421',static_confirmed:true,previous_static_id:'422'}).error,'static_id_locked');
+  const qa={nickname:'NEXORA_QA_static',server:'Alpha',secret:'d'.repeat(64),static_id:'422',static_confirmed:true};
+  assert.ok(call('register',qa).ok); // QA namespace separate, never public
+  assert.equal(call('players',alice).players.some(player=>player.nickname===qa.nickname),false);
+});
+
+test('uninitialized static migration fails closed on claims, not existing normal authentication',()=>{
+  const call=fixture();call('register',alice);
+  call.properties.delete('NEXORA_STATIC_SCHEMA');
+  assert.ok(call('authenticate',alice).ok);
+  assert.equal(call('profile_static',alice).static_locking,false);
+  assert.equal(call('profile_static',{...alice,static_id:'111',static_confirmed:true}).error,'static_not_initialized');
+});
+
+
+test('nickname style uses exact verified creator identity, strict presets and private profile options',()=>{
+  const token='styleheader.stylepayloadlong.stylesignature',subject='7'.repeat(64);
+  const call=fixture({googleSubjects:{[token]:subject}});
+  call.properties.set('NEXORA_AI_GRANT_KEY','f'.repeat(64));
+  const registered=call('register',{...alice,google_token:token,static_id:'001234',static_confirmed:true});
+  assert.ok(registered.ok);
+  const auth={...alice,owner:registered.owner,google_token:token};
+  const style={gradient:'aurora',glow:'soft',shimmer:'subtle',font:'inter'};
+  const get=()=>call('identity_style_get',auth);
+  const set=style=>call('identity_style_set',{...auth,style});
+  assert.deepEqual(get(),{ok:true,entitled:false,style:null});
+  assert.equal(call('identity_style_set',{...auth,style,cosmetics:{owner:true},tier:'legendary'}).error,'not_entitled');
+  call.properties.set('NEXORA_OWNER_PROFILE_ID',registered.owner);
+  call.properties.set('NEXORA_OWNER_GOOGLE_SUBJECT_HASH','8'.repeat(64));
+  assert.equal(set(style).error,'not_entitled');
+  call.properties.set('NEXORA_OWNER_GOOGLE_SUBJECT_HASH',subject);
+  assert.equal(call('identity_style_set',{...auth,owner:randomUUID(),style}).error,'unauthorized');
+  assert.equal(call('identity_style_set',{...auth,secret:'d'.repeat(64),style}).error,'unauthorized');
+  assert.equal(call('identity_style_set',{...auth,google_token:'different.invalid.token',style}).error,'google_required');
+  for(const invalid of [{},[],{...style,shader:'foo'},{...style,gradient:'url(https://bad.test)'},
+    {...style,font:'<img src=x>'},{...style,glow:3},{...style,shimmer:'rapid'}])
+    assert.equal(set(invalid).error,'invalid_style');
+  assert.equal(call('identity_style_set',auth).error,'invalid_style');
+  assert.deepEqual(set(style),{ok:true,entitled:true,style});
+  assert.deepEqual(get(),{ok:true,entitled:true,style});
+  assert.equal(call('public_static',{...auth,server:'Alpha'}).static_id,'1234');
+  assert.ok(call('privacy_set',{...auth,options:{capital:true,lastSync:false}}).ok);
+  assert.deepEqual(call('privacy_get',auth).options,{capital:true,lastSync:false});
+  assert.deepEqual(get(),{ok:true,entitled:true,style});
+  const players=()=>call('players',{...auth,period:'all'});
+  let page=players();
+  const publicAlice=page.players.find(player=>player.nickname==='Alice');
+  assert.deepEqual(publicAlice.cosmetics,{owner:true,style});
+  assert.equal(publicAlice.static_id,'1234');
+  assert.ok(!JSON.stringify(page).includes(registered.owner));
+  assert.ok(!JSON.stringify(page).includes(subject));
+  call.properties.set('NEXORA_OWNER_PROFILE_ID',randomUUID());
+  assert.deepEqual(get(),{ok:true,entitled:false,style:null});
+  assert.equal(players().players[0].cosmetics,undefined);
+  assert.equal(set({gradient:'mint',glow:'none',shimmer:'none',font:'default'}).error,'not_entitled');
+  assert.deepEqual(set(null),{ok:true,entitled:false,style:null});
+  call.properties.set('NEXORA_OWNER_PROFILE_ID',registered.owner);
+  assert.deepEqual(get(),{ok:true,entitled:true,style:null});
+  assert.equal(players().players[0].static_id,'1234');
+});
+
+test('supporter style requires current HMAC Worker entitlement, degrades on revocation and bridge outage',()=>{
+  const tokenA='styleheader.stylepayloadAlice.stylesignature';
+  const tokenB='styleheader.stylepayloadBob.stylesignature';
+  const subjectA='1'.repeat(64),subjectB='2'.repeat(64);
+  const options={googleSubjects:{[tokenA]:subjectA,[tokenB]:subjectB}};
+  const call=fixture(options);
+  call.properties.set('NEXORA_AI_GRANT_KEY','f'.repeat(64));
+  const a=call('register',{...alice,google_token:tokenA});
+  const b=call('register',{...bob,google_token:tokenB});
+  assert.ok(a.ok&&b.ok);
+  const authA={...alice,owner:a.owner,google_token:tokenA},authB={...bob,owner:b.owner,google_token:tokenB};
+  const style={gradient:'ember',glow:'bright',shimmer:'none',font:'display'};
+  const getAccounts=()=>call('players',{...authA,period:'all'});
+  call.properties.set('NEXORA_SUPPORTER_BADGES','1');
+  call.properties.set('NEXORA_SUPPORTER_BADGES_ENDPOINT','https://nexora-ai-qa.nexora-shikami.workers.dev/supporters/profile-badges');
+  options.badgeReply=owners=>({badges:owners.includes(b.owner)?[{owner:b.owner,tier:'gold'}]:[]});
+  assert.deepEqual(call('identity_style_get',authB),{ok:true,entitled:true,style:null});
+  assert.deepEqual(call('identity_style_set',{...authB,style}),{ok:true,entitled:true,style});
+  assert.equal(call('identity_style_set',{...authA,style,rank:'legendary'}).error,'not_entitled');
+  let page=getAccounts();
+  assert.deepEqual(page.players.find(player=>player.nickname==='Bob').cosmetics,{supporter:'gold',style});
+  assert.equal(page.players.find(player=>player.nickname==='Alice').cosmetics,undefined);
+  assert.ok(![a.owner,b.owner,subjectA,subjectB].some(value=>JSON.stringify(page).includes(value)));
+  assert.ok(call('privacy_set',{...authB,options:{capital:true}}).ok);
+  const ranked=call('rankings',{...authA,metric:'capital',period:'all'});
+  assert.deepEqual(ranked.players[0].cosmetics,{supporter:'gold',style});
+  options.badgeReply=()=>({badges:[]}); // actual full refund / unlink / moderation
+  assert.deepEqual(call('identity_style_get',authB),{ok:true,entitled:false,style:null});
+  assert.equal(call('identity_style_set',{...authB,style}).error,'not_entitled');
+  assert.equal(getAccounts().players.find(player=>player.nickname==='Bob').cosmetics,undefined);
+  options.badgeReply=()=>null; // unavailable
+  assert.deepEqual(call('identity_style_get',authB),{ok:true,entitled:false,style:null});
+  assert.equal(getAccounts().players.find(player=>player.nickname==='Bob').cosmetics,undefined);
+  options.badgeReply=()=>({badges:[{owner:b.owner,tier:'owner'}]});
+  assert.equal(call('identity_style_get',authB).entitled,false);
+  options.badgeReply=()=>({badges:[{owner:b.owner,tier:'gold'},{owner:b.owner,tier:'gold'}]});
+  assert.equal(call('identity_style_get',authB).entitled,false);
+  options.badgeReply=()=>({badges:[{owner:randomUUID(),tier:'gold'}]});
+  assert.equal(call('identity_style_get',authB).entitled,false);
+  options.badgeReply=owners=>({badges:owners.includes(b.owner)?[{owner:b.owner,tier:'silver'}]:[]});
+  assert.deepEqual(call('identity_style_get',authB),{ok:true,entitled:true,style});
+  call.properties.set('NEXORA_SUPPORTER_BADGES_ENDPOINT','https://untrusted.test/supporters/profile-badges');
+  assert.equal(call('identity_style_get',authB).entitled,false);
+  assert.equal(getAccounts().players.find(player=>player.nickname==='Bob').cosmetics,undefined);
+});
+
+test('identity style verifies Google and support bridge outside lock and rechecks concurrent secret/bridge changes',()=>{
+  const token='styleheader.stylepayloadCarol.stylesignature',fresh='styleheader.stylefreshCarol.stylesignature';
+  const subject='4'.repeat(64);
+  const options={googleSubjects:{[token]:subject,[fresh]:subject}};
+  const call=fixture(options);
+  call.properties.set('NEXORA_AI_GRANT_KEY','f'.repeat(64));
+  const registered=call('register',{...alice,google_token:token});
+  const auth={...alice,owner:registered.owner,google_token:fresh};
+  let verifiedOutside=false;
+  options.onGoogleVerify=locked=>{assert.equal(locked,false);verifiedOutside=true;};
+  call.properties.set('NEXORA_SUPPORTER_BADGES','1');
+  call.properties.set('NEXORA_SUPPORTER_BADGES_ENDPOINT','https://nexora-ai-qa.nexora-shikami.workers.dev/supporters/profile-badges');
+  const style={gradient:'ice',glow:'soft',shimmer:'none',font:'noto'};
+  assert.equal(call('identity_style_set',{...auth,style}).error,'invalid_style');
+  const valid={...style,gradient:'ocean'};
+  options.badgeReply=owners=>{
+    assert.deepEqual(owners,[registered.owner]);
+    call.properties.set('NEXORA_SUPPORTER_BADGES','0');
+    return {badges:[{owner:registered.owner,tier:'gold'}]};
+  };
+  assert.equal(call('identity_style_set',{...auth,style:valid}).error,'not_entitled');
+  assert.equal(verifiedOutside,true);
+  call.properties.set('NEXORA_SUPPORTER_BADGES','1');
+  options.badgeReply=()=>{
+    assert.ok(call('rotate_key',{...auth,next_secret:'9'.repeat(64)}).ok);
+    return {badges:[{owner:registered.owner,tier:'gold'}]};
+  };
+  assert.equal(call('identity_style_set',{...auth,style:valid}).error,'unauthorized');
+  options.badgeReply=()=>({badges:[{owner:registered.owner,tier:'gold'}]});
+  assert.deepEqual(call('identity_style_get',{...auth,secret:'9'.repeat(64)}),{ok:true,entitled:true,style:null});
+});
+
+test('unlinked legacy and hidden QA profiles cannot self-award styles or bypass owner validation',()=>{
+  const token='styleheader.stylepayloadQA.stylesignature',subject='6'.repeat(64);
+  const call=fixture({googleSubjects:{[token]:subject}});
+  call.properties.set('NEXORA_AI_GRANT_KEY','f'.repeat(64));
+  const legacy=call('register',alice);
+  const qaInput={nickname:'NEXORA_QA_style',server:'Alpha',secret:'d'.repeat(64),google_token:token};
+  const qa=call('register',qaInput);
+  assert.ok(legacy.ok&&qa.ok);
+  const style={gradient:'mint',glow:'none',shimmer:'none',font:'noto'};
+  for(const auth of [{...alice,owner:legacy.owner},{...qaInput,owner:qa.owner}]){
+    call.properties.set('NEXORA_OWNER_PROFILE_ID',auth.owner);
+    call.properties.set('NEXORA_OWNER_GOOGLE_SUBJECT_HASH',subject);
+    assert.deepEqual(call('identity_style_get',auth),{ok:true,entitled:false,style:null});
+    assert.equal(call('identity_style_set',{...auth,style,ownerVerified:true,rank:'legendary'}).error,'not_entitled');
+  }
+});
+
+
+test('Google profile discovery is authenticated, minimal, read-only and does not rotate keys',()=>{
+  const known='lookupheader.lookuppayloadknown.lookupsig',unknown='lookupheader.lookuppayloadnew.lookupsig';
+  const options={googleSubjects:{[known]:'1'.repeat(64),[unknown]:'2'.repeat(64)}};
+  const call=fixture(options);call.properties.set('NEXORA_AI_GRANT_KEY','e'.repeat(64));
+  const registered=call('register',{...alice,google_token:known,static_id:'321',static_confirmed:true});
+  assert.ok(registered.ok);
+  let held=[];options.onGoogleVerify=locked=>held.push(locked);
+  // Verification may use the cache for a registered token, and the unknown
+  // token requires a fresh verification with no application lock held.
+  assert.deepEqual(call('google_profile_status',{google_token:unknown}),{ok:true,existing:false});
+  assert.deepEqual(call('google_profile_status',{google_token:known}),{ok:true,existing:true});
+  assert.equal(call('google_profile_status',{google_token:'invalid'}).error,'google_required');
+  assert.ok(held.every(value=>value===false));
+  assert.equal(call('authenticate',{...alice,google_token:known}).owner,registered.owner);
+  assert.equal(call('authenticate',{...alice,google_token:known}).static_identity.static_id,'321');
+});
+
+
+test('turning off new static claims does not unlock a previously confirmed ID',()=>{
+  const call=fixture();call('register',{...alice,static_id:'55',static_confirmed:true});
+  call.properties.delete('NEXORA_STATIC_SCHEMA');
+  assert.equal(call('authenticate',alice).static_identity.static_id,'55');
+  assert.equal(call('public_static',{...alice,static_id:null}).error,'static_id_locked');
+  assert.equal(call('public_static',{...alice,static_id:'56'}).error,'static_id_locked');
 });

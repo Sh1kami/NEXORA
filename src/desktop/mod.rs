@@ -231,6 +231,7 @@ pub async fn workspace(state: tauri::State<'_, State>) -> Result<Value> {
         }
         let mut result = json!({
             "server":server,"nickname":profile.as_ref().map(|p|p.nickname.clone()).or(setting(&ledger,"profile_nickname")?),
+            "staticIdentity":ledger.static_status(&server).map_err(err)?,
             "accounts":accounts,"archived":ledger.archived_accounts(&server).map_err(err)?,
             "capital":capital,"available":available,
             "deposits":ledger.deposits(&server).map_err(err)?,

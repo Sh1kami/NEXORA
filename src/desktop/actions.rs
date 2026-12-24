@@ -99,6 +99,7 @@ pub async fn action(
             | "rental-payments"
             | "deposit-forecast"
             | "onboard"
+            | "static-confirm"
     );
     let result = blocking(move || {
         let mut ledger = open(&state.path)?;
@@ -156,6 +157,14 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
             .and_then(|value|value.parse::<i64>().ok()).filter(|_|cloud.is_none())}),
         );
     }
+    if name == "static-status" || name == "static-confirm" {
+        let server = text_at("server");
+        if name == "static-status" {
+            return Ok(json!(ledger.static_status(server).map_err(err)?));
+        }
+        let status=ledger.confirm_local_static(server,text_at("staticId"),data["staticConfirmed"].as_bool()==Some(true),data["previousStaticId"].as_str()).map_err(err)?;
+        return Ok(json!(status));
+    }
     if name == "onboard" {
         let nickname = text_at("nickname");
         let server = text_at("server");
@@ -168,6 +177,8 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
         {
             return Err("Выберите игровой сервер".into());
         }
+        if enabled && endpoint(ledger)?.is_none() { return Err("Облачный сервис не настроен. Выберите локальный режим или повторите вход позже.".into()); }
+        ledger.confirm_local_static(server,text_at("staticId"),data["staticConfirmed"].as_bool()==Some(true),data["previousStaticId"].as_str()).map_err(err)?;
         let requested = enabled && endpoint(ledger)?.is_some();
         if requested {
             let endpoint = endpoint(ledger)?.ok_or("Облачный сервис недоступен")?;
@@ -188,6 +199,7 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
         ledger
             .set_local_setting("cloud_disabled", if requested { "0" } else { "1" })
             .map_err(err)?;
+        if !requested {ledger.set_local_setting("cloud_prompt_dismissed","1").map_err(err)?;}
         return Ok(json!({"cloud": requested}));
     }
     let server = ledger
@@ -196,12 +208,19 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
         .ok_or("Сначала выберите сервер")?;
     let server = server.as_str();
     match name {
-        "server" => ledger.select_server(text_at("server")).map_err(err)?,
+        "server" => {
+            let target=text_at("server");
+            let current=ledger.static_status(target).map_err(err)?;
+            if current.id.is_none()||matches!(current.state,nexora::cloud_static::StaticState::Unconfirmed|nexora::cloud_static::StaticState::Conflict)||data.get("staticId").is_some(){
+                ledger.confirm_local_static(target,text_at("staticId"),data["staticConfirmed"].as_bool()==Some(true),data["previousStaticId"].as_str()).map_err(err)?;
+            }
+            ledger.select_server(target).map_err(err)?;
+        },
         "advanced" => ledger
             .set_local_setting("ui_advanced", if enabled { "1" } else { "0" })
             .map_err(err)?,
         "reset-appearance" => {
-            ledger.set_local_settings(&[("ui_theme","violet"),("ui_background","gradient"),("ui_neon","0"),("ui_neon_animation","0"),("ui_window_opacity","100"),("ui_zoom","1"),("ui_reduced_motion","0"),("ui_effects","balanced"),("ui_experimental_glass","1"),("ui_glass_adaptive","0"),("ui_glass_system_blur",""),("ui_glass_blur","65"),("ui_backdrop_strength","45"),("ui_sidebar_collapsed","0")]).map_err(err)?;
+            ledger.set_local_settings(&[("ui_theme","violet"),("ui_background","gradient"),("ui_neon","0"),("ui_neon_animation","0"),("ui_fx_enabled","1"),("ui_window_opacity","100"),("ui_zoom","1"),("ui_reduced_motion","0"),("ui_effects","balanced"),("ui_experimental_glass","1"),("ui_glass_adaptive","0"),("ui_glass_system_blur",""),("ui_glass_blur","65"),("ui_backdrop_strength","45"),("ui_sidebar_collapsed","0")]).map_err(err)?;
         }
         "preference" => {
             let key = text_at("key");
@@ -226,6 +245,7 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                 "ui_background",
                 "ui_neon",
                 "ui_neon_animation",
+                "ui_fx_enabled",
                 "ui_window_opacity",
                 "updates_start",
                 "updates_background",
@@ -258,7 +278,7 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                     .is_ok_and(|value| value <= 100),
                 "ui_glass_blur" | "ui_backdrop_strength" => value.parse::<u8>().is_ok_and(|value| value <= 100),
                 "ui_glass_adaptive" | "ui_glass_system_blur" => matches!(value, "0" | "1"),
-                "ui_neon" | "ui_neon_animation" => matches!(value,"0"|"1"),
+                "ui_neon" | "ui_neon_animation" | "ui_fx_enabled" => matches!(value,"0"|"1"),
                 _ => true,
             };
             if !allowed {
@@ -704,7 +724,7 @@ mod tests {
         let local = actions(
             &mut ledger,
             "onboard",
-            &json!({"nickname":"Игрок QA","server":"Phoenix","enabled":false}),
+            &json!({"nickname":"Игрок QA","server":"Phoenix","enabled":false,"staticId":"12345","staticConfirmed":true}),
             now(),
         )?;
         assert_eq!(local["cloud"], false);
@@ -726,13 +746,30 @@ mod tests {
             ledger.balance("Phoenix", &account).map_err(err)?,
             9_007_199_254_740_993
         );
-        actions(&mut ledger, "server", &json!({"server":"Portland"}), now())?;
+        assert!(actions(&mut ledger,"server",&json!({"server":"Portland"}),now()).is_err());
+        actions(&mut ledger, "server", &json!({"server":"Portland","staticId":"777","staticConfirmed":true}), now())?;
         assert_eq!(ledger.accounts("Phoenix").map_err(err)?.len(), 2);
         assert_eq!(ledger.accounts("Portland").map_err(err)?.len(), 2);
         let mut wire = json!({"value":9_007_199_254_740_993_i64,"total":u64::MAX as i128+12});
         precise(&mut wire);
         assert_eq!(wire["value"], "9007199254740993");
         assert_eq!(wire["total"], (u64::MAX as i128 + 12).to_string());
+        Ok(())
+    }
+
+    #[test]
+    fn decorative_fx_preference_is_validated_and_independent_of_glass() -> Result<()> {
+        let mut ledger = Ledger::open(":memory:").map_err(err)?;
+        ledger.select_server("Phoenix").map_err(err)?;
+        actions(&mut ledger,"preference",&json!({"key":"ui_neon","value":"1"}),now())?;
+        actions(&mut ledger,"preference",&json!({"key":"ui_fx_enabled","value":"0"}),now())?;
+        assert_eq!(setting(&ledger,"ui_fx_enabled")?.as_deref(),Some("0"));
+        assert_eq!(setting(&ledger,"ui_neon")?.as_deref(),Some("1"));
+        assert!(actions(&mut ledger,"preference",&json!({"key":"ui_fx_enabled","value":"invalid"}),now()).is_err());
+        assert_eq!(setting(&ledger,"ui_fx_enabled")?.as_deref(),Some("0"));
+        actions(&mut ledger,"reset-appearance",&json!({}),now())?;
+        assert_eq!(setting(&ledger,"ui_fx_enabled")?.as_deref(),Some("1"));
+        assert_eq!(setting(&ledger,"ui_experimental_glass")?.as_deref(),Some("1"));
         Ok(())
     }
 

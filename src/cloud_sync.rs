@@ -150,6 +150,10 @@ impl Ledger {
         let profile = &auth.profile;
         let identity = self.verify_cloud(&api, &auth)?;
         self.synchronize_profile_server(&api, &auth, &identity)?;
+        if identity.static_locking {
+            let active=self.cloud_profile()?.map(|profile|profile.server).unwrap_or_else(||identity.server.clone());
+            self.sync_pending_static(&api,&auth,&active)?;
+        }
         let nick = &identity.nickname;
         let mut refreshed = false;
 

@@ -1,6 +1,6 @@
 [package]
 name = "nexora"
-version = "0.6.0-rc.13"
+version = "0.6.0-rc.14"
 edition = "2021"
 default-run = "nexora"
 
@@ -11,6 +11,7 @@ custom-protocol = ["tauri/custom-protocol"]
 rusqlite = { version = "0.44", features = ["bundled", "fallible_uint", "functions", "backup"] }
 ed25519-dalek = "2.2"
 sha2 = "0.10"
+flate2 = "1"
 semver = { version = "1", features = ["serde"] }
 fs2 = "0.4"
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -48,3 +49,4 @@ windows-sys = { version = "0.61", features = [
 [build-dependencies]
 tauri-build = "2"
 sha2 = "0.10"
+flate2 = "1"

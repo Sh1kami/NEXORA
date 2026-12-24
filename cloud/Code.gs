@@ -26,7 +26,7 @@ function initialize() {
   const existing = properties.getProperty('DATABASE_ID');
   if (existing && existing !== sheet.getId()) throw new Error('Уже привязана другая таблица.');
   const schema = {
-    Users: ['nickname_key', 'nickname', 'server', 'owner_id', 'secret_hash','google_subject_hash','last_seen'],
+    Users: ['nickname_key', 'nickname', 'server', 'owner_id', 'secret_hash','google_subject_hash','last_seen','static_claims_json'],
     SyncChanges: ['owner_id', 'batch_id', 'digest', 'changes_json', 'committed_at'],
     SchemaVersions: ['version'], PublicProfiles: ['owner_id', 'options_json'],
     Images: ['owner_id', 'media_id', 'file_id', 'sha256'],
@@ -36,6 +36,9 @@ function initialize() {
   };
   for (const [name, header] of Object.entries(schema)) {
     const tab = sheet.getSheetByName(name) || sheet.insertSheet(name);
+    if(typeof tab.getMaxColumns==='function'&&tab.getMaxColumns()<header.length){
+      const width=tab.getMaxColumns();tab.insertColumnsAfter(width,header.length-width);
+    }
     if (!tab.getLastRow()) tab.appendRow(header);
     const actual = tab.getRange(1, 1, 1, header.length).getValues()[0];
     if (name === 'SyncChanges' && !actual[4] && header.slice(0, 4).every((value, i) => value === actual[i])) {
@@ -50,6 +53,10 @@ function initialize() {
       tab.getRange(1,7,1,1).setValue(header[6]);
       actual[6]=header[6];
     }
+    if(name==='Users'&&!actual[7]&&header.slice(0,7).every((value,i)=>value===actual[i])){
+      tab.getRange(1,8,1,1).setValue(header[7]);
+      actual[7]=header[7];
+    }
     if (!header.every((value, index) => value === actual[index])) {
       throw new Error('Несовместимая схема: ' + name);
     }
@@ -60,6 +67,7 @@ function initialize() {
   if (versions.getLastRow() === 3) versions.appendRow([3]);
   properties.setProperty('DATABASE_ID', sheet.getId());
   properties.setProperty('NEXORA_SCHEMA_VERSION','3');
+  properties.setProperty('NEXORA_STATIC_SCHEMA','1');
 }
 
 function doGet(event) {
@@ -72,6 +80,7 @@ function doGet(event) {
     ai_profile_grants: initialized && typeof key === 'string' && SECRET.test(key),
     account_deletion: initialized, shared_goals: properties.getProperty('NEXORA_SCHEMA_VERSION')==='3',
     google_recovery:true, owner_routing:true, public_statistics:true,
+    static_locking: initialized && properties.getProperty('NEXORA_STATIC_SCHEMA')==='1',
     google_required: properties.getProperty('NEXORA_GOOGLE_REQUIRED')==='1' });
 }
 
@@ -116,16 +125,26 @@ function doPost(event) {
       return response_({ ok: false, error: 'invalid_request' });
     }
     if(request.action==='ai_grant')return response_(issueAiGrant_(request));
+    if(request.action==='google_profile_status')return response_(googleProfileStatus_(request));
+    if(request.action==='identity_style_get'||request.action==='identity_style_set')
+      return response_(identityStyleRequest_(request));
     const lock = LockService.getScriptLock();
     if (!lock.tryLock(5000)) return response_({ ok: false, error: 'busy' });
+    // Hold the script lock only for the authenticated directory snapshot, not
+    // for optional remote cosmetic metadata. Owner UUIDs stay in this private
+    // context and are never included in the public directory response.
+    const projection = request.action === 'players' || request.action === 'rankings' ? [] : null;
+    let result;
     try {
       const dbId = PropertiesService.getScriptProperties().getProperty('DATABASE_ID');
       if (!dbId) return response_({ ok: false, error: 'not_initialized' });
       const db = SpreadsheetApp.openById(dbId);
-      return response_(dispatch_(db, request));
+      result = dispatch_(db, request, undefined, projection);
     } finally {
       lock.releaseLock();
     }
+    if (result.ok && projection && projection.length) decorateSupporterBadges_(projection);
+    return response_(result);
   } catch (_) {
     // Avoid logging request content or authentication material.
     return response_({ ok: false, error: 'temporarily_unavailable' });
@@ -161,7 +180,110 @@ function issueAiGrant_(request){
   }finally{lock.releaseLock();}
 }
 
-function dispatch_(db, request, verifiedGoogle) {
+// Primary sign-in can discover whether this verified Google account already has
+// a linked NEXORA profile, without changing its credential or exposing its ID.
+function googleProfileStatus_(request){
+  const properties=PropertiesService.getScriptProperties();
+  const database=properties.getProperty('DATABASE_ID');
+  if(!database)return {ok:false,error:'not_initialized'};
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(5000))return {ok:false,error:'busy'};
+  try{if(!permit_('google-profile-status',120))return {ok:false,error:'quota'};}finally{lock.releaseLock();}
+  let linked;
+  try{linked=googleSubject_(request.google_token);}catch(_){return {ok:false,error:'temporarily_unavailable'};}
+  if(!linked)return {ok:false,error:'google_required'};
+  if(!lock.tryLock(5000))return {ok:false,error:'busy'};
+  try{
+    if(properties.getProperty('DATABASE_ID')!==database)return {ok:false,error:'busy'};
+    const users=SpreadsheetApp.openById(database).getSheetByName('Users');
+    return {ok:true,existing:rows_(users,6).some(row=>row[5]===linked)};
+  }finally{lock.releaseLock();}
+}
+
+// A private preference, never HTML, CSS, font URLs or client-defined colors.
+const IDENTITY_STYLE_PRESETS = {
+  gradient:['none','aurora','violet','ember','ocean','mint'],
+  glow:['none','soft','bright'],
+  shimmer:['none','subtle'],
+  font:['default','inter','noto','display']
+};
+function normalizeIdentityStyle_(value){
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==4)return null;
+  const result={};
+  for(const key of Object.keys(IDENTITY_STYLE_PRESETS)){
+    if(!Object.prototype.hasOwnProperty.call(value,key)||!IDENTITY_STYLE_PRESETS[key].includes(value[key]))return null;
+    result[key]=value[key];
+  }
+  return result;
+}
+
+function styleOwner_(owner,subject){
+  try{
+    const properties=PropertiesService.getScriptProperties();
+    return UUID.test(owner||'')&&SECRET.test(subject||'')&&
+      properties.getProperty('NEXORA_OWNER_PROFILE_ID')===owner&&
+      properties.getProperty('NEXORA_OWNER_GOOGLE_SUBJECT_HASH')===subject;
+  }catch(_){return false;}
+}
+
+// Exact authenticated, already linked account UUID. Do not hold the global
+// sync lock while contacting Google verification or the optional badge bridge.
+// Recheck database binding, account secret, linked subject and entitlement
+// configuration under the lock before saving or returning a private style.
+function identityStyleRequest_(request){
+  const writing=request.action==='identity_style_set';
+  if(typeof request.owner!=='string'||!UUID.test(request.owner)||typeof request.secret!=='string'||!SECRET.test(request.secret))
+    return {ok:false,error:'invalid_credentials'};
+  if(writing&&request.style!==null&&!normalizeIdentityStyle_(request.style))return {ok:false,error:'invalid_style'};
+  const style=writing?normalizeIdentityStyle_(request.style):null;
+  const properties=PropertiesService.getScriptProperties();
+  const database=properties.getProperty('DATABASE_ID');
+  if(!database)return {ok:false,error:'not_initialized'};
+  const lock=LockService.getScriptLock();
+  const denied=()=>writing&&style?{ok:false,error:'not_entitled',entitled:false,style:null}:{ok:true,entitled:false,style:null};
+  const account=(db)=>rows_(db.getSheetByName('Users'),7).find(row=>row[3]===request.owner);
+  const hash='sha256:'+digest_(request.secret);
+  let linked=null;
+  if(!lock.tryLock(5000))return {ok:false,error:'busy'};
+  try{
+    const person=account(SpreadsheetApp.openById(database));
+    if(!person||!equalDigest_(hash,person[4]))return {ok:false,error:'unauthorized'};
+    if(!permit_('identity-style:'+request.owner,30))return {ok:false,error:'quota'};
+    // Existing Google linkage is necessary; this route cannot create or
+    // change it, grant itself a badge, or style a hidden QA profile.
+    if(!SECRET.test(person[5]||'')||hiddenQa_(person[0]))return denied();
+    linked=person[5];
+  }finally{lock.releaseLock();}
+  let verified;
+  try{verified=googleSubject_(request.google_token);}catch(_){return {ok:false,error:'identity_unavailable'};}
+  if(verified!==linked)return {ok:false,error:'google_required'};
+
+  const ownerProfile=styleOwner_(request.owner,linked);
+  // Read fresh actual Worker entitlement, never a client-submitted tier.
+  // The owner is independently verified in private server configuration.
+  const bridge=ownerProfile?null:badgeBridgeConfig_();
+  const tiers=bridge?supporterTiers_([request.owner.toLowerCase()],bridge):new Map();
+  if(!lock.tryLock(5000))return {ok:false,error:'busy'};
+  try{
+    if(properties.getProperty('DATABASE_ID')!==database)return {ok:false,error:'busy'};
+    const db=SpreadsheetApp.openById(database);
+    const person=account(db);
+    if(!person||!equalDigest_(hash,person[4])||person[5]!==linked||hiddenQa_(person[0]))
+      return {ok:false,error:'unauthorized'};
+    const entitled=styleOwner_(request.owner,linked)||
+      (sameBadgeBridge_(bridge,badgeBridgeConfig_())&&tiers.has(request.owner.toLowerCase()));
+    if(writing&&style&&!entitled)return denied();
+    const stored=privacy_(db,request.owner);
+    if(writing){
+      if(style)stored.nicknameStyle=style;
+      else delete stored.nicknameStyle; // An authenticated owner can clear a stale preference.
+      if(!writePrivacy_(db,request.owner,stored))return {ok:false,error:'not_initialized'};
+    }
+    return {ok:true,entitled,style:entitled?normalizeIdentityStyle_(stored.nicknameStyle):null};
+  }finally{lock.releaseLock();}
+}
+
+function dispatch_(db, request, verifiedGoogle, badgeProjection) {
   const nickname = typeof request.nickname === 'string' ? request.nickname.normalize('NFKC').trim() : '';
   if (!/^[\p{L}\p{N}_ -]{3,32}$/u.test(nickname) || typeof request.secret !== 'string'
       || !SECRET.test(request.secret)) {
@@ -169,7 +291,7 @@ function dispatch_(db, request, verifiedGoogle) {
   }
   const nicknameKey = "nick:" + nickname.toLowerCase();
   const users = db.getSheetByName('Users');
-  const allUsers = rows_(users, 7);
+  const allUsers = staticUsersRows_(users);
   if (request.action === 'google_recover') {
     if (!permit_('google-recovery-attempt',120)) return {ok:false,error:'quota'};
     const linked = googleSubject_(request.google_token);
@@ -180,7 +302,7 @@ function dispatch_(db, request, verifiedGoogle) {
     const row=allUsers[index];
     users.getRange(index+2,5,1,1).setValue('sha256:'+digest_(request.secret));
     SpreadsheetApp.flush();
-    return {ok:true,owner:row[3],nickname:JSON.parse(row[1]),server:JSON.parse(row[2]),rental_sync:true,farm_trip_sync:true};
+    return Object.assign({ok:true,owner:row[3],nickname:JSON.parse(row[1]),server:JSON.parse(row[2]),rental_sync:true,farm_trip_sync:true}, staticIdentityReply_(db,row,JSON.parse(row[2])));
   }
   const sharedAction = typeof request.action === 'string' && request.action.startsWith('shared_goal_');
   const byOwner = typeof request.owner === 'string' && UUID.test(request.owner);
@@ -200,17 +322,25 @@ function dispatch_(db, request, verifiedGoogle) {
       return { ok: false, error: 'invalid_server' };
     }
     const owner = Utilities.getUuid();
+    let linked='';
     if(requireGoogle || request.google_token){
-      const linked=googleSubject_(request.google_token);
+      linked=googleSubject_(request.google_token);
       if(!linked)return {ok:false,error:'google_required'};
       if(allUsers.some(row=>row[5]===linked))return {ok:false,error:'google_already_linked'};
-      users.appendRow([nicknameKey, JSON.stringify(nickname), JSON.stringify(server), owner, "sha256:" + hash,linked,Math.floor(Date.now()/1000)]);
-      SpreadsheetApp.flush();
-      return {ok:true,owner,nickname,server,rental_sync:true,farm_trip_sync:true};
     }
-    users.appendRow([nicknameKey, JSON.stringify(nickname), JSON.stringify(server), owner, "sha256:" + hash,'',Math.floor(Date.now()/1000)]);
+    const row=[nicknameKey,JSON.stringify(nickname),JSON.stringify(server),owner,'sha256:'+hash,linked,Math.floor(Date.now()/1000),''];
+    const requiresStatic=PropertiesService.getScriptProperties().getProperty('NEXORA_STATIC_REQUIRED')==='1';
+    if (hasStaticConfirmation_(request) || requiresStatic) {
+      if (!hasStaticConfirmation_(request)) return {ok:false,error:'static_id_required'};
+      const result=prepareStaticClaim_(db,allUsers,row,server,request);
+      if (!result.ok) return result;
+      row[7]=JSON.stringify(result.claims);
+    }
+    // One authoritative row binds nickname, credential and confirmed static.
+    // A retry after an interrupted response uses the same owner and claim.
+    users.appendRow(staticColumnPresent_(db)?row:row.slice(0,7));
     SpreadsheetApp.flush();
-    return { ok: true, owner, nickname, server, rental_sync: true, farm_trip_sync:true };
+    return Object.assign({ok:true,owner,nickname,server,rental_sync:true,farm_trip_sync:true},staticIdentityReply_(db,row,server));
   }
   if (!person || !equalDigest_("sha256:" + hash, person[4])) {
     return { ok: false, error: request.action === 'register' ? 'nickname_unavailable' : 'unauthorized' };
@@ -243,7 +373,13 @@ function dispatch_(db, request, verifiedGoogle) {
   if (request.action === 'register' || request.action === 'authenticate') {
     const seen=Math.floor(Date.now()/1000);
     if(!hiddenQa_(person[0])&&(!Number.isSafeInteger(person[6])||seen-person[6]>=60))users.getRange(personOffset+2,7,1,1).setValue(seen);
-    return { ok: true, owner, nickname: JSON.parse(person[1]), server: JSON.parse(person[2]), rental_sync: true, farm_trip_sync:true };
+    const server=JSON.parse(person[2]);
+    if(request.action==='register' && hasStaticConfirmation_(request)){
+      if(serverKey_(request.server)!==serverKey_(server))return {ok:false,error:'invalid_server'};
+      const result=commitStaticClaim_(db,users,allUsers,person,personOffset,server,request);
+      if(!result.ok)return result;
+    }
+    return Object.assign({ok:true,owner,nickname:JSON.parse(person[1]),server,rental_sync:true,farm_trip_sync:true},staticIdentityReply_(db,person,server));
   }
   if (request.action === 'ai_grant') {
     const exp = Math.floor(Date.now() / 1000) + 90;
@@ -267,9 +403,16 @@ function dispatch_(db, request, verifiedGoogle) {
     if (typeof request.server !== 'string' || !/^[\p{L}\p{N}][\p{L}\p{N}_ -]{0,63}$/u.test(request.server)) {
       return { ok: false, error: 'invalid_server' };
     }
+    // Old clients may switch without a new claim during the transition; an
+    // existing claim on either server is never cleared or replaced. A modern
+    // client confirms the target ID first, and retries are idempotent.
+    if(hasStaticConfirmation_(request)){
+      const result=commitStaticClaim_(db,users,allUsers,person,personOffset,request.server,request);
+      if(!result.ok)return result;
+    }
     users.getRange(personOffset + 2, 3, 1, 1).setValue(JSON.stringify(request.server));
     SpreadsheetApp.flush();
-    return { ok: true, owner, server: request.server };
+    return Object.assign({ok:true,owner,server:request.server},staticIdentityReply_(db,person,request.server));
   }
   if (request.action === 'profile_nickname') {
     const next = typeof request.next_nickname === 'string' ? request.next_nickname.normalize('NFKC').trim() : '';
@@ -288,9 +431,19 @@ function dispatch_(db, request, verifiedGoogle) {
   if (request.action === 'public_goal_image') return publicGoalImage_(db, allUsers, log, request);
   if (request.action === 'privacy_get') return { ok: true, options: visiblePrivacy_(privacy_(db, owner)) };
   if (request.action === 'privacy_set') return savePrivacy_(db, owner, request.options);
+  if (request.action === 'profile_static') {
+    const server=typeof request.server==='string'?request.server:JSON.parse(person[2]);
+    if(!validStaticServer_(server))return {ok:false,error:'invalid_server'};
+    if(hasStaticConfirmation_(request)){
+      if(serverKey_(server)!==serverKey_(JSON.parse(person[2])))return {ok:false,error:'invalid_server'};
+      const result=commitStaticClaim_(db,users,allUsers,person,personOffset,server,request);
+      if(!result.ok)return result;
+    }
+    return Object.assign({ok:true},staticIdentityReply_(db,person,server));
+  }
   if (request.action === 'public_static') return staticId_(db, owner, JSON.parse(person[2]), request);
   if (request.action === 'players' || request.action === 'rankings') {
-    return publicDirectory_(db, users, log, owner, request);
+    return publicDirectory_(db, users, log, owner, request, badgeProjection);
   }
   if (request.action === 'pull') return pull_(log, owner, request.after, request.rental_sync === true,request.farm_trip_sync===true);
   if (request.action === 'push') return push_(log, owner, request);
@@ -732,6 +885,8 @@ function savePrivacy_(db, owner, options) {
   const stored = privacy_(db, owner);
   const payload = Object.assign({}, options);
   if (stored.staticByServer) payload.staticByServer = stored.staticByServer;
+  const style=normalizeIdentityStyle_(stored.nicknameStyle);
+  if(style)payload.nicknameStyle=style;
   return writePrivacy_(db, owner, payload) ? { ok: true, options } : { ok: false, error: 'not_initialized' };
 }
 
@@ -741,26 +896,114 @@ function visiblePrivacy_(stored) {
   return result;
 }
 
+// Self-confirmed in NEXORA, NOT independently verified by the game server.
+// The immutable per-server authority lives in the Users row, not the mutable
+// privacy document. Public legacy values remain untouched until explicit claim.
+function serverKey_(value){return typeof value==='string'?value.normalize('NFKC').trim().toLowerCase():'';}
+function validStaticServer_(value){return typeof value==='string'&&/^[\p{L}\p{N}][\p{L}\p{N}_ -]{0,63}$/u.test(value.trim());}
+function normalizeStaticId_(value){
+  if(typeof value!=='string'||!/^\d{1,12}$/.test(value.trim()))return null;
+  const id=value.trim().replace(/^0+(?=\d)/,'');
+  return id==='0'?null:id;
+}
+function staticUsersRows_(users){
+  const width=typeof users.getMaxColumns==='function'?Math.min(8,users.getMaxColumns()):8;
+  return rows_(users,width);
+}
+function staticColumnPresent_(db){
+  const users=db.getSheetByName('Users');
+  return Boolean(users&&(typeof users.getMaxColumns!=='function'||users.getMaxColumns()>=8)&&users.getRange(1,8,1,1).getValues()[0][0]==='static_claims_json');
+}
+function staticReady_(db){return PropertiesService.getScriptProperties().getProperty('NEXORA_STATIC_SCHEMA')==='1'&&staticColumnPresent_(db);}
+
+function hasStaticConfirmation_(request){return request.static_id!==undefined||request.static_confirmed!==undefined;}
+function staticClaims_(row){
+  const claims=Object.create(null);
+  if(!row[7])return claims;
+  const parsed=JSON.parse(row[7]);
+  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error('Invalid static claims');
+  for(const key of Object.keys(parsed)){
+    const claim=parsed[key];
+    if(!key||key!==serverKey_(key)||!claim||normalizeStaticId_(claim.id)!==claim.id||!Number.isSafeInteger(claim.confirmed_at)||claim.confirmed_at<=0)throw new Error('Invalid static claim');
+    claims[key]={id:claim.id,confirmed_at:claim.confirmed_at};
+  }
+  return claims;
+}
+function legacyStatics_(stored,key){
+  const values=(stored&&stored.staticByServer)||{};
+  return Array.from(new Set(Object.keys(values).filter(name=>serverKey_(name)===key&&typeof values[name]==='string'&&/^\d{1,12}$/.test(values[name])).map(name=>normalizeStaticId_(values[name])||values[name])));
+}
+function staticIdentityReply_(db,row,server){
+  const key=serverKey_(server),claim=staticColumnPresent_(db)?staticClaims_(row)[key]:null;
+  const legacy=legacyStatics_(privacy_(db,row[3]),key);
+  return {static_locking:Boolean(staticReady_(db)),static_identity:{server,static_id:claim?claim.id:null,locked:Boolean(claim),legacy_static_id:!claim&&legacy.length===1?legacy[0]:null,legacy_ambiguous:!claim&&legacy.length>1}};
+}
+function staticAvailable_(db,users,person,key,id){
+  const profiles=db.getSheetByName('PublicProfiles');
+  if(!profiles)throw new Error('Missing profiles');
+  const stored=new Map(rows_(profiles,2).map(row=>[row[0],JSON.parse(row[1])]));
+  const claimsPresent=staticColumnPresent_(db);
+  for(const other of users){
+    if(other[3]===person[3]||hiddenQa_(other[0])!==hiddenQa_(person[0]))continue;
+    const claim=claimsPresent?staticClaims_(other)[key]:null;
+    if(claim){if(claim.id===id)return false;continue;}
+    if(legacyStatics_(stored.get(other[3]),key).some(value=>normalizeStaticId_(value)===id))return false;
+  }
+  return true;
+}
+function prepareStaticClaim_(db,users,person,server,request){
+  if(!staticReady_(db))return {ok:false,error:'static_not_initialized'};
+  if(!validStaticServer_(server))return {ok:false,error:'invalid_server'};
+  const id=normalizeStaticId_(request.static_id);
+  if(!id||request.static_confirmed!==true)return {ok:false,error:'static_id_required'};
+  const key=serverKey_(server),claims=staticClaims_(person),claim=claims[key];
+  if(claim)return claim.id===id?{ok:true,claims,changed:false}:{ok:false,error:'static_id_locked'};
+  const previous=legacyStatics_(privacy_(db,person[3]),key);
+  if(previous.length>1)return {ok:false,error:'static_legacy_changed'};
+  // The caller must acknowledge a different legacy value explicitly; no
+  // automatic replacement from a stale local/offline confirmation.
+  if(previous.length===1&&previous[0]!==id&&request.previous_static_id!==previous[0])return {ok:false,error:'static_legacy_changed'};
+  if(!staticAvailable_(db,users,person,key,id))return {ok:false,error:'static_id_unavailable'};
+  claims[key]={id,confirmed_at:Math.floor(Date.now()/1000)};
+  return {ok:true,claims,changed:true};
+}
+function commitStaticClaim_(db,users,allUsers,person,offset,server,request){
+  const result=prepareStaticClaim_(db,allUsers,person,server,request);
+  if(!result.ok)return result;
+  if(result.changed){
+    const data=JSON.stringify(result.claims);
+    users.getRange(offset+2,8,1,1).setValue(data);
+    SpreadsheetApp.flush();
+    person[7]=data;
+  }
+  return result;
+}
 function staticId_(db, owner, server, request) {
   if (request.server !== server) return { ok: false, error: 'invalid_server' };
-  const stored = privacy_(db, owner);
-  const ids = Object.assign(Object.create(null), stored.staticByServer || {});
-  if (request.static_id !== undefined) {
-    if (request.static_id === null) delete ids[server];
-    else if (typeof request.static_id === 'string' && /^[0-9]{1,12}$/.test(request.static_id)) {
-      const next=request.static_id.replace(/^0+(?=\d)/,'');
-      const users=rows_(db.getSheetByName('Users'),6);
-      const current=users.find(row=>row[3]===owner);
-      const peers=new Set(users.filter(row=>row[3]!==owner&&hiddenQa_(row[0])===hiddenQa_(current[0])).map(row=>row[3]));
-      const tab=db.getSheetByName('PublicProfiles');
-      if(tab&&rows_(tab,2).some(row=>peers.has(row[0])&&String((JSON.parse(row[1]).staticByServer||{})[server]||'').replace(/^0+(?=\d)/,'')===next))return {ok:false,error:'static_id_unavailable'};
-      ids[server]=request.static_id;
-    }
-    else return { ok: false, error: 'invalid_static_id' };
-    stored.staticByServer = ids;
-    if (!writePrivacy_(db, owner, stored)) return { ok: false, error: 'not_initialized' };
+  const users=staticUsersRows_(db.getSheetByName('Users'));
+  const person=users.find(row=>row[3]===owner);
+  if(!person)return {ok:false,error:'unauthorized'};
+  const key=serverKey_(server),claimsPresent=staticColumnPresent_(db),claim=claimsPresent?staticClaims_(person)[key]:null;
+  if(!claimsPresent&&request.static_id!==undefined&&users.some(row=>row[7]))return {ok:false,error:'static_not_initialized'};
+  if(claim){
+    if(request.static_id!==undefined&&normalizeStaticId_(request.static_id)!==claim.id)return {ok:false,error:'static_id_locked'};
+    return {ok:true,static_id:claim.id};
   }
-  return { ok: true, static_id: ids[server] || null };
+  // Backward compatibility for unconfirmed legacy profiles only. The existing
+  // optional display format is retained until the user confirms a claim.
+  const stored=privacy_(db,owner),ids=Object.assign(Object.create(null),stored.staticByServer||{});
+  if(request.static_id!==undefined){
+    if(request.static_id===null)delete ids[server];
+    else if(typeof request.static_id==='string'&&/^\d{1,12}$/.test(request.static_id)){
+      const next=normalizeStaticId_(request.static_id);
+      if(!next)return {ok:false,error:'invalid_static_id'};
+      if(!staticAvailable_(db,users,person,key,next))return {ok:false,error:'static_id_unavailable'};
+      ids[server]=request.static_id;
+    }else return {ok:false,error:'invalid_static_id'};
+    stored.staticByServer=ids;
+    if(!writePrivacy_(db,owner,stored))return {ok:false,error:'not_initialized'};
+  }
+  return {ok:true,static_id:ids[server]||null};
 }
 
 function writePrivacy_(db, owner, stored) {
@@ -830,7 +1073,7 @@ function publicGoalImage_(db, users, log, request) {
   return imageRequest_(db, person[3], { action: 'image_get', id: photo.media_id });
 }
 
-function publicDirectory_(db, users, log, owner, request) {
+function publicDirectory_(db, users, log, owner, request, badgeProjection) {
   const days = { day: 1, week: 7, month: 30, all: null };
   const period = request.period || 'all';
   if (!Object.prototype.hasOwnProperty.call(days, period)) return { ok: false, error: 'invalid_period' };
@@ -840,9 +1083,15 @@ function publicDirectory_(db, users, log, owner, request) {
   if (ranking && !PUBLIC_METRICS.includes(metric)) return { ok: false, error: 'invalid_metric' };
   const offset = request.offset === undefined ? 0 : request.offset;
   if (!Number.isSafeInteger(offset) || offset < 0) return { ok: false, error: 'invalid_cursor' };
-  const directory = rows_(users, 5).filter(row => !hiddenQa_(row[0])).map(row => ({
-    nickname: JSON.parse(row[1]), server: JSON.parse(row[2]), owner: row[3], entities: new Map(),
+  const claimsPresent=staticColumnPresent_(db);
+  const directory = staticUsersRows_(users).filter(row => !hiddenQa_(row[0])).map(row => ({
+    nickname: JSON.parse(row[1]), server: JSON.parse(row[2]), owner: row[3], googleSubject: row[5], staticClaims:claimsPresent?staticClaims_(row):Object.create(null), entities: new Map(),
   })).filter(player => !serverFilter || player.server.toLowerCase() === serverFilter);
+  const properties = PropertiesService.getScriptProperties();
+  const ownerProfile = properties.getProperty('NEXORA_OWNER_PROFILE_ID');
+  const ownerSubject = properties.getProperty('NEXORA_OWNER_GOOGLE_SUBJECT_HASH');
+  const verifiedOwner = UUID.test(ownerProfile || '') && SECRET.test(ownerSubject || '');
+  const projection = new Map();
   const profileSheet = db.getSheetByName('PublicProfiles');
   const settings = new Map(profileSheet ? rows_(profileSheet, 2).map(row => [row[0], JSON.parse(row[1])]) : []);
   const lookup = new Map(directory
@@ -861,7 +1110,17 @@ function publicDirectory_(db, users, log, owner, request) {
       if (options[key] === true) stats[key] = totals[key].toString();
     }
     const summary = { nickname: player.nickname, server: player.server, self: owner === player.owner, stats };
-    const staticId = (options.staticByServer || {})[player.server];
+    // A valid linked Google subject and exact configured profile UUID are
+    // both required for this cosmetic owner label. They grant no privileges.
+    if (verifiedOwner && ownerProfile === player.owner && ownerSubject === player.googleSubject) summary.cosmetics = {owner: true};
+    if (UUID.test(player.owner || '') && SECRET.test(player.googleSubject || '')) projection.set(summary,{
+      profileId:player.owner.toLowerCase(),
+      ownerProfileId:summary.cosmetics&&summary.cosmetics.owner===true?player.owner:null,
+      ownerSubject:summary.cosmetics&&summary.cosmetics.owner===true?player.googleSubject:null,
+      style:normalizeIdentityStyle_(options.nicknameStyle)
+    });
+    const claim=player.staticClaims[serverKey_(player.server)];
+    const staticId = claim?claim.id:(options.staticByServer || {})[player.server];
     if (typeof staticId === 'string' && /^[0-9]{1,12}$/.test(staticId)) summary.static_id = staticId;
     if (!ranking) {
       summary.goals = publicGoals_(player.entities, options.goalProgress === true ? totals.available : null);
@@ -885,7 +1144,74 @@ function publicDirectory_(db, users, log, owner, request) {
     }
     return a.nickname.localeCompare(b.nickname);
   });
-  return { ok: true, players: players.slice(offset, offset + 50), more: offset + 50 < players.length };
+  const page = players.slice(offset, offset + 50);
+  if (badgeProjection) for (const summary of page) {
+    const data = projection.get(summary);
+    if (data) badgeProjection.push(Object.assign({summary},data));
+  }
+  return { ok: true, players: page, more: offset + 50 < players.length };
+}
+
+// Optional domain-separated, HTTPS-only server-to-server bridge. Only a
+// fresh, fully validated response from the approved endpoint grants supporter
+// cosmetics. Inactive bindings, revocation, malformed answers, or outages
+// leave normal names intact; no client ranks or cached entitlements.
+function badgeBridgeConfig_(){
+  try{
+    const properties=PropertiesService.getScriptProperties();
+    if(properties.getProperty('NEXORA_SUPPORTER_BADGES')!=='1')return null;
+    const key=properties.getProperty('NEXORA_AI_GRANT_KEY');
+    const endpoint=properties.getProperty('NEXORA_SUPPORTER_BADGES_ENDPOINT');
+    if(typeof key!=='string'||!SECRET.test(key)||typeof endpoint!=='string'||
+      !/^https:\/\/nexora-ai(?:-qa)?\.nexora-shikami\.workers\.dev\/supporters\/profile-badges$/.test(endpoint))return null;
+    return {key,endpoint};
+  }catch(_){return null;}
+}
+function sameBadgeBridge_(left,right){
+  return Boolean(left&&right&&left.key===right.key&&left.endpoint===right.endpoint);
+}
+function supporterTiers_(profileIds,config){
+  try{
+    if(!config||!sameBadgeBridge_(config,badgeBridgeConfig_()))return new Map();
+    const owners=Array.from(new Set(profileIds));
+    if(!owners.length||owners.length>50||owners.some(id=>typeof id!=='string'||!UUID.test(id)||id!==id.toLowerCase()))return new Map();
+    const body=JSON.stringify({owners});
+    const proof=['nexora-badges-v1',Math.floor(Date.now()/1000)+60,digest_(body)].join('.');
+    const mac=Utilities.computeHmacSha256Signature(proof,config.key,Utilities.Charset.UTF_8)
+      .map(byte=>('0'+(byte&255).toString(16)).slice(-2)).join('');
+    const reply=UrlFetchApp.fetch(config.endpoint,{
+      method:'post',contentType:'application/json',payload:body,followRedirects:false,muteHttpExceptions:true,timeoutSeconds:5,
+      headers:{Authorization:'Bearer '+proof+'.'+mac}
+    });
+    if(reply.getResponseCode()!==200||!sameBadgeBridge_(config,badgeBridgeConfig_()))return new Map();
+    const raw=reply.getContentText();
+    if(typeof raw!=='string'||raw.length>12000)return new Map();
+    const result=JSON.parse(raw);
+    if(!result||!Array.isArray(result.badges)||result.badges.length>owners.length)return new Map();
+    const ranks=new Set(['supporter','silver','gold','diamond','legendary']);
+    const known=new Set(owners),badges=new Map();
+    for(const item of result.badges){
+      if(!item||!known.has(item.owner)||badges.has(item.owner)||!ranks.has(item.tier))return new Map();
+      badges.set(item.owner,item.tier);
+    }
+    return badges;
+  }catch(_){return new Map();}
+}
+function decorateSupporterBadges_(projection){
+  // Projection includes private UUID/subject/style context; never serialize
+  // that object. Only the curated preset reaches a currently entitled name.
+  const tiers=supporterTiers_(projection.map(item=>item.profileId),badgeBridgeConfig_());
+  for(const item of projection){
+    const tier=tiers.get(item.profileId);
+    const owner=styleOwner_(item.ownerProfileId,item.ownerSubject);
+    const cosmetics={};
+    if(owner)cosmetics.owner=true;
+    if(tier)cosmetics.supporter=tier;
+    const style=normalizeIdentityStyle_(item.style);
+    if((owner||tier)&&style)cosmetics.style=style;
+    if(Object.keys(cosmetics).length)item.summary.cosmetics=cosmetics;
+    else delete item.summary.cosmetics;
+  }
 }
 
 // Decimal strings keep i64 fields, wider intermediate products and aggregates exact.

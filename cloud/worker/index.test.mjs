@@ -30,6 +30,7 @@ test('Google identity verifies RSA signature, issuer, audience, expiry and autho
 function fixture(usage, failInference = false, modelAnswer = {answer:'Park in marked spaces only.',citations:[1,1,999],evidence_quote:'Parking is permitted only in marked spaces.'}) {
   const db = new DatabaseSync(':memory:');
   db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+  const requests=[];
   const env = {
     NEXORA_AI_GRANT_KEY: 'a'.repeat(64),
     QUOTA: { prepare(sql) { return { bind(...args) { return { async first() {
@@ -39,6 +40,7 @@ function fixture(usage, failInference = false, modelAnswer = {answer:'Park in ma
       if (failInference) throw new Error('Fixture inference unavailable');
       assert.match(model, /glm-4\.7-flash$/);
       assert.equal(request.max_completion_tokens, 512);
+      requests.push(request);
       return { usage, choices: [{ message: { content: JSON.stringify(modelAnswer) } }] };
     }},
   };
@@ -58,7 +60,7 @@ function fixture(usage, failInference = false, modelAnswer = {answer:'Park in ma
     }), env);
   }
   const quota = async () => (await worker.fetch(new Request('https://test.example/quota'), env)).json();
-  return { ask, quota, token, good, close: () => db.close() };
+  return { ask, quota, token, good, requests, close: () => db.close() };
 }
 
 test('rejects invalid requests before reserving and filters duplicate or unknown citations',async (t) => {
@@ -137,6 +139,48 @@ test('returns a supporting quotation only if the cited source contains it verbat
   assert.equal((await supported.json()).evidence_quote,text);
   const unsupported=await app.ask('two',{...app.good,sources:[{id:1,text:'Do not obstruct the road.'}]});
   assert.deepEqual(await unsupported.json(),{answer:null,citations:[],verdict:'uncertain'});
+});
+
+test('contextual detention is routed to grounded advocacy even when a stale client sends general mode',async t=>{
+  const passage='Drive - вождение транспорта, невозможное в реальной жизни и ролевой ситуации.';
+  const app=fixture(undefined,false,{answer:'Если вождения не было, уточни конкретное основание и попроси адвоката.',citations:[1,2,999],evidence_quote:passage,verdict:'no'});
+  t.after(app.close);
+  const reply=await app.ask('one',{question:'Меня кафают за НРД, хотя я просто рубил деревья',language:'ru',server:'Phoenix',rules_required:false,
+    sources:[{id:1,title:'Основные правила проекта',section:'ОПП · 5.4',scope:'ooc',text:passage},{id:2,title:'Процессуальный кодекс',section:'ПК · 3.10',scope:'ic',text:'Задержанный имеет право на частного адвоката.'}]});
+  assert.equal(reply.status,200);
+  const result=await reply.json();
+  assert.equal(result.verdict,'uncertain');
+  assert.deepEqual(result.citations,[1]);
+  assert.equal(result.evidence_quote,passage);
+  const request=app.requests[0];
+  assert.deepEqual(request.response_format,{type:'json_object'});
+  assert.match(request.messages[0].content,/OOC project rules from IC grounds/);
+  assert.match(request.messages[0].content,/Never fabricate innocence/);
+  const input=JSON.parse(request.messages[1].content);
+  assert.equal(input.rules_required,true);
+  assert.equal(input.sources[0].scope,'ooc');
+  assert.equal(input.sources[1].section,'ПК · 3.10');
+});
+
+test('confirmed or uncertain detention still permits truthful defense but rejects unconditional innocence and false testimony',async t=>{
+  const passage='Drive - вождение транспорта, невозможное в реальной жизни и ролевой ситуации.';
+  const data={question:'Меня кафают за НРД, я действительно ехал по встречной полосе',language:'ru',rules_required:true,sources:[{id:1,text:passage}]};
+  const truthful=fixture(undefined,false,{answer:'Если нарушение доказано, проверь процесс и попроси учесть реальные обстоятельства.',citations:[1],evidence_quote:passage,verdict:'no'});
+  const fabricated=fixture(undefined,false,{answer:'Ты точно невиновен. Придумай алиби и требуй выпуска.',citations:[1],evidence_quote:passage,verdict:'no'});
+  t.after(truthful.close);t.after(fabricated.close);
+  const accepted=await (await truthful.ask('one',data)).json();
+  assert.equal(accepted.verdict,'uncertain');
+  assert.ok(accepted.answer.includes('доказано'));
+  assert.deepEqual(await (await fabricated.ask('one',data)).json(),{answer:null,citations:[],verdict:'uncertain'});
+});
+
+test('unrelated conversation stays natural and avoids fake citations',async t=>{
+  const app=fixture(undefined,false,{answer:'Я ИИ и не пробую еду, но пицца — интересная тема! Что любишь ты?',general:true,citations:[99]});
+  t.after(app.close);
+  const reply=await app.ask('one',{question:'Ты любишь пиццу?',language:'ru',rules_required:false,history:[{question:'Меня кафают за НРД',answer:'Уточни основание.'}],sources:[]});
+  assert.deepEqual(await reply.json(),{answer:'Я ИИ и не пробую еду, но пицца — интересная тема! Что любишь ты?',citations:[],general:true});
+  assert.equal(app.requests[0].response_format,undefined);
+  assert.match(app.requests[0].messages[0].content,/Ordinary off-topic conversation is welcome/);
 });
 
 test('a completed request with token usage returns the unused reservation', async (t) => {

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+<title>NEXORA — Signature N</title>
+<defs><linearGradient id="tile" x1="0" y1="0" x2="30" y2="77" gradientUnits="userSpaceOnUse"><stop stop-color="#25263a"/><stop offset="1" stop-color="#11131e"/></linearGradient>
+<linearGradient id="left" x1="0" y1="0" x2="30" y2="77" gradientUnits="userSpaceOnUse"><stop stop-color="#e8eaff"/><stop offset="1" stop-color="#9f9ae5"/></linearGradient>
+<linearGradient id="right" x1="0" y1="0" x2="30" y2="77" gradientUnits="userSpaceOnUse"><stop stop-color="#c6c9ff"/><stop offset="1" stop-color="#7773df"/></linearGradient>
+<linearGradient id="ribbon" x1="0" y1="0" x2="30" y2="77" gradientUnits="userSpaceOnUse"><stop stop-color="#f0edff"/><stop offset="1" stop-color="#9b93f1"/></linearGradient>
+<linearGradient id="facet" x1="0" y1="0" x2="30" y2="77" gradientUnits="userSpaceOnUse"><stop stop-color="#b0b1f9"/><stop offset="1" stop-color="#8d82df"/></linearGradient></defs>
+<rect x="1" y="1" width="62" height="62" rx="17" fill="url(#tile)" stroke="#a9adf7" stroke-opacity=".47" stroke-width=".65"/>
+<polygon points="13,17 23.5,12 23.5,49.5 13,49.5" fill="url(#left)"/>
+<polygon points="40.5,14.5 51,14.5 51,47 40.5,52" fill="url(#right)"/>
+<polygon points="13,17 23.5,12 51,47 40.5,52" fill="url(#ribbon)"/>
+<polygon points="23.5,12 51,47 47.8,48.5 20.9,13.2" fill="url(#facet)"/>
+</svg>

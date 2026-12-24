@@ -1,3 +1,7 @@
+import {profileBadges} from './supporters-badges.mjs';
+import {publicSupportProviders,providerWebhook} from './supporters-providers.mjs';
+import {manualSupportReconciliation} from './supporters-reconcile.mjs';
+import {supportersAdmin} from './supporters-admin.mjs';
 const CURRENCIES=new Set(['USD','EUR','UAH','KZT']);
 const DEFAULT_TIERS=[{name:'Supporter',cents:100},{name:'Silver Supporter',cents:500},{name:'Gold Supporter',cents:1000},{name:'Diamond Supporter',cents:2500},{name:'Legendary Supporter',cents:5000}];
 const encoder=new TextEncoder();
@@ -43,10 +47,6 @@ async function matchesSecret(value,secret){
 
 async function body(request){
   const text=await request.text();if(text.length>12000)throw Error('invalid body');return JSON.parse(text);
-}
-
-async function audit(db,action,subject){
-  await db.prepare('INSERT INTO support_audit VALUES(?,?,?,?)').bind(crypto.randomUUID(),action,subject,now()).run();
 }
 
 async function tiers(db){
@@ -134,27 +134,16 @@ export async function supporters(request,env){
   const url=new URL(request.url),path=url.pathname;
   if(path==='/supporters'&&request.method==='GET'){
     if(!env.SUPPORTERS)return reply({configured:false,providers:[],leaders:[],recent:[],count:null});
-    return reply({configured:true,providers:[],...(await hall(env.SUPPORTERS,0,url.searchParams.get('period')))});
+    return reply({configured:true,providers:await publicSupportProviders(env),...(await hall(env.SUPPORTERS,0,url.searchParams.get('period')))});
   }
+  if(path.startsWith('/supporters/webhook/'))return providerWebhook(request,env);
+  if(path==='/supporters/admin/reconcile-payment'||path==='/supporters/admin/reconcile-refund')return manualSupportReconciliation(request,env,{matchesSecret,historicalRate,convertMinor});
+  if(path==='/supporters/profile-badges')return profileBadges(request,env,{tiers,convertMinor});
+  if(path.startsWith('/supporters/admin/'))return supportersAdmin(request,env,{matchesSecret,tiers});
   if(!env.SUPPORTERS)return reply({error:'unconfigured'},503);
   if(!await matchesSecret(request.headers.get('authorization')?.replace(/^Bearer /,''),env.SUPPORTERS_ADMIN_KEY))return reply({error:'unauthorized'},401);
   const db=env.SUPPORTERS;
   try{
-    if(path==='/supporters/admin/ledger'&&request.method==='GET'){
-      const payments=await db.prepare('SELECT p.*,i.participant,i.nickname,i.anonymous,i.hide_amount FROM support_payments p JOIN support_intents i ON i.id=p.intent ORDER BY p.paid_at DESC LIMIT 1000').all();
-      const refunds=await db.prepare('SELECT * FROM support_refunds ORDER BY refunded_at DESC LIMIT 1000').all();
-      const events=await db.prepare('SELECT * FROM support_audit ORDER BY created_at DESC LIMIT 1000').all();
-      return reply({payments:payments.results,refunds:refunds.results,audit:events.results,tiers:await tiers(db)});
-    }
-    if(path==='/supporters/admin/tiers'&&request.method==='POST'){
-      const data=await body(request);
-      if(!Array.isArray(data)||data.length!==5||data.some((level,index)=>!nickname(level.name)||!integer(level.cents,1,10000000)||(index>0&&level.cents<=data[index-1].cents)))return reply({error:'invalid_tiers'},400);
-      await db.prepare("INSERT INTO support_config VALUES('tiers',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify(data)).run();await audit(db,'tiers','supporters');return reply({ok:true});
-    }
-    if(path==='/supporters/admin/moderate'&&request.method==='POST'){
-      const data=await body(request);if(!identity(data.participant)||!nickname(data.nickname)||typeof data.hidden!=='boolean')return reply({error:'invalid_request'},400);
-      await db.prepare('INSERT INTO support_moderation VALUES(?,?,?) ON CONFLICT(participant) DO UPDATE SET nickname=excluded.nickname,hidden=excluded.hidden').bind(data.participant,data.nickname,+data.hidden).run();await audit(db,'moderate',data.participant);return reply({ok:true});
-    }
     if(env.SUPPORTERS_TEST_MODE!=='1')return reply({error:'disabled'},403);
     if(path==='/supporters/test/hall'&&request.method==='GET')return reply(await hall(db,1,url.searchParams.get('period')));
     if(request.method!=='POST')return reply({error:'not_found'},404);

@@ -18,8 +18,30 @@ static LIBRARY_OPEN:Mutex<()>=Mutex::new(());
 static CORPUS_IMPORT: Mutex<()> = Mutex::new(());
 static CATALOG_REFRESH:Mutex<()>=Mutex::new(());
 const CORPUS_LIMIT:u64=64_000_000;
-const BUILTIN_CORPUS:&[u8]=include_bytes!(concat!(env!("OUT_DIR"),"/legal-corpus.json"));
-static CORPUS_ID:std::sync::OnceLock<String>=std::sync::OnceLock::new();
+const BUILTIN_CORPUS_GZIP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/legal-corpus.json.gz"));
+const BUILTIN_CORPUS_SHA256: &str = env!("NEXORA_LEGAL_CORPUS_SHA256");
+const BUILTIN_CORPUS_ID: &str = concat!("builtin:", env!("NEXORA_LEGAL_CORPUS_SHA256"));
+
+/// Accept only a complete single gzip member, bounded by the existing
+/// raw-catalogue cap, verified against the original bytes' build-time SHA-256.
+fn decode_builtin_corpus(compressed: &[u8], expected_sha256: &str, limit: u64) -> Result<Vec<u8>> {
+    use flate2::bufread::GzDecoder;
+    use sha2::{Digest, Sha256};
+    if compressed.is_empty() || limit > CORPUS_LIMIT {
+        return Err("Некорректный встроенный каталог правил".into());
+    }
+    let mut decoder = GzDecoder::new(compressed);
+    let mut raw = Vec::new();
+    decoder.by_ref().take(limit + 1).read_to_end(&mut raw)
+        .map_err(|_| "Повреждён встроенный каталог правил".to_owned())?;
+    if raw.is_empty() || raw.len() as u64 > limit || !decoder.get_ref().is_empty() {
+        return Err("Некорректный размер или формат встроенного каталога правил".into());
+    }
+    if format!("{:x}", Sha256::digest(&raw)) != expected_sha256 {
+        return Err("Контрольная сумма встроенного каталога правил не совпадает".into());
+    }
+    Ok(raw)
+}
 
 const SOURCES: &[(&str, &str, &str)] = &[
     (
@@ -134,10 +156,13 @@ pub fn connect(path: &Path) -> Result<Connection> {
         import_corpus_file(&mut db,&seed)?;
     } else if path.with_file_name("legal-corpus.json").is_file() {
         import_corpus_file(&mut db,&path.with_file_name("legal-corpus.json"))?;
-    } else if !BUILTIN_CORPUS.is_empty(){
-        use sha2::{Digest,Sha256};
-        let stamp=CORPUS_ID.get_or_init(||format!("builtin:{:x}",Sha256::digest(BUILTIN_CORPUS)));
-        import_corpus_bytes(&mut db,BUILTIN_CORPUS,stamp)?;
+    } else if !BUILTIN_CORPUS_GZIP.is_empty() && !corpus_loaded(&db, BUILTIN_CORPUS_ID)? {
+        // The original digest/stamp is unchanged, so existing imported
+        // catalogues need no re-import. LIBRARY_OPEN serializes this path.
+        // Release the temporary decompressed bytes after a successful import
+        // rather than permanently adding tens of MB to the resident process.
+        let raw = decode_builtin_corpus(BUILTIN_CORPUS_GZIP, BUILTIN_CORPUS_SHA256, CORPUS_LIMIT)?;
+        import_corpus_bytes(&mut db, &raw, BUILTIN_CORPUS_ID)?;
     }
     Ok(db)
 }
@@ -526,20 +551,36 @@ pub(super) fn split_article_tokens(query:&str)->String {
 }
 
 pub(super) fn article_reference(query: &str) -> Option<(&'static str, String)> {
-    let lower = query.to_lowercase();
     let separated=split_article_tokens(query);
     let words: Vec<_> = separated.split(|c: char| !c.is_alphanumeric() && c != '.').filter(|s| !s.is_empty()).collect();
-    let title = if words.contains(&"дк") || lower.contains("дорожный кодекс") { "Дорожный кодекс" }
-        else if words.contains(&"ук") || lower.contains("уголовный кодекс") { "Уголовный кодекс" }
-        else if words.contains(&"пк") || lower.contains("процессуальный кодекс") { "Процессуальный кодекс" }
-        else if words.contains(&"гк") || lower.contains("гражданский кодекс") { "Гражданский кодекс" }
-        else if words.iter().any(|word|matches!(*word,"акшs"|"акшс"|"ак")) || lower.contains("административный кодекс") { "Административный кодекс штата San Andreas" }
-        else if words.iter().any(|word|matches!(*word,"ткшs"|"ткшс"|"тк")) || lower.contains("трудовой кодекс") { "Трудовой кодекс Штата San Andreas" }
-        else if words.iter().any(|word|matches!(*word,"скшs"|"скшс")) || lower.contains("судебный кодекс") { "Судебный Кодекс Штата San Andreas" }
-        else if words.contains(&"кэсп") || lower.contains("кодекс этики") { "Кодекс этики и служебного поведения Штата San Andreas" }
-        else { return None; };
-    let number = words.iter().find_map(|word| article_number(word))?;
-    Some((title, number.into()))
+    // Prefer a number next to the named code over incidental numbers in the
+    // situation (e.g. "30 минут держат по 2.2 ДК"). Reject ambiguous references.
+    let mut candidates = Vec::new();
+    for (i, word) in words.iter().enumerate() {
+        let next = words.get(i + 1).copied().unwrap_or("");
+        let full = next.starts_with("кодекс");
+        let (title, anchor) = if *word == "дк" || full && word.starts_with("дорожн") { ("Дорожный кодекс", i) }
+            else if *word == "ук" || full && word.starts_with("уголовн") { ("Уголовный кодекс", i) }
+            else if *word == "пк" || full && word.starts_with("процессуальн") { ("Процессуальный кодекс", i) }
+            else if *word == "гк" || full && word.starts_with("гражданск") { ("Гражданский кодекс", i) }
+            else if matches!(*word,"акшs"|"акшс"|"ак") || full && word.starts_with("административн") { ("Административный кодекс штата San Andreas", i) }
+            else if matches!(*word,"ткшs"|"ткшс"|"тк") || full && word.starts_with("трудов") { ("Трудовой кодекс Штата San Andreas", i) }
+            else if matches!(*word,"скшs"|"скшс") || full && word.starts_with("судебн") { ("Судебный Кодекс Штата San Andreas", i) }
+            else if *word == "кэсп" || *word == "кодекс" && next.starts_with("этик") { ("Кодекс этики и служебного поведения Штата San Andreas", i) }
+            else { continue; };
+        let last = if full || *word == "кодекс" && next.starts_with("этик") { i + 1 } else { i };
+        for (j, number) in words.iter().enumerate().filter_map(|(j,word)|article_number(word).map(|number|(j,number))) {
+            let (dist,between) = if j<anchor { (anchor-j,&words[j+1..anchor]) }
+                else if j>last {(j-last,&words[last+1..j])} else {continue;};
+            if dist<=5 && between.iter().all(|word|matches!(*word,"ст"|"ст."|"статья"|"статье"|"статью"|"статьи"|"номер"|"пункт"|"что"|"это"|"такое"|"штата"|"san"|"andreas")){
+                candidates.push((dist,title,number));
+            }
+        }
+    }
+    candidates.sort_unstable();
+    let (_,title,number)=*candidates.first()?;
+    if candidates.iter().any(|(dist,other_title,other_number)|*dist==candidates[0].0&&(*other_title!=title||*other_number!=number)){return None;}
+    Some((title,number.into()))
 }
 
 pub(super) fn normalize_query(query: &str) -> String {
@@ -550,12 +591,83 @@ pub(super) fn normalize_query(query: &str) -> String {
     if lower.split(|c:char| !c.is_alphanumeric()).any(|word| matches!(word,"нрп"|"nrp"|"nonrp"|"нонрп")) {
         lower.push_str(" nonRP non RP non-roleplay");
     }
-    if lower.contains("госник") {lower.push_str(" сотрудник правоохранительных органов");}
-    if lower.contains("кафа")||lower.contains("кафн") {lower.push_str(" задержание задерживать");}
-    if lower.contains("рубил")||lower.contains("лесоруб") {lower.push_str(" рубка лес дерево древесина работа лесоруба");}
+    if lower.contains("госник")||lower.contains("полиц")||lower.contains("правоохран") {lower.push_str(" сотрудник правоохранительных органов");}
+    if lower.contains("кафа")||lower.contains("кафн")||lower.contains("наручник") {lower.push_str(" задержание задерживать");}
+    if lower.contains("рубил")||lower.contains("лесоруб")||lower.contains("дерев") {lower.push_str(" рубка лес дерево древесина работа лесоруба");}
     if lower.contains("остановил")||lower.contains("остановка") {lower.push_str(" остановка транспортного средства проверка документов основание полиция");}
     if lower.contains("жалоб")||lower.contains("пожаловат") {lower.push_str(" жалоба обжалование прокуратура доказательства сотрудник");}
     lower.chars().take(1500).collect()
+}
+
+/// A trusted phrase lookup is a second retrieval lane, not a rule-number
+/// shortcut. Phrases are chosen by the assistant, and all records remain
+/// scoped to the user's selected server (IC) or common project rules (OOC).
+fn search_phrase(db:&Connection,server:&str,phrase:&str,title:&str,common:bool,limit:usize)->Result<Vec<Match>> {
+    let fts=format!("\"{phrase}\"");
+    let mut stmt=db.prepare("SELECT d.id,d.server,d.title,d.section,d.source,
+        snippet(legal_fts,2,'','',' … ',32),d.favorite FROM legal_fts JOIN documents d ON legal_fts.rowid=d.id
+        WHERE legal_fts MATCH ?1 AND d.retired=0 AND d.server=?2 AND d.title=?3
+        ORDER BY bm25(legal_fts,1,1,1),d.id LIMIT ?4").map_err(err)?;
+    let rows=stmt.query_map(params![fts,if common{""}else{server},title,limit],row).map_err(err)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)
+}
+
+pub(super) fn is_nrd(query:&str)->bool {
+    let lower=query.to_lowercase();
+    lower.split(|ch:char|!ch.is_alphanumeric()).any(|word|matches!(word,"нрд"|"nrd"))||
+        ["nonrp drive","nonrp driving","non-rp drive","non rp drive","нонрп драйв","нон рп драйв"].iter().any(|phrase|lower.contains(phrase))
+}
+
+/// Retrieve a specific accusation before generic contextual/procedural hits.
+/// No article numbers are fixed to any particular server.
+pub(super) fn assistant_sources(db:&Connection,server:&str,query:&str,detention:bool,limit:usize)->Result<Vec<Match>> {
+    let mut result=Vec::new();
+    let mut add=|items:Vec<Match>|{
+        for item in items {
+            if result.len()<limit && !result.iter().any(|existing:&Match|existing.id==item.id){result.push(item);}
+        }
+    };
+    let reference=article_reference(query);
+    let mut charge_found=false;
+    if let Some((title,number))=&reference {
+        // The public search supports chapter expansion, but the assistant
+        // never treats 2.2.1 as the explicitly requested article 2.2.
+        let exact:Vec<Match>=search(db,server,query,false,limit)?.into_iter().filter(|item|item.title==*title&&item.section.trim_end_matches('.').rsplit(" · ").next()==Some(number.as_str())).collect();
+        charge_found=!exact.is_empty();
+        add(exact);
+    }
+    if is_nrd(query){
+        // "Drive - вождение" is an actual semantic phrase in the imported
+        // OOC corpus; unlike "nonRP drive" it finds the definition, not a
+        // penalty multiplier or an unrelated event example.
+        let definition=search_phrase(db,server,"drive вождение","Основные правила проекта",true,1)?;
+        charge_found|=!definition.is_empty();
+        add(definition);
+        if !charge_found {
+            let definition=search_phrase(db,server,"вождение транспорта","Основные правила проекта",true,1)?;
+            charge_found|=!definition.is_empty();
+            add(definition);
+        }
+    } else if normalize_query(query).contains("non-roleplay") {
+        let definition=search_phrase(db,server,"поведение персонажа","Основные правила проекта",true,1)?;
+        charge_found|=!definition.is_empty();
+        add(definition);
+    }
+    if detention&&!server.is_empty(){
+        for phrase in ["основания задержания","права задержанного","право на обжалование"]{
+            add(search_phrase(db,server,phrase,"Процессуальный кодекс",false,1)?);
+        }
+    }
+    let context_query=if let Some((_,number))=reference {
+        split_article_tokens(query).split_whitespace().filter(|word|{
+            let word=word.trim_matches(|ch:char|!ch.is_alphanumeric()&&ch!='.').trim_end_matches('.');
+            word!=number.as_str()&&!matches!(word,"ук"|"дк"|"пк"|"гк"|"ак"|"акшс"|"акшs"|"тк"|"ткшс"|"ткшs"|"скшс"|"скшs"|"кэсп")
+        }).collect::<Vec<_>>().join(" ")
+    }else{query.to_owned()};
+    // A clearly identified charge plus procedure is sufficient to assess the
+    // reported incident. Do not pad it with unrelated OOC event examples.
+    if !detention||!charge_found {add(search(db,server,&context_query,false,limit)?);}
+    Ok(result)
 }
 
 pub fn search(
@@ -624,9 +736,10 @@ fn search_scoped(db:&Connection,server:&str,query:&str,favorites:bool,limit:usiz
         snippet(legal_fts,2,'','',' … ',32),d.favorite FROM legal_fts JOIN documents d ON legal_fts.rowid=d.id
         WHERE legal_fts MATCH ?1 AND d.retired=0 AND (d.server='' OR d.server=?2) AND (?3=0 OR d.favorite=1)
         AND (?5=0 OR (?5=1 AND d.server='') OR (?5=2 AND d.server=?2)) AND (?6='' OR d.title=?6)
-        ORDER BY bm25(legal_fts,5,8,1),d.server<>?2,d.id LIMIT ?4 OFFSET ?7").map_err(err)?;
+        ORDER BY CASE WHEN ?8=1 AND d.server='' AND d.title='Основные правила проекта' AND lower(d.text) LIKE '%drive%вождение транспорта%' THEN 0 ELSE 1 END,
+        bm25(legal_fts,5,8,1),d.server<>?2,d.id LIMIT ?4 OFFSET ?7").map_err(err)?;
     let rows = statement
-        .query_map(params![terms.join(" OR "), server, favorites, limit,scope,title,offset], row)
+        .query_map(params![terms.join(" OR "), server, favorites, limit,scope,title,offset,is_nrd(query)], row)
         .map_err(err)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)
 }
@@ -750,6 +863,51 @@ pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) ->
 
 #[cfg(test)]
 #[test]
+fn compressed_catalogue_round_trip_rejects_corruption_and_limits() -> Result<()> {
+    use flate2::{write::GzEncoder, Compression};
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
+    let raw = "Правила Phoenix · исходный JSON без изменений".as_bytes();
+    let expected = format!("{:x}", Sha256::digest(raw));
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(raw).map_err(err)?;
+    let gzip = encoder.finish().map_err(err)?;
+    assert_eq!(decode_builtin_corpus(&gzip, &expected, raw.len() as u64)?, raw);
+    assert!(decode_builtin_corpus(&gzip, &expected, raw.len() as u64 - 1).is_err());
+    assert!(decode_builtin_corpus(&gzip, "wrong-digest", CORPUS_LIMIT).is_err());
+    assert!(decode_builtin_corpus(&gzip[..gzip.len() - 2], &expected, CORPUS_LIMIT).is_err());
+    let mut corrupted = gzip.clone();
+    let crc = corrupted.len() - 8;
+    corrupted[crc] ^= 1;
+    assert!(decode_builtin_corpus(&corrupted, &expected, CORPUS_LIMIT).is_err());
+    let mut trailing = gzip.clone();
+    trailing.extend_from_slice(b"trailing");
+    assert!(decode_builtin_corpus(&trailing, &expected, CORPUS_LIMIT).is_err());
+    let mut members = gzip.clone();
+    members.extend_from_slice(&gzip);
+    assert!(decode_builtin_corpus(&members, &expected, CORPUS_LIMIT).is_err());
+    assert!(decode_builtin_corpus(&[], &expected, CORPUS_LIMIT).is_err());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn embedded_catalogue_uses_unchanged_raw_digest() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    if BUILTIN_CORPUS_GZIP.is_empty() {
+        assert!(BUILTIN_CORPUS_SHA256.is_empty());
+    } else {
+        let raw = decode_builtin_corpus(BUILTIN_CORPUS_GZIP, BUILTIN_CORPUS_SHA256, CORPUS_LIMIT)?;
+        assert_eq!(BUILTIN_CORPUS_ID, format!("builtin:{:x}", Sha256::digest(&raw)));
+        let corpus: Corpus = serde_json::from_slice(&raw).map_err(err)?;
+        assert!(!corpus.packs.is_empty());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
 fn forum_reader_extracts_first_post_and_rejects_interstitials() -> Result<()> {
     let source = SOURCES[0].2;
     let html = r#"<h1 class="p-title-value">Rules fixture</h1>
@@ -819,6 +977,43 @@ fn index_preserves_history_and_server_boundaries() -> Result<()> {
     let _ = std::fs::remove_file(path.join("legal-library.sqlite3"));
     let _ = std::fs::remove_dir(path);
     result
+}
+
+#[cfg(test)]
+#[test]
+fn contextual_search_prioritizes_the_charge_and_scoped_procedure()->Result<()> {
+    let db=Connection::open_in_memory().map_err(err)?;
+    db.execute_batch("CREATE TABLE documents(id INTEGER PRIMARY KEY,server TEXT NOT NULL,title TEXT NOT NULL,section TEXT NOT NULL,source TEXT NOT NULL,text TEXT NOT NULL,favorite INTEGER NOT NULL DEFAULT 0,retired INTEGER NOT NULL DEFAULT 0);
+        CREATE VIRTUAL TABLE legal_fts USING fts5(title,section,text,content='documents',content_rowid='id');").map_err(err)?;
+    let entries=[
+        ("","Основные правила проекта","ОПП · 1.6","Пример nonRP drive при погоне."),
+        ("","Основные правила проекта","ОПП · 5.4","NonRP.\n\nDrive - вождение транспорта, невозможное в реальной жизни и ролевой ситуации."),
+        ("Phoenix","Процессуальный кодекс","ПК · 3.1","Основания задержания\n\nТестовые основания задержания."),
+        ("Phoenix","Процессуальный кодекс","ПК · 3.10","Права задержанного и арестованного\n\nПраво на адвоката."),
+        ("Phoenix","Процессуальный кодекс","ПК · 12.1","Право на обжалование действий при задержании."),
+        ("Denver","Процессуальный кодекс","ПК · 3.1","Основания задержания\n\nДругая редакция другого сервера."),
+        ("Phoenix","Дорожный кодекс","ДК · 2.2","Бронированный автомобиль — это транспортное средство."),
+        ("Denver","Дорожный кодекс","ДК · 2.2","Текст другого сервера."),
+        ("Phoenix","Дорожный кодекс","ДК · 9.9.1","Подпункт, не точная статья."),
+    ];
+    for (server,title,section,text) in entries {
+        db.execute("INSERT INTO documents(server,title,section,source,text) VALUES(?,?,?,?,?)",params![server,title,section,SOURCES[0].2,text]).map_err(err)?;
+    }
+    db.execute("INSERT INTO legal_fts(legal_fts) VALUES('rebuild')",[]).map_err(err)?;
+    let results=assistant_sources(&db,"Phoenix","Меня кафают за НРД, хотя я просто рубил деревья",true,5)?;
+    assert_eq!(results[0].section,"ОПП · 5.4");
+    assert!(results.iter().any(|item|item.section=="ПК · 3.1"&&item.server=="Phoenix"));
+    assert!(results.iter().any(|item|item.section=="ПК · 3.10"&&item.server=="Phoenix"));
+    assert!(results.iter().all(|item|item.server.is_empty()||item.server=="Phoenix"));
+    assert_eq!(search(&db,"Phoenix","НРД",false,5)?[0].section,"ОПП · 5.4");
+    let explicit=assistant_sources(&db,"Phoenix","30 минут кафают за 2.2 ДК, хотя я рубил деревья",true,5)?;
+    assert_eq!((&explicit[0].server[..],&explicit[0].section[..]),("Phoenix","ДК · 2.2"));
+    let missing=assistant_sources(&db,"Phoenix","Меня кафают за 9.9 ДК",true,5)?;
+    assert!(!missing.iter().any(|item|item.section=="ДК · 9.9"));
+    assert_eq!(article_reference("30 минут за 2.2 ДК"),Some(("Дорожный кодекс","2.2".into())));
+    assert_eq!(article_reference("Статья 2.2 дорожного кодекса"),Some(("Дорожный кодекс","2.2".into())));
+    assert_eq!(article_reference("ДК 2.2 и УК 5.5"),None);
+    Ok(())
 }
 
 #[cfg(test)]

@@ -77,7 +77,7 @@ try {
     }
     Copy-Item "target/$Target/release/update.exe" $updater -Force
     Copy-Item $updater $recovery -Force
-    python -c 'import sys; from pathlib import Path; corpus=Path(sys.argv[1]).read_bytes(); executable=Path(sys.argv[2]).read_bytes(); assert corpus and corpus in executable, "Offline legal catalogue is missing from Nexora.exe"' $env:NEXORA_LEGAL_CORPUS $app
+    python packaging/verify-legal-corpus.py $env:NEXORA_LEGAL_CORPUS $app "target/$Target/release/build"
     if ($LASTEXITCODE -ne 0) { throw 'Проверка встроенного каталога правил завершилась ошибкой.' }
     $version = (Get-Content ui/package.json -Raw | ConvertFrom-Json).version
     if ($version -notmatch '^([0-9]+\.[0-9]+\.[0-9]+)(?:-[0-9A-Za-z.-]+)?$') { throw 'Некорректная версия релиза.' }
