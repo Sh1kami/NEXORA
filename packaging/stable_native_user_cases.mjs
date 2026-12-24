@@ -174,10 +174,43 @@ try{
     assert.ok(catalog.titles.some(item=>item.server===''&&item.title==='Основные правила проекта'));
     const chapter=await command('legal',{name:'search',data:{query:'дк 1',scope:'ic'}});
     assert.ok(chapter.some(item=>item.section==='ДК · 1.1')&&chapter.some(item=>item.section==='ДК · 1.2'));
+    // The pinned Phoenix archive has exactly one ДК 2.2, a definition of
+    // an armored vehicle, not an independent ground for detention. It cannot
+    // establish all facts of the reported incident. A bare citation is a
+    // separate extractive lookup, not a situational verdict.
+    const lookup=await command('assistant',{name:'ask',data:{provider:'local',question:'ДК 2.2'}});
+    assert.equal(lookup.reference,true);
+    assert.equal(lookup.sources.length,1);
+    assert.equal(lookup.sources[0].server,'Phoenix');
+    assert.equal(lookup.sources[0].title,'Дорожный кодекс');
+    assert.equal(lookup.sources[0].section,'ДК · 2.2');
+    assert.match(lookup.answer,/Бронированный автомобиль/u);
+    assert.ok(lookup.verdict==null);
     const exact=await command('assistant',{name:'ask',data:{provider:'local',question:'Может ли госник кафать по ДК 2.2, если я рубил дерево?'}});
-    assert.equal(exact.verdict,'no');assert.ok(exact.sources.some(item=>item.section==='ДК · 2.2'));
+    assert.equal(exact.verdict,'uncertain');
+    assert.equal(exact.definition,true);
+    assert.notEqual(exact.reference,true);
+    assert.equal(exact.evidenceQuote,lookup.answer);
+    assert.match(exact.answer,/не самостоятельное основание задержания/u);
+    assert.match(exact.guidance,/основани[ея] задержания/u);
+    assert.ok(exact.sources.some(item=>item.server==='Phoenix'&&item.title==='Дорожный кодекс'&&item.section==='ДК · 2.2'));
+    assert.ok(exact.sources.every(item=>item.server===''||item.server==='Phoenix'));
+    // Real user's contextual NRD question, without article number. The
+    // archived common rule speaks about unrealistic driving, not forestry.
+    const contextual=await command('assistant',{name:'ask',data:{provider:'local',question:'Меня кафают за НРД, хотя я просто рубил деревья'}});
+    assert.equal(contextual.verdict,'uncertain');
+    assert.ok(contextual.missingReference==null);
+    assert.match(contextual.answer,/OOC/u);
+    assert.match(contextual.answer,/неправдоподобному вождению/u);
+    assert.match(contextual.evidenceQuote,/Drive\s*[-–—]\s*вождение/iu);
+    assert.ok(contextual.sources.some(item=>item.server===''&&item.title==='Основные правила проекта'));
+    assert.ok(contextual.sources.every(item=>item.server===''||item.server==='Phoenix'));
     const unknown=await command('assistant',{name:'ask',data:{provider:'local',question:'Меня кафают по 1.12 УК за то, что я рубил дерево'}});
-    assert.equal(unknown.verdict,'uncertain');assert.ok(unknown.missingReference);
+    assert.equal(unknown.verdict,'uncertain');
+    assert.equal(unknown.missingReference,'Уголовный кодекс 1.12');
+    assert.match(unknown.guidance,/основани[ея] задержания/u);
+    assert.ok(unknown.evidenceQuote==null);
+    assert.ok(!unknown.sources.some(item=>item.server==='Phoenix'&&item.title==='Уголовный кодекс'&&item.section.endsWith(' · 1.12')));
     await assert.rejects(command('assistant',{name:'ask',data:{provider:'cloud',consent:true,question:'Что такое НРП?'}}));
     checks.offlineRules=true;checks.exactArticleAndUncertainty=true;checks.cloudAiRejected=true;
   }else if(mode==='resources-admin'){
