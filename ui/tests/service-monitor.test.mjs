@@ -1,22 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServiceMonitor,SERVICE_INTERVAL_MS,SERVICE_STALE_MS} from '../src/service-monitor.ts';
-import {windowOpacity,systemBackdropEnabled,backdropStrength,startupBackdropStrength,DEFAULT_MAIN_WINDOW_OPACITY} from '../src/appearance.ts';
+import {windowOpacity,systemBackdropEnabled,backdropStrength,startupBackdropStrength,preferredBackdropStrength,DEFAULT_MAIN_WINDOW_OPACITY,DEFAULT_MAIN_BACKDROP_STRENGTH} from '../src/appearance.ts';
 const flush=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
 
 test('default glass is translucent but explicit opacity/blur and auxiliary choices remain authoritative',()=>{
-  assert.equal(DEFAULT_MAIN_WINDOW_OPACITY,70);
-  assert.equal(windowOpacity({},true),70);
+  assert.equal(DEFAULT_MAIN_WINDOW_OPACITY,85);
+  assert.equal(DEFAULT_MAIN_BACKDROP_STRENGTH,15);
+  assert.equal(windowOpacity({},true),85);
   assert.equal(windowOpacity({ui_window_opacity:'60'},true),60);
-  assert.equal(startupBackdropStrength({}),40);
+  assert.equal(startupBackdropStrength({}),15);
   assert.equal(startupBackdropStrength({ui_glass_system_blur:'0'}),0);
   assert.equal(startupBackdropStrength({ui_window_opacity:'100'}),0);
   assert.equal(startupBackdropStrength({ui_glass_system_blur:'1',ui_backdrop_strength:'63'}),63);
-  assert.equal(systemBackdropEnabled({},true),false);
-  assert.equal(backdropStrength({},true),0);
-  assert.equal(systemBackdropEnabled({ui_glass_system_blur:''},true),false);
+  assert.equal(systemBackdropEnabled({},true),true);
+  assert.equal(backdropStrength({},true),15);
+  assert.equal(systemBackdropEnabled({ui_glass_system_blur:''},true),true);
+  assert.equal(systemBackdropEnabled({ui_glass_system_blur:'0'},true),false);
+  assert.equal(preferredBackdropStrength({ui_glass_system_blur:'0'},true),15);
   assert.equal(systemBackdropEnabled({ui_glass_system_blur:'1'},true),true);
-  assert.equal(backdropStrength({ui_glass_system_blur:'1'},true),45);
+  assert.equal(backdropStrength({ui_glass_system_blur:'1'},true),15);
   assert.equal(windowOpacity({ui_window_opacity:'100'},true),100);
   assert.equal(windowOpacity({ui_window_opacity:'74'},true),74);
   assert.equal(backdropStrength({ui_window_opacity:'100',ui_glass_system_blur:'1'},true),0);
@@ -25,6 +28,10 @@ test('default glass is translucent but explicit opacity/blur and auxiliary choic
   assert.equal(backdropStrength({ui_window_opacity:'65',ui_glass_system_blur:'1',ui_backdrop_strength:'88'},true),88);
   assert.equal(windowOpacity({},false),100);
   assert.equal(backdropStrength({},false),0);
+  assert.equal(backdropStrength({ui_glass_system_blur:'1'},false),45);
+  assert.equal(windowOpacity({ui_window_opacity:'70'},true),70);
+  assert.equal(backdropStrength({ui_window_opacity:'70',ui_glass_system_blur:'0',ui_backdrop_strength:'45'},true),0);
+  assert.equal(preferredBackdropStrength({ui_window_opacity:'70',ui_glass_system_blur:'0',ui_backdrop_strength:'45'},true),45);
 });
 
 test('startup and active server change, stale/offline, throttle, dedup, truthful failures and cleanup',async()=>{

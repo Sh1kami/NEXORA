@@ -200,6 +200,10 @@ unsafe extern "system" fn main_frame_subclass(
     if IsZoomed(hwnd)==0&&IsIconic(hwnd)==0{
         // Leave maximized/snap work-area handling with Tao/Windows.
         if msg==WM_NCCALCSIZE{return 0;}
+        // The main window is entirely custom client chrome, including its
+        // resize handles. Do not let an extra restored non-client GDI frame
+        // paint through the translucent canvas.
+        if msg==WM_NCPAINT{return 0;}
         if msg==WM_NCHITTEST&&GetWindowLongPtrW(hwnd,GWL_STYLE)&WS_THICKFRAME as isize!=0{
             let(mut outer,mut client)=(std::mem::zeroed::<RECT>(),std::mem::zeroed::<RECT>());
             let mut origin=POINT{x:0,y:0};
@@ -233,10 +237,21 @@ unsafe extern "system" fn main_frame_subclass(
 }
 
 fn suppress_system_frame(handle:isize){
-    use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR,DWMWA_WINDOW_CORNER_PREFERENCE,DWMWCP_DONOTROUND};
+    use windows::Win32::Graphics::Dwm::{DWMWA_ALLOW_NCPAINT,DWMWA_BORDER_COLOR,DWMWA_NCRENDERING_POLICY,
+        DWMWA_WINDOW_CORNER_PREFERENCE,DWMNCRP_DISABLED,DWMWCP_DONOTROUND};
     let none:u32=0xfffffffe;
+    let ncpaint:i32=0;
+    let policy=DWMNCRP_DISABLED;
     let hwnd=HWND(handle as *mut _);
     unsafe{
+        // Border color NONE alone only removes the thin system border.
+        // A translucent fully client-owned window can still expose a tinted
+        // non-client resize-frame behind the WebView on some Windows shells.
+        // Disable DWM's non-client rendering for this HWND, not composition
+        // or the independent client HostBackdropBrush. Keep WS_THICKFRAME
+        // and Tao's native hit-testing/maximize behavior intact.
+        let _=DwmSetWindowAttribute(hwnd,DWMWA_NCRENDERING_POLICY,(&raw const policy).cast(),4);
+        let _=DwmSetWindowAttribute(hwnd,DWMWA_ALLOW_NCPAINT,(&raw const ncpaint).cast(),4);
         let _=DwmSetWindowAttribute(hwnd,DWMWA_BORDER_COLOR,(&raw const none).cast(),4);
         // Our explicit 26 DIP region is the sole outer corner shape.
         let corner=DWMWCP_DONOTROUND;

@@ -35,26 +35,43 @@ try{
     const workspace={server:'Phoenix',nickname:'Демо · QA',accounts:[{id:'cash',name:'Наличные',balance:'1354200',available:true}],archived:[],capital:'1354200',available:'1354200',
       deposits:[],goals:[],stock:[],trades:[],trade:{in_stock:'0',revenue:'0',commission:'0',profit:'0',losses:'0',sales:0,profitable:0},
       farm:[],assets:[],days:[],achievements:[],game:false,advanced:false,templates:[],cloudActive:false,lastReconciliation:null,lastAccount:'cash'};
-    const prefs={ui_experimental_glass:'1',ui_effects:'balanced',ui_window_opacity:'100',ui_glass_blur:'65',ui_fx_enabled:'1',ui_star_dismissed:'1',ui_reduced_motion:'1'};
-    if(params.has('testDefaults')||startup)delete prefs.ui_window_opacity;
+    const prefs={ui_experimental_glass:'1',ui_effects:'balanced',ui_window_opacity:'100',ui_glass_system_blur:'0',ui_glass_blur:'65',ui_fx_enabled:'1',ui_star_dismissed:'1',ui_reduced_motion:'1'};
+    if(params.has('testDefaults')||startup){delete prefs.ui_window_opacity;delete prefs.ui_glass_system_blur;}
     if(startup&&params.has('optout'))prefs.ui_glass_system_blur='0';
     const callbacks=new Map(),listeners=new Map();let next=1;
-    const state=window.fixture={workspace,prefs,serviceCalls:[],nativeCalls:[],health:{storage:true,ai:true},hold:false,release:null,online:true,maximized:false};
+    const state=window.fixture={workspace,prefs,serverSelected:!startup,locale:params.has('language')?null:'ru',workspaceCalls:[],preferenceCalls:0,serviceCalls:[],nativeCalls:[],health:{storage:true,ai:true},hold:false,release:null,online:true,maximized:false};
     Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>state.online});
     state.emit=(event,payload)=>{for(const [id,entry] of listeners)if(entry.event===event)callbacks.get(entry.handler)?.({event,id,payload});};
     window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener(event,id){listeners.delete(id)}};
     window.__TAURI_INTERNALS__={transformCallback:fn=>{const id=next++;callbacks.set(id,fn);return id;},invoke:async(command,args)=>{
       if(command==='plugin:event|listen'){const id=next++;listeners.set(id,args);return id;}
       if(command==='plugin:event|unlisten'){listeners.delete(args.eventId);return null;}
-      if(command==='bootstrap')return {locale:'ru',server:startup?null:workspace.server,nickname:startup?null:workspace.nickname,cloudAvailable:false,cloudActive:false,cloudPromptDismissed:true};
-      if(command==='workspace')return structuredClone(workspace);
-      if(command==='preferences')return {...prefs};
+      if(command==='bootstrap')return {locale:state.locale,server:state.serverSelected?workspace.server:null,nickname:state.serverSelected?workspace.nickname:null,cloudAvailable:false,cloudActive:false,cloudPromptDismissed:true};
+      if(command==='workspace'){
+        state.workspaceCalls.push(state.serverSelected?workspace.server:null);
+        if(!state.serverSelected)throw Error('Выберите сервер');
+        return structuredClone(workspace);
+      }
+      if(command==='preferences'){
+        state.preferenceCalls++;
+        if(params.has('prefFail')&&!state.serverSelected)throw Error('synthetic appearance IPC failure');
+        return {...prefs};
+      }
+      // Rust `action('locale')` persists locally and broadcasts refresh;
+      // unlike `onboard`, the locale action must not create a server.
+      if(command==='action'&&args.name==='locale'){
+        state.locale=args.data.locale;state.emit('nexora-refresh',null);return null;
+      }
+      if(command==='action'&&args.name==='onboard'){
+        state.serverSelected=true;workspace.server=args.data.server;workspace.nickname=args.data.nickname;return null;
+      }
       if(command==='action'&&args.name==='advanced'){workspace.advanced=args.data.enabled;return null;}
       if(command==='action'&&args.name==='preference'){prefs[args.data.key]=args.data.value;return null;}
       if(command==='native'){
         state.nativeCalls.push({name:args.name,data:structuredClone(args.data)});
         if(args.name==='window-state')state.emit('nexora-window-state',state.maximized);
         if(args.name==='maximize'){state.maximized=!state.maximized;state.emit('nexora-window-state',state.maximized);}
+        if(args.name==='backdrop-radius'&&args.data.strength>0&&params.has('nativeFail'))throw Error('synthetic native compositor error');
         if(args.name==='backdrop-radius')return args.data.strength>0?(params.has('fallback')?{state:'fallback',reason:'server-policy'}:{state:'active'}):{state:'clear'};
         return null;
       }
@@ -77,6 +94,33 @@ try{
   await page.goto(origin+'/');await page.locator('.simple-dashboard').waitFor();
   await page.locator('.nexora-workspace .lg-host .lg-view').first().waitFor();
   await page.waitForFunction(()=>Array.from(document.querySelectorAll('feDisplacementMap')).some(node=>Number(node.getAttribute('scale'))!==0));
+  async function assertPerimeterPixels(target,name){
+    // Sample the real Chromium PNG, not only computed opacity. Temporarily
+    // hide inner content/title buttons; the actual client canvas, clip,
+    // titlebar and appearance all remain unchanged. Native composition is
+    // checked independently by the hosted Windows synthetic desktop test.
+    const hide=await target.addStyleTag({content:'.nexora-workspace>.shell,.welcome-shell,.titlebar>*{visibility:hidden!important}'});
+    try{
+      const png=await target.screenshot({path:join(out,name+'.png'),omitBackground:true,animations:'disabled'});
+      const result=await target.evaluate(async data=>{
+        const image=new Image();image.src='data:image/png;base64,'+data;await image.decode();
+        const c=document.createElement('canvas');c.width=image.width;c.height=image.height;
+        const g=c.getContext('2d');g.drawImage(image,0,0);
+        const {width:w,height:h}=c,scale=devicePixelRatio;
+        const at=(x,y)=>Array.from(g.getImageData(x,y,1,1).data);
+        const sample=(side,d)=>{const p=Math.max(1,Math.round(d*scale));switch(side){
+          case 'left':return at(p,Math.floor(h/2));case 'right':return at(w-1-p,Math.floor(h/2));
+          case 'bottom':return at(Math.floor(w/2),h-1-p);default:return at(Math.floor(w/2),p);
+        }};
+        return {corners:[at(0,0)[3],at(w-1,0)[3],at(0,h-1)[3],at(w-1,h-1)[3]],edges:['left','right','bottom','top'].map(side=>{
+          const ref=sample(side,14),near=[2,4,6,8].map(d=>sample(side,d));
+          return {side,alpha:ref[3],delta:Math.max(...near.flatMap(pixel=>pixel.map((v,i)=>Math.abs(v-ref[i]))))};
+        })};
+      },png.toString('base64'));
+      assert.ok(result.corners.every(alpha=>alpha<=4),JSON.stringify(result));
+      assert.ok(result.edges.every(({side,alpha,delta})=>delta<=4&&(side==='top'?alpha>=250:alpha>=214&&alpha<=224)),JSON.stringify(result));
+    }finally{await hide.evaluate(node=>node.remove());}
+  }
   const corners=async name=>{await page.waitForTimeout(250);await page.screenshot({path:join(out,label+'-'+name+'.png'),omitBackground:true,animations:'disabled'});};
   const dot=page.locator('.service-indicator .server-dot'),serviceButton=page.locator('.service-indicator');
   if(baseline){
@@ -105,7 +149,7 @@ try{
     const blurToggle=page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'});
     assert.equal(await blurToggle.isChecked(),false);
     await blurToggle.check();
-    await page.waitForFunction(()=>window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength===45));
+    await page.waitForFunction(()=>window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength===15));
     await page.getByRole('switch',{name:'Интерактивные FX',exact:true}).click();
     await page.waitForFunction(()=>document.documentElement.dataset.fx==='off');
     assert.equal(await page.evaluate(()=>document.documentElement.style.getPropertyValue('--window-alpha')),'0.65');
@@ -171,19 +215,72 @@ try{
     // saved 100% opacity or explicit system-blur off.
     await page.goto(origin+'/?testDefaults=1');
     await page.locator('.simple-dashboard').waitFor();
-    await page.waitForFunction(()=>document.documentElement.style.getPropertyValue('--window-alpha')==='0.7');
-    await page.waitForFunction(()=>window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength===0));
-    assert.equal(await page.evaluate(()=>window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength>0)),false);
+    await page.waitForFunction(()=>document.documentElement.style.getPropertyValue('--window-alpha')==='0.85');
+    await page.waitForFunction(()=>window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength===15));
     await page.locator('.nexora-workspace .lg-host .lg-view').first().waitFor();
     await corners('default-transparent');
+    await assertPerimeterPixels(page,'default-perimeter');
     await page.locator('.bottom-nav').getByRole('button',{name:'Ещё',exact:true}).click();
     await page.locator('.more-grid').getByRole('button',{name:'Настройки',exact:true}).click();
-    assert.equal(await page.getByLabel('Прозрачность фона окна').inputValue(),'30');
+    assert.equal(await page.getByLabel('Прозрачность фона окна').inputValue(),'15');
     assert.equal(await page.getByLabel('Прозрачность фона окна').isVisible(),true);
-    assert.equal(await page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'}).isChecked(),false);
+    assert.equal(await page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'}).isChecked(),true);
+    assert.equal(await page.getByLabel('Сила размытия за окном').inputValue(),'15');
     assert.equal(await page.locator('details.appearance-advanced').evaluate(node=>node.open),false);
   }
   if(!baseline){
+    // A genuinely first-run DB has neither a locale nor an active server.
+    // Visibility and backend refresh broadcasts are legal before onboarding,
+    // but the server-bound workspace command would reject there in Rust.
+    const languagePage=await browser.newPage({viewport:{width:1280,height:800},reducedMotion:'reduce'});
+    languagePage.setDefaultTimeout(15000);
+    languagePage.on('pageerror',e=>errors.push(e.message));
+    await languagePage.route('**/*',route=>route.request().url().startsWith(origin+'/')||route.request().url().startsWith('data:')?route.continue():route.abort());
+    await languagePage.addInitScript(fixtureInit);
+    const assertUnselected=async()=>{
+      assert.deepEqual(await languagePage.evaluate(()=>({workspace:window.fixture.workspaceCalls,services:window.fixture.serviceCalls})),{workspace:[],services:[]});
+      assert.equal(await languagePage.getByRole('alert').count(),0,'No error before selecting a server');
+    };
+    try{
+      for(const failure of ['','&prefFail=1','&nativeFail=1']){
+        await languagePage.goto(origin+'/?startup=1&language=1'+failure);
+        const chooser=languagePage.locator('#startup-language');
+        await chooser.waitFor();
+        await languagePage.waitForFunction(()=>window.fixture.preferenceCalls>=1);
+        await languagePage.evaluate(()=>{
+          document.dispatchEvent(new Event('visibilitychange'));
+          window.fixture.emit('nexora-refresh',null);
+        });
+        await languagePage.waitForTimeout(100);
+        await assertUnselected();
+        await chooser.selectOption('ru');
+        await languagePage.getByRole('button',{name:'Продолжить',exact:true}).click();
+        await languagePage.getByRole('heading',{name:'Добро пожаловать',exact:true}).waitFor();
+        await languagePage.waitForFunction(()=>window.fixture.preferenceCalls>=2);
+        await languagePage.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+        await languagePage.waitForTimeout(100);
+        await assertUnselected();
+        assert.equal(await languagePage.evaluate(()=>window.fixture.locale),'ru');
+        assert.equal(await languagePage.locator('#startup-language').count(),0);
+        await languagePage.getByRole('button',{name:'Продолжить без Google',exact:true}).click();
+        await languagePage.getByLabel('Игровой сервер').selectOption('Phoenix');
+        await languagePage.getByLabel('Игровой никнейм').fill('Language QA');
+        await languagePage.getByLabel('Игровой статик').fill('12345');
+        await languagePage.getByRole('button',{name:'Продолжить',exact:true}).click();
+        await languagePage.getByRole('button',{name:'Подтвердить статик',exact:true}).click();
+        await languagePage.locator('.simple-dashboard').waitFor();
+        await languagePage.waitForFunction(()=>window.fixture.serviceCalls.length>0);
+        const actual=await languagePage.evaluate(()=>window.fixture.workspaceCalls);
+        assert.ok(actual.length&&actual.every(server=>server==='Phoenix'),'Workspace refresh only after the server is selected');
+        assert.equal(await languagePage.getByRole('alert').count(),0);
+        if(failure.includes('nativeFail')){
+          await languagePage.getByRole('button',{name:'Пропустить обучение',exact:true}).click();
+          await languagePage.locator('.bottom-nav').getByRole('button',{name:'Ещё',exact:true}).click();
+          await languagePage.locator('.more-grid').getByRole('button',{name:'Настройки',exact:true}).click();
+          await languagePage.getByText('Не удалось включить размытие Windows. Проверьте системные настройки или отключите эффект.',{exact:true}).waitFor();
+        }
+      }
+    }finally{await languagePage.close();}
     // Real built startup/recovery surface at desktop physical scale. The
     // native mock only records the requested backdrop; it makes no claim
     // to have measured Windows blur. Inspect actual CSS alpha and controls.
@@ -196,7 +293,7 @@ try{
       try{
         await startupPage.goto(origin+'/?startup=1&fallback=1');
         await startupPage.locator('.welcome-shell').waitFor();
-        await startupPage.waitForFunction(()=>document.documentElement.dataset.mainStage==='startup'&&window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength===40));
+        await startupPage.waitForFunction(()=>document.documentElement.dataset.mainStage==='startup'&&window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength===15));
         const actual=await startupPage.evaluate(()=>{
           const ctx=document.createElement('canvas').getContext('2d');
           const alpha=selector=>{
@@ -213,6 +310,7 @@ try{
         });
         assert.ok(actual.dpr===dpr&&actual.app>=.84&&actual.chrome>=.94&&actual.controls&&actual.rim==='0px'&&actual.preference===null,JSON.stringify(actual));
         await startupPage.screenshot({path:join(out,'startup-'+dpr+'.png'),omitBackground:true,animations:'disabled'});
+        await assertPerimeterPixels(startupPage,'startup-perimeter-'+dpr);
         await startupPage.goto(origin+'/?startup=1&optout=1');
         await startupPage.locator('.welcome-shell').waitFor();
         await startupPage.waitForFunction(()=>window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength===0));
@@ -221,5 +319,5 @@ try{
     }
   }
   assert.deepEqual(errors,[]);
-  console.log(baseline?'PASS original baseline screenshots; indicator initially gray with zero probes': 'PASS rounded glass/background at desktop/compact, settings/opacity, max/restore; startup service poll, single-flight, server changes, malformed reply, stale/offline, manual and periodic throttle');
+  console.log(baseline?'PASS original baseline screenshots; indicator initially gray with zero probes': 'PASS language-first onboarding without server-dependent IPC/errors (including failed optional appearance), uniform raster perimeter at 100/125/150%, rounded glass/background at desktop/compact, settings/opacity, max/restore; startup service poll, single-flight, server changes, malformed reply, stale/offline, manual and periodic throttle');
 }finally{await browser?.close();await new Promise(resolve=>app.close(resolve));}

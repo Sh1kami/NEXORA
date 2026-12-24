@@ -21,7 +21,8 @@ FALLBACK_REASONS={"server-policy","remote-session","compositor-disabled",
 METRIC_KEYS={"desktop","nativeBlur","hostEvidence","outsideContrast","opaqueEdgeContrast",
             "clearEdgeContrast","clearEdgeUniformity","clearFineContrast",
             "blurredEdgeContrast","blurredFineContrast","opaqueWorkspaceContrast",
-            "clearWorkspaceContrast","blurredWorkspaceContrast"}
+            "clearWorkspaceContrast","blurredWorkspaceContrast","nonClientRenderingDisabled",
+            "perimeterClearColorDelta","perimeterBlurredColorDelta"}
 
 
 def composition_proof_valid(report):
@@ -55,7 +56,13 @@ def composition_proof_valid(report):
     def number(key):
         value=report[key]
         return type(value) in (int,float) and math.isfinite(value) and 0<=value<=255
-    if not all(number(key) for key in METRIC_KEYS-{"desktop","nativeBlur","hostEvidence"}):
+    if not all(number(key) for key in METRIC_KEYS-{"desktop","nativeBlur","hostEvidence","nonClientRenderingDisabled"}):
+        return False
+    # A colored strip can have the same background light response as its
+    # neighbor. Require absolute RGB uniformity, not just contrast, along
+    # all four straight sides (the rounded corners are tested separately).
+    if (report["nonClientRenderingDisabled"] is not True
+            or report["perimeterClearColorDelta"]>6 or report["perimeterBlurredColorDelta"]>6):
         return False
     if not (report["outsideContrast"]>=170 and report["opaqueEdgeContrast"]<=6
             and report["clearEdgeContrast"]>=20 and report["clearEdgeUniformity"]<=18
@@ -112,7 +119,8 @@ def verify_main_surface(smoke, hwnd, port, node_env, output, work):
              "outsideContrast":None,"opaqueEdgeContrast":None,"clearEdgeContrast":None,
              "clearEdgeUniformity":None,"clearFineContrast":None,
              "blurredEdgeContrast":None,"blurredFineContrast":None,
-             "opaqueWorkspaceContrast":None,"clearWorkspaceContrast":None,"blurredWorkspaceContrast":None}
+             "opaqueWorkspaceContrast":None,"clearWorkspaceContrast":None,"blurredWorkspaceContrast":None,
+             "nonClientRenderingDisabled":None,"perimeterClearColorDelta":None,"perimeterBlurredColorDelta":None}
     backdrop=None
     original=None
     attempted=False
@@ -177,7 +185,7 @@ def verify_main_surface(smoke, hwnd, port, node_env, output, work):
                     color="#ededed" if bool(i%2)==invert else "#101010"
                     canvas.create_rectangle(0,y,width,min(y+stripe,height),fill=color,outline="")
             settle()
-        def capture(profile,pattern):
+        def capture(profile,pattern,raw=False):
             frames=[]
             for invert in (False,True):
                 paint(pattern,invert)
@@ -186,7 +194,23 @@ def verify_main_surface(smoke, hwnd, port, node_env, output, work):
                 frames.append(image)
             for i,image in enumerate(frames):
                 image.save(output/f"{profile}-{pattern}-{i}.png")
-            return ImageChops.difference(frames[0].convert("L"),frames[1].convert("L"))
+            return frames if raw else ImageChops.difference(frames[0].convert("L"),frames[1].convert("L"))
+        def perimeter_delta(frames):
+            # A real physical-DPI 1–8 DIP resize strip compared to a deeper
+            # 14 DIP sample at the same position. Sample left/right/top/bottom
+            # away from corners, with only inner content hidden by the probe.
+            # Measure channel differences in BOTH synthetic desktop colors.
+            x0=pad+actual_w//5;x1=pad+actual_w-actual_w//5
+            def strips(depth):
+                d=max(1,round(depth*scale))
+                return ((pad+d,y0,pad+d+1,y1),
+                        (pad+actual_w-d-1,y0,pad+actual_w-d,y1),
+                        (x0,pad+d,x1,pad+d+1),
+                        (x0,pad+actual_h-d-1,x1,pad+actual_h-d))
+            references=strips(14)
+            return round(max(max(ImageStat.Stat(ImageChops.difference(image.crop(near),image.crop(ref))).mean)
+                             for image in frames for depth in (1,2,4,6,8)
+                             for near,ref in zip(strips(depth),references)),3)
         def contrasts(diff,regions):
             return [ImageStat.Stat(diff.crop(region)).mean[0] for region in regions]
         def mean(values):
@@ -207,7 +231,7 @@ def verify_main_surface(smoke, hwnd, port, node_env, output, work):
                     raise RuntimeError(redact_diagnostics(stderr.encode("utf-8"),work))
                 reply=json.loads(stdout.strip())
                 assert set(reply)=={"profile","nativeBlur"} and reply["profile"]==profile
-                assert reply["nativeBlur"] in ((FALLBACK_REASONS|{"active"}) if profile=="blurred" else {"not-requested"})
+                assert reply["nativeBlur"] in ((FALLBACK_REASONS|{"active"}) if profile in {"blurred","perimeter-blurred"} else {"not-requested"})
                 settle(1)
                 return reply["nativeBlur"]
             finally:
@@ -236,6 +260,18 @@ def verify_main_surface(smoke, hwnd, port, node_env, output, work):
         metrics["blurredWorkspaceContrast"]=round(mean(contrasts(blurred,workspace)),3)
         metrics["nativeBlur"]="verified" if support=="active" else support
         metrics["blurredFineContrast"]=round(mean(contrasts(blurred_fine,near+deeper)),3)
+        # Absolute color proof at the requested fresh default (85% tint and
+        # gentle real native blur preference). Full workspace proof above
+        # remains separate and cannot be satisfied by a hidden UI.
+        probe("perimeter-clear")
+        metrics["perimeterClearColorDelta"]=perimeter_delta(capture("perimeter-clear","uniform",raw=True))
+        assert probe("perimeter-blurred")==support,"Native blur capability changed during the same isolated run"
+        metrics["perimeterBlurredColorDelta"]=perimeter_delta(capture("perimeter-blurred","uniform",raw=True))
+        dwm_get=smoke.bind(c.WinDLL("dwmapi"),"DwmGetWindowAttribute",c.c_long,w.HWND,w.DWORD,c.c_void_p,w.DWORD)
+        enabled=w.BOOL()
+        # DWMWA_NCRENDERING_ENABLED=1; read the actual candidate window state.
+        hr=dwm_get(hwnd,1,c.byref(enabled),c.sizeof(enabled))
+        metrics["nonClientRenderingDisabled"]=hr>=0 and not bool(enabled.value)
         assert composition_proof_valid(metrics),f"Native desktop composition regression: {metrics}"
         return metrics
     finally:

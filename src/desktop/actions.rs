@@ -225,7 +225,7 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
             .set_local_setting("ui_advanced", if enabled { "1" } else { "0" })
             .map_err(err)?,
         "reset-appearance" => {
-            ledger.set_local_settings(&[("ui_theme","violet"),("ui_background","gradient"),("ui_neon","0"),("ui_neon_animation","0"),("ui_fx_enabled","1"),("ui_window_opacity","70"),("ui_zoom","1"),("ui_reduced_motion","0"),("ui_effects","balanced"),("ui_experimental_glass","1"),("ui_glass_adaptive","0"),("ui_glass_system_blur","0"),("ui_glass_blur","65"),("ui_backdrop_strength","45"),("ui_sidebar_collapsed","0")]).map_err(err)?;
+            ledger.set_local_settings(&[("ui_theme","violet"),("ui_background","gradient"),("ui_neon","0"),("ui_neon_animation","0"),("ui_fx_enabled","1"),("ui_window_opacity","85"),("ui_zoom","1"),("ui_reduced_motion","0"),("ui_effects","balanced"),("ui_experimental_glass","1"),("ui_glass_adaptive","0"),("ui_glass_system_blur","1"),("ui_glass_blur","65"),("ui_backdrop_strength","15"),("ui_sidebar_collapsed","0")]).map_err(err)?;
         }
         "preference" => {
             let key = text_at("key");
@@ -775,6 +775,9 @@ mod tests {
         actions(&mut ledger,"reset-appearance",&json!({}),now())?;
         assert_eq!(setting(&ledger,"ui_fx_enabled")?.as_deref(),Some("1"));
         assert_eq!(setting(&ledger,"ui_experimental_glass")?.as_deref(),Some("1"));
+        assert_eq!(setting(&ledger,"ui_window_opacity")?.as_deref(),Some("85"));
+        assert_eq!(setting(&ledger,"ui_glass_system_blur")?.as_deref(),Some("1"));
+        assert_eq!(setting(&ledger,"ui_backdrop_strength")?.as_deref(),Some("15"));
         Ok(())
     }
 

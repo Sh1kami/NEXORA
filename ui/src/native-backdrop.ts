@@ -1,7 +1,7 @@
 import {writable} from 'svelte/store';
 import {api} from './api';
 
-export type NativeBackdropStatus={state:'clear'|'active'}|{state:'fallback';reason:string};
+export type NativeBackdropStatus={state:'clear'|'active'|'error'}|{state:'fallback';reason:string};
 export const nativeBackdropStatus=writable<NativeBackdropStatus|null>(null);
 let generation=0;
 
@@ -14,7 +14,9 @@ export async function applyNativeBackdrop(strength:number){
     if(request===generation)nativeBackdropStatus.set(status??null);
     return status;
   }catch(error){
-    if(request===generation)nativeBackdropStatus.set(null);
+    // An unexpected IPC/native failure is NOT evidence of an unsupported
+    // compositor. Distinguish it from an independently verified fallback.
+    if(request===generation)nativeBackdropStatus.set({state:'error'});
     throw error;
   }
 }

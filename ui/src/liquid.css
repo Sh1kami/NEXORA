@@ -35,7 +35,7 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
    and desktop backdrop own the same 26 DIP shape. The WebView cannot sample
    the desktop with CSS filters, so do not add a full-window refracted copy
    of the already tinted canvas. Genuine optical panes remain on cards. */
-:root.main-window{--main-window-radius:26px;--window-alpha:.70;--window-surface-alpha:max(var(--window-alpha),.85);background:transparent}
+:root.main-window{--main-window-radius:26px;--window-alpha:.85;--window-surface-alpha:max(var(--window-alpha),.85);background:transparent}
 :root.main-window[data-main-stage="workspace"]{--window-surface-alpha:var(--window-alpha)}
 :root.main-window[data-window-maximized="1"]{--main-window-radius:0px}
 :root.main-window body{background:transparent}
@@ -43,8 +43,8 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
   border-radius:var(--main-window-radius);overflow:hidden;
   clip-path:inset(0 round var(--main-window-radius));
   background-color:rgb(var(--canvas) / var(--window-surface-alpha));background-image:
-    radial-gradient(ellipse at 72% -10%,rgb(var(--glow) / calc(var(--background-halo) * var(--window-surface-alpha))),transparent 55%),
-    radial-gradient(ellipse at 8% 95%,rgb(var(--material) / calc(var(--background-base-halo) * var(--window-surface-alpha))),transparent 62%);
+    radial-gradient(ellipse 42% 42% at 56% 24%,rgb(var(--glow) / calc(var(--background-halo) * var(--window-surface-alpha))),transparent 100%),
+    radial-gradient(ellipse 34% 25% at 36% 68%,rgb(var(--material) / calc(var(--background-base-halo) * var(--window-surface-alpha))),transparent 100%);
 }
 :root.main-window[data-background=solid] #app{background-image:none}
 /* Modal top-layer backdrops do not inherit an ancestor's clipping. */
