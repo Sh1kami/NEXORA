@@ -19,7 +19,9 @@ WIDE=[(2560,1080),(3440,1440),(5120,1440)]
 def geometry(page):
     return page.evaluate("""()=>{
         const rect=selector=>{const r=document.querySelector(selector).getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom}};
-        return {viewport:innerWidth,document:document.documentElement.scrollWidth,
+        const blocks=[...document.querySelectorAll('main > section > .wrap')].map(node=>node.getBoundingClientRect());
+        const gaps=blocks.slice(1).map((rect,index)=>Math.round(rect.top-blocks[index].bottom));
+        return {viewport:innerWidth,document:document.documentElement.scrollWidth,gaps,
             hero:rect('.hero-inner'),copy:rect('.hero-copy'),display:rect('.hero-display'),stage:rect('.product-stage'),visual:rect('.demo-visual'),header:rect('.header-content'),
             grid:getComputedStyle(document.querySelector('.hero-inner')).display,
             lang:rect('.site-language'),metrics:rect('.metrics-panel'),
@@ -38,16 +40,19 @@ def check(browser):
         assert baseline['grid']=='block' and abs(baseline['hero']['width']-1200)<2,baseline
         assert baseline['display']['y']>baseline['copy']['bottom'],baseline
         assert baseline['document']<=1441,baseline
+        assert 60<=min(baseline['gaps']) and max(baseline['gaps'])<=160,baseline
         # 16:9 screens remain in the existing centered layout.
         page.set_viewport_size({'width':1920,'height':1080})
         medium=geometry(page)
         assert medium['grid']=='block' and abs(medium['hero']['width']-1200)<2,medium
+        assert 60<=min(medium['gaps']) and max(medium['gaps'])<=190,medium
         for width,height in WIDE:
             page.set_viewport_size({'width':width,'height':height})
             page.wait_for_timeout(200)
             g=geometry(page)
             assert page.evaluate("matchMedia('(min-width:1700px) and (min-aspect-ratio:19/10)').matches")
             assert g['document']<=width+1,g
+            assert 60<=min(g['gaps']) and max(g['gaps'])<=172,g
             assert g['grid']=='grid' and g['copy']['right']+24<g['display']['x'],g
             assert g['hero']['width']>=min(1900,width*.65),g
             assert g['display']['width']>=1000,g
@@ -65,12 +70,13 @@ def check(browser):
                 expect(page.locator('html')).to_have_attribute('lang','uk')
                 assert geometry(page)['document']<=width+1
                 page.locator('.site-language').get_by_role('button',name='RU — Русский').click()
-            print(f'PASS: {width}×{height}, wrap={g["hero"]["width"]:.0f}, hero screen={g["display"]["width"]:.0f}, gallery={g["visual"]["width"]:.0f}, seamless sections and no overflow',flush=True)
+            print(f'PASS: {width}×{height}, wrap={g["hero"]["width"]:.0f}, hero screen={g["display"]["width"]:.0f}, gallery={g["visual"]["width"]:.0f}, gaps={g["gaps"]}, seamless sections and no overflow',flush=True)
         page.set_viewport_size({'width':390,'height':844})
         narrow=geometry(page)
         assert narrow['grid']=='block' and narrow['document']<=391,narrow
         assert abs(narrow['hero']['width']-356)<2,narrow
         assert narrow['display']['y']>narrow['copy']['bottom'],narrow
+        assert 50<=min(narrow['gaps']) and max(narrow['gaps'])<=125,narrow
         assert not errors,errors
         print('PASS: original 1440px, 1920×1080 and phone geometry preserved; global locale and overflow checks',flush=True)
     finally:context.close()
