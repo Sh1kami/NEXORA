@@ -32,7 +32,7 @@ try{
   await page.addInitScript(()=>{
     const workspace={server:'Phoenix',nickname:'Aurora Preview',accounts:[],archived:[],capital:'0',available:'0',deposits:[],goals:[],stock:[],trades:[],trade:{in_stock:'0',revenue:'0',commission:'0',profit:'0',losses:'0',sales:0,profitable:0},farm:[],assets:[],days:[],achievements:[],game:false,advanced:true,templates:[],cloudActive:true,lastReconciliation:null,lastAccount:null};
     const forged={gradient:'ember',glow:'bright',shimmer:'subtle',font:'display'};
-    window.__fixture={entitled:true,style:null,saves:[]};
+    window.__fixture={entitled:true,style:null,saves:[],supportRequests:0};
     const player=(nickname,cosmetics,index)=>({nickname,cosmetics,server:'Phoenix',stats:{capital:String(500000-index*50000)},goals:[],last_work:null,last_sync:null});
     window.__TAURI_INTERNALS__={transformCallback:()=>1,invoke:async(command,args)=>{
       if(command==='bootstrap')return {locale:'ru',server:'Phoenix',nickname:workspace.nickname,cloudActive:true};
@@ -49,13 +49,14 @@ try{
         return {entitled:fixture.entitled,style:fixture.entitled?fixture.style:null};
       }
       if(command==='cloud'&&args?.name==='directory')return {players:[
-        player('Aurora Preview',window.__fixture.entitled?{supporter:'gold',style:window.__fixture.style}:null,0),
+        player('Aurora Preview',window.__fixture.entitled?{owner:true,style:window.__fixture.style}:null,0),
         player('Plain User',{owner:false,supporter:'fake-owner',style:forged},1),
         player('Violet Supporter',{supporter:'legendary',style:{gradient:'violet',glow:'soft',shimmer:'none',font:'display'}},2)
       ],more:false};
       if(command==='cloud'&&args?.name==='public-static')return null;
       if(command==='cloud'&&args?.name==='shared')return {pending:0};
       if(command==='get_vexora_status')return {state:'idle',detail:null};
+      if(command==='assistant'&&args?.name==='supporters'){window.__fixture.supportRequests++;return null;}
       if(command==='assistant'&&args?.name==='services')return {storage:true,ai:true};
       if(command==='update_command'&&args?.name==='status')return {current_version:'0.6.0-rc.14'};
       if(command==='update_command'&&args?.name==='check')return {status:'up_to_date'};
@@ -64,6 +65,17 @@ try{
   });
   const selectProfile=async()=>{await page.locator('.window-profile').click();await page.getByTestId('identity-style-editor').waitFor();};
   await page.goto(origin+'/');
+  const sidebar=page.locator('.sidebar');
+  await sidebar.getByRole('button',{name:'О программе',exact:true}).click();
+  assert.equal(await sidebar.getByRole('button',{name:'Поддержать проект',exact:true}).count(),0);
+  await page.getByRole('button',{name:'Сообщить об ошибке',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Простой',exact:true}).click();
+  await page.locator('.bottom-nav').getByRole('button',{name:'Ещё',exact:true}).click();
+  await page.locator('.more-grid').waitFor();
+  assert.equal(await page.getByRole('button',{name:/Поддержать проект|Поддержка проекта/}).count(),0);
+  await page.locator('.more-grid').getByRole('button',{name:'О программе',exact:true}).click();
+  await page.getByRole('button',{name:'Сообщить об ошибке',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Расширенный',exact:true}).click();
   await selectProfile();
   const editor=page.getByTestId('identity-style-editor');
   await editor.getByRole('button',{name:'Аврора',exact:false}).click();
@@ -98,6 +110,7 @@ try{
   const own=page.locator('.player-card').filter({hasText:'Aurora Preview'});
   await own.waitFor();
   assert.equal(await own.locator('.identity').getAttribute('data-gradient'),'aurora');
+  assert.equal(await own.locator('.owner-badge').count(),1);
   assert.equal(await page.locator('.player-card').filter({hasText:'Plain User'}).locator('.identity').getAttribute('data-gradient'),'none');
   assert.equal(await page.locator('.player-card').filter({hasText:'Plain User'}).locator('.identity-badge').count(),0);
   await page.screenshot({path:join(out,'directory.png')});
@@ -120,6 +133,7 @@ try{
   await page.locator('.window-profile').click();
   await page.waitForTimeout(200);
   assert.equal(await editor.count(),0);
+  assert.equal(await page.evaluate(()=>window.__fixture.supportRequests),0);
   assert.deepEqual(errors,[]);
-  console.log('Nickname cosmetic editor, save, directory, reduced motion, master FX, responsive and revocation smoke passed. Synthetic screenshots:',out);
+  console.log('Stable navigation without donations, genuine help, owner cosmetic editor/save, directory, reduced motion, master FX, responsive and revocation smoke passed. Synthetic screenshots:',out);
 }finally{await browser?.close();await new Promise(resolve=>app.close(resolve));}

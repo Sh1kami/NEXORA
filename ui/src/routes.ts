@@ -1,5 +1,7 @@
 import { Radar, BookOpen, Building2, CircleUserRound, Heart, Info, Sparkles, Archive, ArrowDownLeft, ArrowUpRight, ChartNoAxesCombined, Clock3, Ellipsis, Goal, House, KeyRound, Layers3, List, Medal, Package, Settings, Trophy, Users, Wallet } from 'lucide-svelte';
 
+import { donationUiEnabled } from '../../assets/release-features';
+
 export const routeGroups = [
   { id:'finance', title: 'Финансы', items: [
     { id: 'home', title: 'Сегодня', icon: House },
@@ -22,7 +24,7 @@ export const routeGroups = [
     { id: 'players', title: 'Игроки', icon: Users },
     { id: 'rankings', title: 'Рейтинги', icon: Medal },
     { id: 'achievements', title: 'Достижения', icon: Trophy },
-    { id: 'supporters', title: 'Поддержка проекта', icon: Heart },
+    ...(donationUiEnabled ? [{ id: 'supporters', title: 'Поддержка проекта', icon: Heart }] : []),
   ] },
   { id:'application', title: 'Приложение', items: [
     { id: 'legal', title: 'Правовой центр', icon: BookOpen },

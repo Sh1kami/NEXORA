@@ -10,6 +10,7 @@ import { useOpticalGlass } from './useOpticalGlass';
 import { useMotionDesign } from './useMotionDesign';
 import { useSmoothWheel } from './useSmoothWheel';
 import { Supporters } from './Supporters';
+import { donationUiEnabled } from '../../assets/release-features';
 import { initialLanguage, saveLanguage, siteCopy, locales, languageChoices, type Language, type SiteCopy } from './i18n';
 import './style.css';
 
@@ -39,7 +40,7 @@ function Header({language,setLanguage,t}:{language:Language;setLanguage:(languag
       <Brand t={t}/>
       <button type="button" aria-label={navOpen?t.menuClose:t.menuOpen} aria-expanded={navOpen} aria-controls="main-nav" className="menu-toggle" onClick={()=>setNavOpen(!navOpen)}>{navOpen?<X size={22}/>:<Menu size={22}/>}</button>
       <nav id="main-nav" className={navOpen?'open':''} aria-label={t.navLabel} onClick={()=>setNavOpen(false)}>
-        <a href="#demo">{t.navDemo}</a><a href="#download">{t.navDownload}</a><a href="#faq">{t.navFaq}</a><a href="#supporters">{t.navSupport}</a>
+        <a href="#demo">{t.navDemo}</a><a href="#download">{t.navDownload}</a><a href="#faq">{t.navFaq}</a>{donationUiEnabled&&<a href="#supporters">{t.navSupport}</a>}
       </nav>
       <div className="header-actions">
         <div className="site-language segmented" role="group" aria-label={t.language}>
@@ -191,14 +192,21 @@ function Download({stable,preview,state,t}:{stable:Release|undefined;preview:Rel
     </div>
   </section>
 }
-function FAQ({t}:{t:SiteCopy}){return <section id="faq" className="section faq-section"><div className="wrap faq-layout"><div className="faq-heading" data-reveal><Eyebrow>{t.faqEyebrow}</Eyebrow><h2>{t.faqTitle}<br/><span>{t.faqAccent}</span></h2><p>{t.faqBody}</p><a className="text-link" href={repo+'/issues'}><Github size={18}/> {t.githubIssues} <ArrowUpRight size={16}/></a></div><div className="faq-list" data-reveal>{t.faq.map(({q,a},index)=><details key={index}><summary>{q}<ChevronDown size={20}/></summary><p>{a}</p></details>)}</div></div></section>}
+function FAQ({t}:{t:SiteCopy}){return <section id="faq" className="section faq-section">{!donationUiEnabled&&<span id="supporters" className="legacy-help-anchor" aria-hidden="true"/>}<div className="wrap faq-layout"><div className="faq-heading" data-reveal><Eyebrow>{t.faqEyebrow}</Eyebrow><h2>{t.faqTitle}<br/><span>{t.faqAccent}</span></h2><p>{t.faqBody}</p><a className="text-link" href={repo+'/issues'}><Github size={18}/> {t.githubIssues} <ArrowUpRight size={16}/></a></div><div className="faq-list" data-reveal>{t.faq.map(({q,a},index)=><details key={index}><summary>{q}<ChevronDown size={20}/></summary><p>{a}</p></details>)}</div></div></section>}
 
-function Footer({t}:{t:SiteCopy}){return <footer className="site-footer"><div className="wrap"><div className="footer-main"><div><Brand t={t}/><p>{t.footerTagline}</p></div><div className="footer-group"><b>{t.application}</b><a href="#demo">{t.navDemo}</a><a href="#download">{t.navDownload}</a><a href="#supporters">{t.community}</a></div><div className="footer-group"><b>{t.resources}</b><a href={repo}><Github size={16}/> {t.sourceCode}</a><a href={releases}>{t.allReleases} <ArrowUpRight size={14}/></a><a href={asset('privacy.html')}><LockKeyhole size={15}/> {t.privacy}</a></div></div><div className="footer-bottom"><span>© Shikami · NEXORA</span><span>{t.disclaimer}</span><a href="#top">{t.backTop} <ArrowUpRight size={14}/></a></div></div></footer>}
+function Footer({t}:{t:SiteCopy}){return <footer className="site-footer"><div className="wrap"><div className="footer-main"><div><Brand t={t}/><p>{t.footerTagline}</p></div><div className="footer-group"><b>{t.application}</b><a href="#demo">{t.navDemo}</a><a href="#download">{t.navDownload}</a>{donationUiEnabled?<a href="#supporters">{t.community}</a>:<a href={repo+'/issues'}>{t.githubIssues} <ArrowUpRight size={14}/></a>}</div><div className="footer-group"><b>{t.resources}</b><a href={repo}><Github size={16}/> {t.sourceCode}</a><a href={releases}>{t.allReleases} <ArrowUpRight size={14}/></a><a href={asset('privacy.html')}><LockKeyhole size={15}/> {t.privacy}</a></div></div><div className="footer-bottom"><span>© Shikami · NEXORA</span><span>{t.disclaimer}</span><a href="#top">{t.backTop} <ArrowUpRight size={14}/></a></div></div></footer>}
 
 function App(){
   const [language,setLanguage]=useState<Language>(initialLanguage);
   const t=siteCopy[language];
   useEffect(()=>saveLanguage(language),[language]);
+  useEffect(()=>{
+    // Older app builds link here directly. React mounts the fragment after
+    // native browser fragment navigation, so explicitly land at genuine help.
+    if(donationUiEnabled||location.hash!=='#supporters')return;
+    const frame=requestAnimationFrame(()=>document.getElementById('faq')?.scrollIntoView({block:'start',behavior:'instant'}));
+    return()=>cancelAnimationFrame(frame);
+  },[]);
   useMotionDesign();
   useSmoothWheel();
   useOpticalGlass();
@@ -214,7 +222,7 @@ function App(){
       <Ecosystem t={t}/>
       <Download stable={releaseInfo.stable} preview={releaseInfo.preview} state={releaseInfo.state} t={t}/>
       <FAQ t={t}/>
-      <Supporters language={language}/>
+      {donationUiEnabled&&<Supporters language={language}/>}
     </main>
     <Footer t={t}/>
   </>;

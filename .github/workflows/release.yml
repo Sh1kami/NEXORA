@@ -127,6 +127,20 @@ jobs:
           node packaging/sign-update.mjs dist --checksums
       - name: Verify production signature and reject a different signing key
         run: node packaging/verify-release.mjs dist --runtime
+      - name: Verify original RC13 updater accepts the signed candidate
+        shell: pwsh
+        run: |
+          node --test packaging/verify-rc13-compat.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = (Get-Content ui/package.json -Raw | ConvertFrom-Json).version
+          node packaging/verify-rc13-compat.mjs dist $version target/rc13-compatibility.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rc13-updater-compatibility-report
+          path: target/rc13-compatibility.json
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ github.event_name == 'workflow_dispatch' && 'signed-release-candidate' || 'signed-release' }}

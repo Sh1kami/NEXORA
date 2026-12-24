@@ -24,6 +24,7 @@
   import LegalCenter from './LegalCenter.svelte';
   import AssistantCenter from './AssistantCenter.svelte';
   import Supporters from './Supporters.svelte';
+  import { donationUiEnabled } from '../../assets/release-features';
   import ProfileCenter from './ProfileCenter.svelte';
   import Guide from './Guide.svelte';
   import VexoraCenter from './VexoraCenter.svelte';
@@ -284,6 +285,9 @@
     catch(cause){error=message(cause);}
   }
   function go(next:string,remember=true){
+    // Old native shortcuts/links must not open a disabled feature or leave a
+    // blank workspace. The About screen still provides issue/feedback links.
+    if(next==='supporters'&&!donationUiEnabled)next='about';
     if(next==='vexora'){openVexora();return;}
     switchApplication('nexora');
     if(remember&&next!==page){tabHistory=tabHistory.slice(0,tabIndex+1);tabHistory.push(next);tabIndex=tabHistory.length-1;}
@@ -468,7 +472,7 @@
             <button class="text-button dashboard-shortcut" onclick={()=>api.native('quick')}><kbd>Alt + N</kbd> {ui("Быстрое меню поверх игры")}</button>
           {:else if page==='legal'}{#key w.server}<div class="page-enter"><LegalCenter {locale} server={w.server}/></div>{/key}
           {:else if page==='assistant'}<div class="page-enter"><AssistantCenter {locale} game={w.game}/></div>
-          {:else if page==='supporters'}<div class="page-enter"><Supporters {locale}/></div>
+          {:else if donationUiEnabled&&page==='supporters'}<div class="page-enter"><Supporters {locale}/></div>
           {:else if page==='profile'||page==='about'}{#key page}<div class="page-enter"><ProfileCenter {page} {w} {locale} {saveLocale} {refresh} openSettings={()=>go('settings')}/></div>{/key}
           {:else if page==='settings'||page==='widgets'}{#key page}<div class="page-enter">
             <Settings {page} {w} {refresh} {locale} {saveLocale} openProfile={()=>go('profile')}/></div>{/key}

@@ -16,17 +16,44 @@ fn main() {
         let production = include_str!("cloud/endpoint.txt").trim();
         println!("cargo:rustc-env=NEXORA_CLOUD_ENDPOINT={production}");
     }
-    let corpus_out=std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("legal-corpus.json");
-    if let Some(path)=std::env::var_os("NEXORA_LEGAL_CORPUS") {
-        println!("cargo:rerun-if-changed={}",std::path::Path::new(&path).display());
-        let data=std::fs::read(path).expect("Read legal corpus");
-        assert!(data.len()<=64_000_000,"Legal corpus exceeds size limit");
-        std::fs::write(corpus_out,data).expect("Embed legal corpus");
-    } else {
-        std::fs::write(corpus_out,[]).expect("Create empty development corpus");
-    }
+    embed_legal_corpus();
     embed_vexora();
     tauri_build::build();
+}
+
+/// Compress the complete offline catalogue losslessly, preserving the
+/// original-byte digest used by existing legal-library.sqlite3 databases.
+fn embed_legal_corpus() {
+    use flate2::{bufread::GzDecoder, Compression, GzBuilder};
+    use sha2::{Digest, Sha256};
+    use std::{env, fs, io::{Read, Write}, path::{Path, PathBuf}};
+
+    const LIMIT: u64 = 64_000_000;
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"))
+        .join("legal-corpus.json.gz");
+    if let Some(path) = env::var_os("NEXORA_LEGAL_CORPUS") {
+        println!("cargo:rerun-if-changed={}", Path::new(&path).display());
+        let mut raw = Vec::new();
+        fs::File::open(path).expect("Open legal corpus")
+            .take(LIMIT + 1).read_to_end(&mut raw).expect("Read legal corpus");
+        assert!(!raw.is_empty() && raw.len() as u64 <= LIMIT, "Legal corpus size invalid");
+        let mut encoder = GzBuilder::new().mtime(0).write(Vec::new(), Compression::best());
+        encoder.write_all(&raw).expect("Compress legal corpus");
+        let compressed = encoder.finish().expect("Complete legal corpus gzip");
+        // Validate the exact single-member gzip before embedding any bytes.
+        let mut decoder = GzDecoder::new(compressed.as_slice());
+        let mut verified = Vec::new();
+        decoder.by_ref().take(LIMIT + 1).read_to_end(&mut verified)
+            .expect("Verify compressed legal corpus");
+        assert!(decoder.get_ref().is_empty() && verified == raw,
+                "Compressed legal corpus does not round-trip exactly");
+        let digest = format!("{:x}", Sha256::digest(&raw));
+        println!("cargo:rustc-env=NEXORA_LEGAL_CORPUS_SHA256={digest}");
+        fs::write(out, compressed).expect("Embed compressed legal corpus");
+    } else {
+        fs::write(out, []).expect("Create empty development corpus");
+        println!("cargo:rustc-env=NEXORA_LEGAL_CORPUS_SHA256=");
+    }
 }
 
 /// The optional sidecar is part of the signed Nexora.exe, not a mutable installed path.

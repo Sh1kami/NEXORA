@@ -493,11 +493,10 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await screenshot('settings-reset');
   }else if(mode==='supporters-live'){
     await onboard('NEXORA_QA_Supporters');
-    await navigate('Поддержать проект');
-    await page.getByText('Подтверждённых платежей пока нет.',{exact:true}).waitFor({timeout:25000});
-    assert.equal(await page.getByText('Приём платежей пока не активирован.',{exact:true}).count(),1);
-    const hall=await command('assistant',{name:'supporters',data:{period:'all'}});assert.equal(hall.count,0);assert.deepEqual(hall.providers,[]);
-    await screenshot('supporters-hall');
+    assert.equal(await page.getByRole('button',{name:/Поддержать проект|Поддержка проекта/}).count(),0);
+    await navigate('О программе');
+    const hall=await command('assistant',{name:'supporters',data:{period:'all'}});assert.ok(hall.count===null||Number.isInteger(hall.count));assert.ok(Array.isArray(hall.providers));
+    await screenshot('deferred-support-help');
   }else if(mode==='service-live'){
     await onboard('NEXORA_QA_Service');
     const services=await command('assistant',{name:'services',data:{}});

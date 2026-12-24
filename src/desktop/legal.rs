@@ -18,8 +18,30 @@ static LIBRARY_OPEN:Mutex<()>=Mutex::new(());
 static CORPUS_IMPORT: Mutex<()> = Mutex::new(());
 static CATALOG_REFRESH:Mutex<()>=Mutex::new(());
 const CORPUS_LIMIT:u64=64_000_000;
-const BUILTIN_CORPUS:&[u8]=include_bytes!(concat!(env!("OUT_DIR"),"/legal-corpus.json"));
-static CORPUS_ID:std::sync::OnceLock<String>=std::sync::OnceLock::new();
+const BUILTIN_CORPUS_GZIP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/legal-corpus.json.gz"));
+const BUILTIN_CORPUS_SHA256: &str = env!("NEXORA_LEGAL_CORPUS_SHA256");
+const BUILTIN_CORPUS_ID: &str = concat!("builtin:", env!("NEXORA_LEGAL_CORPUS_SHA256"));
+
+/// Accept only a complete single gzip member, bounded by the existing
+/// raw-catalogue cap, verified against the original bytes' build-time SHA-256.
+fn decode_builtin_corpus(compressed: &[u8], expected_sha256: &str, limit: u64) -> Result<Vec<u8>> {
+    use flate2::bufread::GzDecoder;
+    use sha2::{Digest, Sha256};
+    if compressed.is_empty() || limit > CORPUS_LIMIT {
+        return Err("Некорректный встроенный каталог правил".into());
+    }
+    let mut decoder = GzDecoder::new(compressed);
+    let mut raw = Vec::new();
+    decoder.by_ref().take(limit + 1).read_to_end(&mut raw)
+        .map_err(|_| "Повреждён встроенный каталог правил".to_owned())?;
+    if raw.is_empty() || raw.len() as u64 > limit || !decoder.get_ref().is_empty() {
+        return Err("Некорректный размер или формат встроенного каталога правил".into());
+    }
+    if format!("{:x}", Sha256::digest(&raw)) != expected_sha256 {
+        return Err("Контрольная сумма встроенного каталога правил не совпадает".into());
+    }
+    Ok(raw)
+}
 
 const SOURCES: &[(&str, &str, &str)] = &[
     (
@@ -134,10 +156,13 @@ pub fn connect(path: &Path) -> Result<Connection> {
         import_corpus_file(&mut db,&seed)?;
     } else if path.with_file_name("legal-corpus.json").is_file() {
         import_corpus_file(&mut db,&path.with_file_name("legal-corpus.json"))?;
-    } else if !BUILTIN_CORPUS.is_empty(){
-        use sha2::{Digest,Sha256};
-        let stamp=CORPUS_ID.get_or_init(||format!("builtin:{:x}",Sha256::digest(BUILTIN_CORPUS)));
-        import_corpus_bytes(&mut db,BUILTIN_CORPUS,stamp)?;
+    } else if !BUILTIN_CORPUS_GZIP.is_empty() && !corpus_loaded(&db, BUILTIN_CORPUS_ID)? {
+        // The original digest/stamp is unchanged, so existing imported
+        // catalogues need no re-import. LIBRARY_OPEN serializes this path.
+        // Release the temporary decompressed bytes after a successful import
+        // rather than permanently adding tens of MB to the resident process.
+        let raw = decode_builtin_corpus(BUILTIN_CORPUS_GZIP, BUILTIN_CORPUS_SHA256, CORPUS_LIMIT)?;
+        import_corpus_bytes(&mut db, &raw, BUILTIN_CORPUS_ID)?;
     }
     Ok(db)
 }
@@ -834,6 +859,51 @@ pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) ->
             _ => Err("Неизвестное действие правового центра".into())
         }
     }).await
+}
+
+#[cfg(test)]
+#[test]
+fn compressed_catalogue_round_trip_rejects_corruption_and_limits() -> Result<()> {
+    use flate2::{write::GzEncoder, Compression};
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
+    let raw = "Правила Phoenix · исходный JSON без изменений".as_bytes();
+    let expected = format!("{:x}", Sha256::digest(raw));
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(raw).map_err(err)?;
+    let gzip = encoder.finish().map_err(err)?;
+    assert_eq!(decode_builtin_corpus(&gzip, &expected, raw.len() as u64)?, raw);
+    assert!(decode_builtin_corpus(&gzip, &expected, raw.len() as u64 - 1).is_err());
+    assert!(decode_builtin_corpus(&gzip, "wrong-digest", CORPUS_LIMIT).is_err());
+    assert!(decode_builtin_corpus(&gzip[..gzip.len() - 2], &expected, CORPUS_LIMIT).is_err());
+    let mut corrupted = gzip.clone();
+    let crc = corrupted.len() - 8;
+    corrupted[crc] ^= 1;
+    assert!(decode_builtin_corpus(&corrupted, &expected, CORPUS_LIMIT).is_err());
+    let mut trailing = gzip.clone();
+    trailing.extend_from_slice(b"trailing");
+    assert!(decode_builtin_corpus(&trailing, &expected, CORPUS_LIMIT).is_err());
+    let mut members = gzip.clone();
+    members.extend_from_slice(&gzip);
+    assert!(decode_builtin_corpus(&members, &expected, CORPUS_LIMIT).is_err());
+    assert!(decode_builtin_corpus(&[], &expected, CORPUS_LIMIT).is_err());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn embedded_catalogue_uses_unchanged_raw_digest() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    if BUILTIN_CORPUS_GZIP.is_empty() {
+        assert!(BUILTIN_CORPUS_SHA256.is_empty());
+    } else {
+        let raw = decode_builtin_corpus(BUILTIN_CORPUS_GZIP, BUILTIN_CORPUS_SHA256, CORPUS_LIMIT)?;
+        assert_eq!(BUILTIN_CORPUS_ID, format!("builtin:{:x}", Sha256::digest(&raw)));
+        let corpus: Corpus = serde_json::from_slice(&raw).map_err(err)?;
+        assert!(!corpus.packs.is_empty());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

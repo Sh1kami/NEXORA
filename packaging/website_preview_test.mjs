@@ -24,10 +24,10 @@ try{
     await page.locator('#demo-panel img[src$="farm.webp"]').waitFor();
     assert.deepEqual(await page.locator('#demo-panel img').evaluate(async img=>{await img.decode();return [img.naturalWidth,img.naturalHeight];}),[2560,1600]);
     await page.screenshot({path:resolve(output,`demo-${width}.png`)});
-    await page.locator('#supporters').scrollIntoViewIfNeeded();await page.getByRole('button',{name:'EN',exact:true}).click();
-    await page.getByRole('heading',{name:'Every step counts.',exact:true}).waitFor();
-    await page.getByText('Payments are not enabled yet.',{exact:true}).waitFor();
-    await page.screenshot({path:resolve(output,`supporters-${width}.png`)});
+    await page.locator('#faq').scrollIntoViewIfNeeded();await page.getByRole('button',{name:'EN',exact:true}).click();
+    await page.getByRole('heading',{name:'Still have questions?',exact:true}).waitFor();
+    assert.equal(await page.locator('section.supporters-section').count(),0);
+    await page.screenshot({path:resolve(output,`faq-${width}.png`)});
     assert.deepEqual(errors,[]);await page.close();
   }
 }finally{await browser?.close();server.kill();}

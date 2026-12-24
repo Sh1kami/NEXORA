@@ -723,3 +723,6 @@ main{background:linear-gradient(180deg,#0b0d15 0%,#0c0f19 34%,#0a0d16 58%,#0d101
   .hero-display{width:min(100%,max(930px,calc(150svh - 350px)))}
   .hero{padding-top:clamp(45px,6.5vh,95px)}
 }
+
+/* Legacy help links land at FAQ while payment UI is deferred. */
+.legacy-help-anchor{display:block;height:0;scroll-margin-top:106px;pointer-events:none}
