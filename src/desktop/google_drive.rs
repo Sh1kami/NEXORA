@@ -751,6 +751,10 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
             let latest=drive.latest_finances(&prefix)?;
             if name=="publish-finances" {
                 let (revision,batches)=ledger.capture_drive_finances(100).map_err(err)?;
+                // revision is a global log cursor, not necessarily a change
+                // owned by this profile. Report the highest actual retained
+                // finance batch separately for the local replay check.
+                let finance_revision=batches.last().map_or(0,|batch|batch.revision);
                 let data=Zeroizing::new(serde_json::to_vec(&batches).map_err(err)?);
                 if data.len() as u64 > FINANCE_LIMIT-40 {return Err("Журнал превышает 8 МБ. Копия не изменена".into());}
                 if let Some((id,name,current))=latest {
@@ -759,12 +763,12 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
                         let saved=verified_finance_batches(&key,&name,current,&drive.download_finances(&id)?)?;
                         let saved=Zeroizing::new(serde_json::to_vec(&saved).map_err(err)?);
                         if saved.as_slice()!=data.as_slice(){return Err("Журнал той же ревизии Google Drive не совпадает. Копия не изменена.".into());}
-                        return Ok(json!({"revision":revision,"unchanged":true,"verified":true}));
+                        return Ok(json!({"revision":revision,"finance_revision":finance_revision,"unchanged":true,"verified":true}));
                     }
                 }
                 let name=format!("{prefix}{revision:020}");
                 drive.upload_finances(&prefix,&name,finance_box(&key,&name,&data)?)?;
-                return Ok(json!({"revision":revision,"verified":true}));
+                return Ok(json!({"revision":revision,"finance_revision":finance_revision,"verified":true}));
             }
             let (id,name,revision)=latest.ok_or("Для этого профиля нет журнала финансов на Google Drive")?;
             let batches=verified_finance_batches(&key,&name,revision,&drive.download_finances(&id)?)?;
