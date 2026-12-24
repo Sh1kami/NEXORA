@@ -147,9 +147,15 @@
 @container finance (max-width:900px){.finance-heading .quick-row{flex:1 1 100%;width:100%}}
 @container finance (max-width:680px){.finance-heading .quick-row{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
-/* Floating workspace tabs. The chrome is part of the canvas, not a separate
-   panel. Keep the 42px native drag/control geometry and existing close hitbox. */
-:root.main-window .titlebar{background:transparent;border-bottom:0;box-shadow:none}
+/* Keep desktop/browser controls from showing through native title buttons.
+   Subtle dark material fades into the body without a hard horizontal seam.
+   The native 42px drag/control geometry and compact two-row layout stay. */
+:root.main-window .titlebar{background:rgb(var(--canvas)/.96);border-bottom:0;box-shadow:none}
+:root.main-window .titlebar:not(.market-active)::after{
+  content:"";position:absolute;top:100%;left:0;right:0;height:12px;pointer-events:none;
+  background:linear-gradient(to bottom,rgb(var(--canvas)/.78),transparent)
+}
+:root.main-window .window-controls .icon-button{color:var(--text)}
 :root.main-window .titlebar.market-active{
   --market-chrome-base:#121c2a;
   background:linear-gradient(180deg,#151e2a,var(--market-chrome-base));

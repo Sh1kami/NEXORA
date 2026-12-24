@@ -207,6 +207,25 @@ def assert_main_rounded(hwnd):
         check(client_to_screen(hwnd,c.byref(origin)))
         assert (origin.x,origin.y,client.right-client.left,client.bottom-client.top)==(
             bounds.left,bounds.top,width,height), "Visible non-client shadow/resize strip remains"
+        # Wry owns a direct WRY_WEBVIEW container. Its actual screen extent
+        # must match the main client at the current native DPI too; a stale
+        # inset child can reveal a second frame even with zero nonclient area.
+        parent_for=bind(user,"GetParent",w.HWND,w.HWND)
+        class_name=bind(user,"GetClassNameW",c.c_int,w.HWND,w.LPWSTR,c.c_int)
+        enum_children=bind(user,"EnumChildWindows",w.BOOL,w.HWND,enum_callback,w.LPARAM)
+        webviews=[]
+        @enum_callback
+        def collect_child(child,_):
+            name=c.create_unicode_buffer(128)
+            if parent_for(child)==hwnd and class_name(child,name,len(name)) and name.value=="WRY_WEBVIEW":
+                webviews.append(child)
+            return True
+        enum_children(hwnd,collect_child,0)
+        assert len(webviews)==1, ("Missing exact Wry child",len(webviews))
+        child_box=w.RECT()
+        check(get_rect(webviews[0],c.byref(child_box)))
+        assert (child_box.left,child_box.top,child_box.right,child_box.bottom)==(
+            bounds.left,bounds.top,bounds.right,bounds.bottom), "WebView child does not fill native client"
         assert window_style(hwnd,-16)&0x00040000, "Native resize frame style was removed"
         hit_test = bind(user,"SendMessageTimeoutW",w.LPARAM,w.HWND,w.UINT,w.WPARAM,w.LPARAM,
                         w.UINT,w.UINT,c.POINTER(c.c_size_t))

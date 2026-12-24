@@ -1,6 +1,6 @@
 export type Preferences = Record<string, string | boolean | null>;
 
-export const DEFAULT_MAIN_WINDOW_OPACITY=60;
+export const DEFAULT_MAIN_WINDOW_OPACITY=70;
 const mainWindow=()=>typeof document!=='undefined'&&document.documentElement.classList.contains('main-window');
 
 export function windowOpacity(options:Preferences,main=mainWindow()){
@@ -20,6 +20,15 @@ export function backdropStrength(options: Preferences,main=mainWindow()) {
   const value=options.ui_backdrop_strength;
   const strength=value===null||value===undefined||value===''?45:Number(value);
   return Number.isFinite(strength)?Math.max(0,Math.min(strength,100)):45;
+}
+
+// Login/recovery is a different surface from an authenticated workspace.
+// Fresh startup may request native blur transiently, but never save it or
+// override a user's explicit system-blur off (or fully opaque background).
+export function startupBackdropStrength(options:Preferences){
+  if(windowOpacity(options,true)>=100)return 0;
+  const value=options.ui_glass_system_blur;
+  return value===undefined||value===null||value===''?40:backdropStrength(options,true);
 }
 
 export const palettes = {

@@ -29,12 +29,15 @@ try{
   const page=await browser.newPage({viewport:{width:1280,height:800},reducedMotion:'reduce',deviceScaleFactor:1});
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/*',route=>route.request().url().startsWith(origin+'/')||route.request().url().startsWith('data:')?route.continue():route.abort());
-  await page.addInitScript(()=>{
+  const fixtureInit=()=>{
+    const params=new URL(location.href).searchParams;
+    const startup=params.has('startup');
     const workspace={server:'Phoenix',nickname:'Демо · QA',accounts:[{id:'cash',name:'Наличные',balance:'1354200',available:true}],archived:[],capital:'1354200',available:'1354200',
       deposits:[],goals:[],stock:[],trades:[],trade:{in_stock:'0',revenue:'0',commission:'0',profit:'0',losses:'0',sales:0,profitable:0},
       farm:[],assets:[],days:[],achievements:[],game:false,advanced:false,templates:[],cloudActive:false,lastReconciliation:null,lastAccount:'cash'};
     const prefs={ui_experimental_glass:'1',ui_effects:'balanced',ui_window_opacity:'100',ui_glass_blur:'65',ui_fx_enabled:'1',ui_star_dismissed:'1',ui_reduced_motion:'1'};
-    if(new URL(location.href).searchParams.has('testDefaults'))delete prefs.ui_window_opacity;
+    if(params.has('testDefaults')||startup)delete prefs.ui_window_opacity;
+    if(startup&&params.has('optout'))prefs.ui_glass_system_blur='0';
     const callbacks=new Map(),listeners=new Map();let next=1;
     const state=window.fixture={workspace,prefs,serviceCalls:[],nativeCalls:[],health:{storage:true,ai:true},hold:false,release:null,online:true,maximized:false};
     Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>state.online});
@@ -43,7 +46,7 @@ try{
     window.__TAURI_INTERNALS__={transformCallback:fn=>{const id=next++;callbacks.set(id,fn);return id;},invoke:async(command,args)=>{
       if(command==='plugin:event|listen'){const id=next++;listeners.set(id,args);return id;}
       if(command==='plugin:event|unlisten'){listeners.delete(args.eventId);return null;}
-      if(command==='bootstrap')return {locale:'ru',server:workspace.server,nickname:workspace.nickname,cloudActive:false,cloudPromptDismissed:true};
+      if(command==='bootstrap')return {locale:'ru',server:startup?null:workspace.server,nickname:startup?null:workspace.nickname,cloudAvailable:false,cloudActive:false,cloudPromptDismissed:true};
       if(command==='workspace')return structuredClone(workspace);
       if(command==='preferences')return {...prefs};
       if(command==='action'&&args.name==='advanced'){workspace.advanced=args.data.enabled;return null;}
@@ -52,6 +55,7 @@ try{
         state.nativeCalls.push({name:args.name,data:structuredClone(args.data)});
         if(args.name==='window-state')state.emit('nexora-window-state',state.maximized);
         if(args.name==='maximize'){state.maximized=!state.maximized;state.emit('nexora-window-state',state.maximized);}
+        if(args.name==='backdrop-radius')return args.data.strength>0?(params.has('fallback')?{state:'fallback',reason:'server-policy'}:{state:'active'}):{state:'clear'};
         return null;
       }
       if(command==='cloud'&&args.name==='status')return {available:true,enabled:false,connected:false,staged:false,status:{pending:0,conflicts:0},conflicts:[],stockRejections:[]};
@@ -67,7 +71,8 @@ try{
       if(command==='update_command'&&args.name==='check')return {status:'up_to_date'};
       return null;
     }};
-  });
+  };
+  await page.addInitScript(fixtureInit);
   if(!baseline)await page.clock.install();
   await page.goto(origin+'/');await page.locator('.simple-dashboard').waitFor();
   await page.locator('.nexora-workspace .lg-host .lg-view').first().waitFor();
@@ -166,17 +171,54 @@ try{
     // saved 100% opacity or explicit system-blur off.
     await page.goto(origin+'/?testDefaults=1');
     await page.locator('.simple-dashboard').waitFor();
-    await page.waitForFunction(()=>document.documentElement.style.getPropertyValue('--window-alpha')==='0.6');
+    await page.waitForFunction(()=>document.documentElement.style.getPropertyValue('--window-alpha')==='0.7');
     await page.waitForFunction(()=>window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength===0));
     assert.equal(await page.evaluate(()=>window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength>0)),false);
     await page.locator('.nexora-workspace .lg-host .lg-view').first().waitFor();
     await corners('default-transparent');
     await page.locator('.bottom-nav').getByRole('button',{name:'Ещё',exact:true}).click();
     await page.locator('.more-grid').getByRole('button',{name:'Настройки',exact:true}).click();
-    assert.equal(await page.getByLabel('Прозрачность фона окна').inputValue(),'40');
+    assert.equal(await page.getByLabel('Прозрачность фона окна').inputValue(),'30');
     assert.equal(await page.getByLabel('Прозрачность фона окна').isVisible(),true);
     assert.equal(await page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'}).isChecked(),false);
     assert.equal(await page.locator('details.appearance-advanced').evaluate(node=>node.open),false);
+  }
+  if(!baseline){
+    // Real built startup/recovery surface at desktop physical scale. The
+    // native mock only records the requested backdrop; it makes no claim
+    // to have measured Windows blur. Inspect actual CSS alpha and controls.
+    for(const dpr of [1,1.25,1.5]){
+      const startupPage=await browser.newPage({viewport:{width:Math.round(1280/dpr),height:Math.round(800/dpr)},deviceScaleFactor:dpr,reducedMotion:'reduce'});
+      startupPage.setDefaultTimeout(15000);
+      startupPage.on('pageerror',e=>errors.push(e.message));
+      await startupPage.route('**/*',route=>route.request().url().startsWith(origin+'/')||route.request().url().startsWith('data:')?route.continue():route.abort());
+      await startupPage.addInitScript(fixtureInit);
+      try{
+        await startupPage.goto(origin+'/?startup=1&fallback=1');
+        await startupPage.locator('.welcome-shell').waitFor();
+        await startupPage.waitForFunction(()=>document.documentElement.dataset.mainStage==='startup'&&window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength===40));
+        const actual=await startupPage.evaluate(()=>{
+          const ctx=document.createElement('canvas').getContext('2d');
+          const alpha=selector=>{
+            ctx.clearRect(0,0,1,1);ctx.fillStyle=getComputedStyle(document.querySelector(selector)).backgroundColor;
+            ctx.fillRect(0,0,1,1);return ctx.getImageData(0,0,1,1).data[3]/255;
+          };
+          const controls=[...document.querySelectorAll('.window-controls button')];
+          return {dpr:devicePixelRatio,app:alpha('#app'),chrome:alpha('.titlebar'),
+            controls:controls.length===3&&controls.every(el=>{
+              const r=el.getBoundingClientRect();
+              return r.width>=30&&r.height>=30&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=42&&document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)?.closest('button')===el;
+            }),rim:getComputedStyle(document.querySelector('.main-glass-frame')).borderTopWidth,
+            preference:window.fixture.prefs.ui_glass_system_blur??null};
+        });
+        assert.ok(actual.dpr===dpr&&actual.app>=.84&&actual.chrome>=.94&&actual.controls&&actual.rim==='0px'&&actual.preference===null,JSON.stringify(actual));
+        await startupPage.screenshot({path:join(out,'startup-'+dpr+'.png'),omitBackground:true,animations:'disabled'});
+        await startupPage.goto(origin+'/?startup=1&optout=1');
+        await startupPage.locator('.welcome-shell').waitFor();
+        await startupPage.waitForFunction(()=>window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength===0));
+        assert.equal(await startupPage.evaluate(()=>window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength>0)),false,'Explicit opt-out remains off before login');
+      }finally{await startupPage.close();}
+    }
   }
   assert.deepEqual(errors,[]);
   console.log(baseline?'PASS original baseline screenshots; indicator initially gray with zero probes': 'PASS rounded glass/background at desktop/compact, settings/opacity, max/restore; startup service poll, single-flight, server changes, malformed reply, stale/offline, manual and periodic throttle');

@@ -53,6 +53,21 @@ async function onboard(nickname,recoveryView=false){
   // Current first-run chooser must not prematurely claim a server/account.
   if(recoveryView){
     assert.equal(await page.locator('input[type=url]').count(),0);
+    await page.waitForFunction(()=>document.documentElement.dataset.mainStage==='startup');
+    const startup=await page.evaluate(()=>{
+      const context=document.createElement('canvas').getContext('2d');
+      const alpha=selector=>{
+        context.clearRect(0,0,1,1);
+        context.fillStyle=getComputedStyle(document.querySelector(selector)).backgroundColor;
+        context.fillRect(0,0,1,1);
+        return context.getImageData(0,0,1,1).data[3]/255;
+      };
+      const title=document.querySelector('.titlebar').getBoundingClientRect();
+      const controls=[...document.querySelectorAll('.window-controls button')].map(b=>b.getBoundingClientRect());
+      return {alpha:alpha('#app'),chrome:alpha('.titlebar'),controls:controls.length===3&&controls.every(r=>r.width>=30&&r.height>=30&&r.left>=0&&r.right<=innerWidth&&r.top>=title.top&&r.bottom<=title.bottom),rim:getComputedStyle(document.querySelector('.main-glass-frame')).borderTopWidth};
+    });
+    assert.ok(startup.alpha>=.84&&startup.chrome>=.94&&startup.controls&&startup.rim==='0px',JSON.stringify(startup));
+    checks.startupReadable=true;
     await page.getByRole('button',{name:'Уже есть профиль? Восстановить'}).click();
     await page.getByLabel('Код восстановления').waitFor();
     await page.getByRole('button',{name:'К первому запуску'}).click();
@@ -130,7 +145,7 @@ try{
       getComputedStyle(document.documentElement).backgroundColor,
       getComputedStyle(document.body).backgroundColor,
       document.documentElement.style.getPropertyValue('--window-alpha')
-    ]),['rgba(0, 0, 0, 0)','rgba(0, 0, 0, 0)','0.6']);
+    ]),['rgba(0, 0, 0, 0)','rgba(0, 0, 0, 0)','0.7']);
     assert.equal(await page.locator('.main-glass-frame .lg-view,.main-glass-frame.lg-host').count(),0,'No second tinted viewport-wide optical plane');
     const maximize=page.getByRole('button',{name:'Развернуть',exact:true});
     await maximize.click();
@@ -146,7 +161,7 @@ try{
     const blur=page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'});
     const strength=page.getByLabel('Сила размытия за окном');
     assert.equal(await opacity.isVisible(),true);
-    assert.equal(await opacity.inputValue(),'40');
+    assert.equal(await opacity.inputValue(),'30');
     assert.equal(await blur.isChecked(),false);
     assert.equal(await strength.isDisabled(),true);
     assert.equal(await strength.inputValue(),'45');

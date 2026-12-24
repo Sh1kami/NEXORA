@@ -270,7 +270,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
       getComputedStyle(document.querySelector('#app')).borderTopLeftRadius,
       getComputedStyle(document.querySelector('.main-glass-frame')).borderTopLeftRadius,
       document.documentElement.style.getPropertyValue('--window-alpha'),
-    ]),['26px','26px','0.6']);
+    ]),['26px','26px','0.7']);
     // Native window controls still perform real maximize / restore; the
     // emitted state synchronizes the optical and client shapes.
     const maximize=page.getByRole('button',{name:'Развернуть',exact:true});
@@ -290,7 +290,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('button',{name:'Сохранить никнейм'}).click();
     await page.getByText('Никнейм сохранён',{exact:true}).waitFor();
     assert.equal(await page.getByLabel('Прозрачность фона окна').isVisible(),true);
-    assert.equal(await page.getByLabel('Прозрачность фона окна').inputValue(),'40');
+    assert.equal(await page.getByLabel('Прозрачность фона окна').inputValue(),'30');
     assert.equal(await page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'}).isChecked(),false);
     await page.getByLabel('Цветовая гамма').selectOption('ocean');
     const extras=page.locator('details.appearance-advanced');
