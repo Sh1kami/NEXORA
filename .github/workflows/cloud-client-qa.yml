@@ -1,35 +1,29 @@
-name: Isolated cloud client QA
+name: Isolated Google and Static ID RC14 QA
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: Published preliminary version whose client is being tested
-        required: true
-        type: string
+  push:
+    branches: ['qa/google-static-rc14']
 
 permissions:
   contents: read
 
 jobs:
   qa:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/qa/google-static-rc14'
     runs-on: windows-latest
     timeout-minutes: 30
     env:
-      QA_VERSION: ${{ inputs.version }}
       NEXORA_CLOUD_ENDPOINT: 'https://script.google.com/macros/s/AKfycbxN_ZeLTHGdt-h2FRD83TUOjBMWIQpobBvooEQdwl0xPLR8IDbEzmZKTMmSOVCX3NnVPA/exec'
       NEXORA_AI_ENDPOINT: ${{ vars.NEXORA_AI_ENDPOINT }}
       NEXORA_GOOGLE_CLIENT_ID: ${{ vars.NEXORA_GOOGLE_CLIENT_ID }}
       NEXORA_GOOGLE_DESKTOP_SECRET: ${{ secrets.NEXORA_GOOGLE_DESKTOP_SECRET }}
     steps:
-      - name: Validate preliminary version
+      - name: Validate isolated endpoint
         shell: pwsh
         run: |
-          if ($env:QA_VERSION -notmatch '^\d+\.\d+\.\d+-rc\.\d+$') { throw 'Only a published preview can be built for QA.' }
           if ($env:NEXORA_CLOUD_ENDPOINT -eq '${{ vars.NEXORA_CLOUD_ENDPOINT }}') { throw 'QA endpoint must be independent.' }
+          if (-not $env:NEXORA_GOOGLE_CLIENT_ID -or -not $env:NEXORA_GOOGLE_DESKTOP_SECRET) { throw 'Google OAuth desktop configuration missing.' }
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/v${{ inputs.version }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -53,6 +47,6 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: isolated-qa-client
+          name: isolated-google-static-qa-rc14
           path: target/release/nexora.exe
           retention-days: 3
