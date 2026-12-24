@@ -104,11 +104,14 @@ async function verifyStandaloneFixture(connection) {
 }
 
 async function verifyConnected() {
+  stage = 'wait native module online';
   await page.locator('.vexora-center .module-status.online').waitFor({timeout:110_000});
+  stage = 'wait embedded iframe visible';
   const frameElement = page.locator('iframe[title="VEXORA"]');
   await frameElement.waitFor({state:'visible',timeout:15_000});
   // Idempotent native call retrieves session from the already authenticated
   // module, never launches a second process.
+  stage = 'read native session and readiness';
   const connection = await command('start_vexora');
   validateSession(connection);
   const ready = readyFor(connection.url);
@@ -116,6 +119,7 @@ async function verifyConnected() {
   assert.equal(await frameElement.getAttribute('src') === connection.url, true);
   assert.equal(await frameElement.getAttribute('referrerpolicy'), 'no-referrer');
   assert.equal(await frameElement.getAttribute('sandbox'), 'allow-scripts allow-same-origin allow-forms allow-downloads');
+  stage = 'verify local API auth';
   const unauth = await fetch(new URL('api/status', connection.url),
     {redirect:'error', signal:AbortSignal.timeout(5000)});
   assert.ok([401,403].includes(unauth.status), 'Unauthenticated API accepted a request');
@@ -125,6 +129,7 @@ async function verifyConnected() {
   const status = await auth.json();
   assert.equal(status.sources.live, false);
   assert.notEqual(status.sources.status, 'demo');
+  stage = 'verify standalone database fixture';
   await verifyStandaloneFixture(connection);
   // Avoid printing the session or its response if a check fails. Only
   // equality booleans are used for secret assertions.
@@ -143,11 +148,14 @@ async function verifyConnected() {
   assert.equal(leakedParent, false, 'Bearer leaked into parent DOM or storage');
   // Chromium CDP may model the cross-origin frame as a separate target.
   // frameElement.contentFrame() still exposes its own page context.
+  stage = 'attach cross-origin embedded frame';
   const child = await frameElement.elementHandle().then(handle => handle.contentFrame());
   assert.ok(child, 'No WebView child frame');
   if (fixtureId) {
+    stage = 'wait embedded preferences rendering';
     await child.locator('.app-shell[data-theme=lagoon][data-optical=minimal]:not(.simple)')
       .waitFor({state:'visible',timeout:15_000});
+    stage = 'wait embedded navigation';
     await child.getByRole('navigation',{name:'Разделы',exact:true}).waitFor({state:'visible',timeout:15_000});
     // Allow the initial authenticated data render and onboarding decision to settle.
     await delay(800);
@@ -155,6 +163,7 @@ async function verifyConnected() {
     report.standalonePreferencesApplied = true;
     report.noRepeatedOnboarding = true;
   }
+  stage = 'verify child token not persisted';
   const leakedChild = await child.evaluate(token => {
     let storage = [];
     for (const read of [()=>localStorage,()=>sessionStorage]) {
@@ -169,6 +178,7 @@ async function verifyConnected() {
 }
 
 async function openFromUi() {
+  stage = 'click native module opt-in';
   await page.getByRole('button',{name:'Открыть VEXORA',exact:true}).click();
   return verifyConnected();
 }
@@ -249,6 +259,22 @@ try {
 } catch (error) {
   // Never print raw CDP responses or assertions that might contain tokens.
   console.error('VEXORA native webview: failed at ' + stage + ' (' + (error?.name ?? 'Error') + ')');
+  try {
+    const current = await Promise.race([command('get_vexora_status'),delay(2500).then(()=>null)]);
+    const known = ['idle','starting','running','stopping','error','not_installed'];
+    const detail = typeof current?.detail === 'string' ? current.detail : '';
+    const state = known.includes(current?.state) ? current.state : 'unknown';
+    const evidence = {
+      state,
+      hasNativeDetail: Boolean(detail),
+      standaloneLock: detail.includes('Закройте отдельный экземпляр'),
+      readinessCount: readdirSync(temporaryRoot,{withFileTypes:true}).filter(x=>x.isDirectory() && x.name.startsWith('nexora-vexora-')).length,
+      onlineIndicator: await page.locator('.vexora-center .module-status.online').count(),
+      failedIndicator: await page.locator('.vexora-center .module-status.failed').count(),
+      iframeCount: await page.locator('iframe[title="VEXORA"]').count()
+    };
+    console.error('Redacted native failure state: ' + JSON.stringify(evidence));
+  } catch { console.error('Redacted native failure state unavailable'); }
   process.exitCode = 1;
 } finally {
   // Disconnect (rather than Browser.close), leaving NEXORA to own its lifecycle.
