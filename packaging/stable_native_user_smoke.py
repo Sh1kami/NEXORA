@@ -20,7 +20,8 @@ import uuid
 ROOT = Path(__file__).resolve().parent.parent
 # Exact stable report contract, independently checked by the release gate.
 MODES = {
-    "fresh": {"recoveryView","localOnboarding","pendingStatic","financeForms","noDonationNavigation","offline","noGame"},
+    "fresh": {"recoveryView","localOnboarding","pendingStatic","financeForms","noDonationNavigation","offline","noGame",
+              "mainWindowGeometry","mainWindowControls","desktopTransparencySettings","appearancePersisted"},
     "upgrade": {"legacyProfile","legacyBalance","legacyStaticUnconfirmed","offline","noGame"},
     "offline": {"localOnboarding","pendingStatic","offlineSyncQueue","offlineMedia","goalStockRental","offline","noGame"},
     "farm-rules": {"localOnboarding","pendingStatic","perJobCalibration","manualCaptureRejected","hunterMethodsSeparate",
@@ -87,6 +88,13 @@ def db_proof(db, mode, account=None):
         elif mode == "fresh":
             assert conn.execute("SELECT SUM(balance) FROM accounts WHERE server='Phoenix'").fetchone() == (243500,)
             assert conn.execute("SELECT COUNT(*) FROM entries WHERE kind IN (2,3)").fetchone() == (2,)
+            # The explicit user-selected desktop opacity/blur survives the
+            # real WebView2 reload and native process close.
+            stored = dict(conn.execute("SELECT key,value FROM local_settings"))
+            assert stored["ui_window_opacity"] == "65"
+            assert stored["ui_glass_system_blur"] == "0"
+            assert stored["ui_backdrop_strength"] == "63"
+            assert stored["ui_fx_enabled"] == "0"
         elif mode == "offline":
             assert conn.execute("SELECT amount FROM entries WHERE kind=2").fetchone() == (500,)
             assert conn.execute("SELECT COUNT(*) FROM sync_queue").fetchone()[0] > 0
@@ -211,6 +219,12 @@ def main():
                     checks=scenario_reply(child.stdout,mode)
                     hwnd=process.windows().get("NEXORA")
                     assert hwnd,"Actual native main window vanished"
+                    if mode == "fresh":
+                        # Bind mainWindowGeometry to the real rounded Win32
+                        # region at the actual monitor DPI, not just CSS or
+                        # a screenshot. Restored straight resize edges must
+                        # remain inside the region, all four corners outside.
+                        smoke.assert_main_rounded(hwnd)
                     smoke.check(smoke.post_message(hwnd,0x0010,0,0))
                     process.wait(20000)
                 db_proof(database,mode,old_account)

@@ -265,10 +265,34 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('heading',{name:'Добро пожаловать'}).waitFor();
     assert.equal(await page.getByLabel('Игровой сервер').inputValue(),'');
     await onboard('NEXORA_QA_Local');
+    await page.locator('.main-glass-frame.lg-host').waitFor();
+    assert.deepEqual(await page.evaluate(()=>[
+      getComputedStyle(document.querySelector('#app')).borderTopLeftRadius,
+      getComputedStyle(document.querySelector('.main-glass-frame')).borderTopLeftRadius,
+      getComputedStyle(document.querySelector('.main-glass-frame .lg-pane')).borderTopLeftRadius,
+      document.documentElement.style.getPropertyValue('--window-alpha'),
+    ]),['26px','26px','26px','0.74']);
+    // Native window controls still perform real maximize / restore; the
+    // emitted state synchronizes the optical and client shapes.
+    const maximize=page.getByRole('button',{name:'Развернуть',exact:true});
+    await maximize.click();
+    await page.waitForFunction(()=>document.documentElement.dataset.windowMaximized==='1');
+    assert.deepEqual(await page.evaluate(()=>[
+      getComputedStyle(document.querySelector('#app')).borderTopLeftRadius,
+      getComputedStyle(document.querySelector('.main-glass-frame')).borderTopLeftRadius
+    ]),['0px','0px']);
+    await screenshot('main-window-maximized');
+    await maximize.click();
+    await page.waitForFunction(()=>document.documentElement.dataset.windowMaximized==='0');
+    assert.equal(await page.locator('#app').evaluate(node=>getComputedStyle(node).borderRadius),'26px');
+    await screenshot('main-window-rounded');
     await navigate('Настройки');
     await page.getByLabel('Игровой никнейм').fill('NEXORA_QA_Renamed');
     await page.getByRole('button',{name:'Сохранить никнейм'}).click();
     await page.getByText('Никнейм сохранён',{exact:true}).waitFor();
+    assert.equal(await page.getByLabel('Прозрачность фона окна').isVisible(),true);
+    assert.equal(await page.getByLabel('Прозрачность фона окна').inputValue(),'26');
+    assert.equal(await page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'}).isChecked(),true);
     await page.getByLabel('Цветовая гамма').selectOption('ocean');
     const extras=page.locator('details.appearance-advanced');
     if(!await extras.evaluate(el=>el.open))await extras.locator('summary').click();
@@ -284,7 +308,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     assert.equal(await page.getByRole('switch',{name:'Сворачивать в трей при закрытии'}).isChecked(),true);
     await page.getByLabel('Прозрачность фона окна').fill('0');
     assert.deepEqual(await page.evaluate(()=>[document.documentElement.dataset.theme,document.documentElement.dataset.background,
-      getComputedStyle(document.body).backgroundColor,getComputedStyle(document.body).backgroundImage]),['ocean','solid','rgb(12, 26, 40)','none']);
+      getComputedStyle(document.querySelector('#app')).backgroundColor,getComputedStyle(document.querySelector('#app')).backgroundImage]),['ocean','solid','rgb(12, 26, 40)','none']);
     await screenshot('settings-ocean-opaque');
     await page.getByLabel('Прозрачность фона окна').fill('35');
     await page.getByLabel('Размытие поверхностей интерфейса').fill('80');

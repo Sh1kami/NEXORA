@@ -85,7 +85,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm --prefix ui run check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node --experimental-strip-types --test ui/tests/identity-cosmetics.test.mjs
+          node --experimental-strip-types --test ui/tests/identity-cosmetics.test.mjs ui/tests/service-monitor.test.mjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm --prefix ui run build
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

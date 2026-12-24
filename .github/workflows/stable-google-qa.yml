@@ -21,9 +21,9 @@ jobs:
       GIT_CONFIG_VALUE_0: 'false'
       GIT_CONFIG_KEY_1: 'core.eol'
       GIT_CONFIG_VALUE_1: 'lf'
-      QA_SOURCE: '5bd406555507666a2ad3495d60af3aa2e26dd5a2'
-      QA_TREE: 'f6a0bb5402004c37e791a0210a5f07d858217d96'
-      QA_OVERLAY_SHA256: 'ceb583998dcfb0d2d0a03b3dfc8678245fbbb9def54de4ec59fa37fa6fd29ef4'
+      QA_SOURCE: '3e8ac9153045cb75755e9217051f9da07edbb18a'
+      QA_TREE: '538f6865027a82231cfc829d369bee00cccbc4ad'
+      QA_OVERLAY_SHA256: '81b63fcf82b6e35edd74eff84f224fb65cad65b66833839f10e4c8b065435cdc'
       NEXORA_GOOGLE_QA_ISOLATED: '1'
       NEXORA_CLOUD_ENDPOINT: 'https://script.google.com/macros/s/AKfycbxN_ZeLTHGdt-h2FRD83TUOjBMWIQpobBvooEQdwl0xPLR8IDbEzmZKTMmSOVCX3NnVPA/exec'
       NEXORA_AI_ENDPOINT: 'https://qa-disabled.invalid/'
@@ -41,7 +41,7 @@ jobs:
       - name: Check out exact reviewed stable source
         uses: actions/checkout@v4
         with:
-          ref: '5bd406555507666a2ad3495d60af3aa2e26dd5a2'
+          ref: '3e8ac9153045cb75755e9217051f9da07edbb18a'
           path: stable-source
           persist-credentials: false
       - uses: actions/setup-node@v4

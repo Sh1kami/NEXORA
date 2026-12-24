@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
+  import { createServiceMonitor, emptyServiceSnapshot } from './service-monitor';
   import { ArrowRight, Check, CircleAlert, CircleUserRound, Minus, PanelLeftClose, PanelLeftOpen, Square, X } from 'lucide-svelte';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { api, message, type Boot, type Workspace } from './api';
@@ -122,14 +123,24 @@
   let error=$state('');
   let toast=$state('');
   let sharedPending=$state(0);
-  let services=$state<{storage:boolean|null;ai:boolean|null}>({storage:null,ai:null});
-  let servicesBusy=false;
-  let servicesState=$derived(services.storage===false||services.ai===false?'error':services.storage===true&&services.ai===true?'ready':'unknown');
+  let serviceReport=$state(emptyServiceSnapshot());
+  let services=$derived(serviceReport.values);
+  let servicesState=$derived(serviceReport.state);
   const serviceText=(value:boolean|null)=>t(value===true?'serviceReady':value===false?'serviceError':'serviceUnknown');
-  async function checkServices(){
-    if(view!=='main'||servicesBusy||document.hidden)return;
-    servicesBusy=true;try{services=await api.assistant<typeof services>('services');}catch{services={storage:false,ai:false};}finally{servicesBusy=false;}
-  }
+  let serviceSummary=$derived(servicesState==='stale'?t('serviceStale'):servicesState==='unknown'&&serviceReport.checking?t('serviceChecking'):serviceText(servicesState==='ready'?true:servicesState==='error'?false:null));
+  const serviceMonitor=createServiceMonitor({
+    read:()=>api.assistant<unknown>('services'),
+    onStatus:value=>serviceReport=value,
+    visible:()=>!document.hidden,
+    online:()=>navigator.onLine!==false,
+  });
+  const checkServices=(force=false)=>serviceMonitor.check(force);
+  // Hydrate on initial valid bootstrap or server switch, not only a click or
+  // a later periodic tick. untrack avoids dependencies on monitor state.
+  $effect(()=>{
+    const server=view==='main'&&!boot?.recovery&&boot?.locale?(w?.server??boot.server??''):'';
+    untrack(()=>serviceMonitor.setServer(server));
+  });
   let guide=$state(false);
   let starPrompt=$state(false);
   let sharedPollActive=false;
@@ -220,6 +231,12 @@
     let disposed=false;
     function keep(unlisten:UnlistenFn){if(disposed)unlisten();else teardown.push(unlisten)}
     void listen('nexora-refresh',()=>void refresh()).then(keep).catch(()=>{});
+    if(view==='main')void listen<boolean>('nexora-window-state',event=>{
+      if(typeof event.payload==='boolean')document.documentElement.dataset.windowMaximized=event.payload?'1':'0';
+    }).then(stop=>{
+      keep(stop);
+      if(!disposed)void api.native('window-state').catch(()=>{});
+    }).catch(()=>{});
     void listen('nexora-appearance-changed',()=>void showPreferences().catch(cause=>error=message(cause))).then(keep).catch(()=>{});
     if(view==='main')void listen<UpdateResult>('nexora-update-result',event=>{
       if(event.payload.status==='update_available'&&event.payload.latest_version!==dismissed)offer=event.payload;
@@ -233,9 +250,10 @@
       }
     },1000);
     const sharedTicker=view==='main'?setInterval(()=>void pollShared(),60000):null;
-    const serviceTicker=view==='main'?setInterval(()=>void checkServices(),120000):null;
+    // Cheap state/expiry heartbeat: native requests stay throttled to two minutes.
+    const serviceTicker=view==='main'?setInterval(()=>void checkServices(),30_000):null;
     const autoClose=view==='notice'?setTimeout(()=>api.native('close'),8500):null;
-    return()=>{disposed=true;teardown.forEach(fn=>fn());clearInterval(ticker);if(sharedTicker)clearInterval(sharedTicker);if(serviceTicker)clearInterval(serviceTicker);if(autoClose)clearTimeout(autoClose);clearTimeout(toastTimer)};
+    return()=>{disposed=true;teardown.forEach(fn=>fn());clearInterval(ticker);if(sharedTicker)clearInterval(sharedTicker);if(serviceTicker)clearInterval(serviceTicker);serviceMonitor.dispose();if(autoClose)clearTimeout(autoClose);clearTimeout(toastTimer)};
   });
   function notify(text:string){
     clearTimeout(toastTimer);toast=ui(text);toastTimer=setTimeout(()=>toast='',2800);
@@ -349,8 +367,8 @@
     catch(cause){error=message(cause)}
   }
 </script>
-<svelte:window onfocus={()=>focused=true} onblur={()=>focused=false} onpointerdown={mouseHistory} onpointerup={mouseHistory} onkeydown={event=>{if(view==='assistant'&&event.key==='Escape'&&!document.querySelector('dialog[open]'))void api.native('close');}} onauxclick={event=>{if([3,4].includes(event.button))event.preventDefault();}}/>
-<svelte:document onvisibilitychange={()=>{visible=!document.hidden;if(visible){void refresh();void pollShared()}}}/>
+<svelte:window onfocus={()=>{focused=true;if(view==='main')void checkServices()}} onblur={()=>focused=false} ononline={()=>{if(view==='main')serviceMonitor.connectionChanged()}} onoffline={()=>{if(view==='main')serviceMonitor.connectionChanged()}} onpointerdown={mouseHistory} onpointerup={mouseHistory} onkeydown={event=>{if(view==='assistant'&&event.key==='Escape'&&!document.querySelector('dialog[open]'))void api.native('close');}} onauxclick={event=>{if([3,4].includes(event.button))event.preventDefault();}}/>
+<svelte:document onvisibilitychange={()=>{visible=!document.hidden;if(visible){void refresh();void pollShared()}if(view==='main')void checkServices()}}/>
 <LiquidOptics/>
 {#if view==='main'}<PointerGlow/><div class="main-glass-frame" hidden={activeApp==='vexora'} aria-hidden="true"></div>{/if}
 {#if view==='main'}
@@ -388,7 +406,7 @@
       </div>
     {/if}
     <div class="window-controls">
-      {#if boot?.server&&boot.locale&&activeApp==='nexora'}<button class="icon-button service-indicator" aria-label={t('services')+' · '+serviceText(servicesState==='ready'?true:servicesState==='error'?false:null)} title={'Apps Script · '+serviceText(services.storage)+'\nCloudflare AI · '+serviceText(services.ai)} onclick={()=>void checkServices()}><span class="server-dot" data-state={servicesState}></span></button>{/if}
+      {#if boot?.server&&boot.locale&&activeApp==='nexora'}<button class="icon-button service-indicator" aria-label={t('services')+' · '+serviceSummary} aria-busy={serviceReport.checking} title={'Apps Script · '+serviceText(services.storage)+'\nCloudflare AI · '+serviceText(services.ai)+'\n'+serviceSummary} onclick={()=>void checkServices(true)}><span class="server-dot" data-state={servicesState}></span></button>{/if}
       {#if boot?.server&&boot.locale&&activeApp==='nexora'}<button class="icon-button window-profile" title={t('profile')} aria-label={t('profile')} onclick={()=>go('profile')}><CircleUserRound size={17}/></button>{/if}
       <button class="icon-button" aria-label={t('minimize')} onclick={()=>api.native('minimize')}><Minus size={16}/></button>
       <button class="icon-button" aria-label={t('maximize')} onclick={()=>api.native('maximize')}><Square size={13}/></button>

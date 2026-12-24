@@ -1,3 +1,5 @@
+diff --git a/build.rs b/build.rs
+index 8a92bd6..5de0265 100644
 --- a/build.rs
 +++ b/build.rs
 @@ -1,4 +1,15 @@
@@ -16,9 +18,11 @@
      println!("cargo:rerun-if-env-changed=NEXORA_UPDATE_PUBLIC_KEY");
      println!("cargo:rerun-if-env-changed=NEXORA_BUILT_AT");
      println!("cargo:rerun-if-env-changed=NEXORA_BUILD_REVISION");
+diff --git a/src/cloud.rs b/src/cloud.rs
+index 30128d9..55a3191 100644
 --- a/src/cloud.rs
 +++ b/src/cloud.rs
-@@ -7,6 +7,7 @@
+@@ -7,6 +7,7 @@ use uuid::Uuid;
  use zeroize::Zeroizing;
  
  const MAX_REPLY: u64 = 2_000_000;
@@ -26,7 +30,7 @@
  
  #[derive(Debug, thiserror::Error)]
  pub enum CloudError {
-@@ -472,9 +473,28 @@
+@@ -472,9 +473,28 @@ pub fn parse_endpoint(text: &str) -> Result<Url> {
      {
          return Err(CloudError::InvalidEndpoint);
      }
@@ -55,9 +59,11 @@
  fn decode(response: Response) -> Result<serde_json::Value> {
      if response.status().is_redirection()
          || response.status().as_u16() == 401
+diff --git a/src/cloud_profile.rs b/src/cloud_profile.rs
+index 87fa50c..19647ad 100644
 --- a/src/cloud_profile.rs
 +++ b/src/cloud_profile.rs
-@@ -195,6 +195,7 @@
+@@ -195,6 +195,7 @@ impl Ledger {
      pub fn stage_cloud_profile(&self, endpoint: &str, nickname: &str, server: &str) -> Result<()> {
          let endpoint = parse_endpoint(endpoint)?;
          let nickname = nickname.trim();
@@ -65,9 +71,152 @@
          if !(3..=32).contains(&nickname.chars().count())
              || !nickname
                  .chars()
+diff --git a/src/desktop/assistant.rs b/src/desktop/assistant.rs
+index 7cc9a0a..f15939c 100644
+--- a/src/desktop/assistant.rs
++++ b/src/desktop/assistant.rs
+@@ -493,6 +493,7 @@ pub(super) fn disk_free_gib(folder:&std::path::Path) -> Option<u64> {
+ }
+ 
+ fn cloud() -> Option<Url> {
++    if option_env!("NEXORA_GOOGLE_QA_ISOLATED")==Some("1"){return None;}
+     let mut url = Url::parse(option_env!("NEXORA_AI_ENDPOINT")?.trim()).ok()?;
+     if url.scheme() != "https"
+         || !url.host_str()?.ends_with(".workers.dev")
+diff --git a/src/desktop/google_drive.rs b/src/desktop/google_drive.rs
+index 14ca9d6..d9389c0 100644
+--- a/src/desktop/google_drive.rs
++++ b/src/desktop/google_drive.rs
+@@ -18,7 +18,8 @@ use zeroize::{Zeroize, Zeroizing};
+ use chacha20poly1305::{aead::{Aead, KeyInit, Payload}, XChaCha20Poly1305, XNonce};
+ 
+ const CREDENTIAL: &str = "google_drive_refresh";
+-const FILE: &str = "nexora-cloud-profile-v1.json";
++const FILE: &str = "nexora-google-qa-stable-060-profile-v1.json";
++const FINANCE_PREFIX: &str = "nexora-google-qa-stable-060-finances-v1-";
+ const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+ const REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
+ const DRIVE: &str = "https://www.googleapis.com/drive/v3/files";
+@@ -34,7 +35,7 @@ fn check_login(request:Option<Uuid>)->Result<()> {
+ 
+ fn finance_prefix(owner: Uuid, key: &[u8; 32]) -> String {
+     let tag = URL_SAFE_NO_PAD.encode(&Sha256::digest(key)[..12]);
+-    format!("nexora-finances-v1-{owner}-{tag}-")
++    format!("{FINANCE_PREFIX}{owner}-{tag}-")
+ }
+ 
+ fn finance_box(key: &[u8; 32], name: &str, archive: &[u8]) -> Result<Vec<u8>> {
+@@ -320,7 +321,7 @@ struct Drive<'a> {
+ impl Drive<'_> {
+     fn delete_profile_files(&self, owner: Uuid) -> Result<()> {
+         let owner = owner.to_string();
+-        let prefix = format!("nexora-finances-v1-{owner}-");
++        let prefix = format!("{FINANCE_PREFIX}{owner}-");
+         let filter = format!("(name = '{FILE}' or name contains '{prefix}') and trashed = false");
+         let mut page = String::new();
+         let mut ids = Vec::new();
+@@ -403,7 +404,7 @@ impl Drive<'_> {
+             .query(&[
+                 ("spaces", "appDataFolder"),
+                 ("q", &filter),
+-                ("fields", "files(id,appProperties)"),
++                ("fields", "files(id,name,appProperties)"),
+                 ("orderBy", "modifiedTime desc"),
+                 ("pageSize", "2"),
+             ])
+@@ -414,6 +415,11 @@ impl Drive<'_> {
+         let files = value["files"]
+             .as_array()
+             .ok_or("Некорректный список файлов Google Drive")?;
++        // An unexpected file name must never be read/patched, especially
++        // when the same real account also contains production NEXORA files.
++        if files.iter().any(|file|file["name"].as_str()!=Some(FILE)) {
++            return Err("Google QA: сервер вернул файл вне тестового пространства".into());
++        }
+         if files.len() > 1
+             && files[0]["appProperties"]["owner"] != files[1]["appProperties"]["owner"]
+         {
+@@ -525,6 +531,10 @@ fn run_profile_recovery<T>(mode:ProfileRecovery, context:&mut T,
+ 
+ #[tauri::command]
+ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, name: String,request_id:Option<String>,confirmed:Option<bool>) -> Result<Value> {
++    // This QA build uses the same approved OAuth client and potentially the
++    // same real account. Revoking the Google grant can affect production.
++    // Local disconnect remains available.
++    if name=="revoke" {return Err("Google QA: отзыв разрешения Google отключён; используйте локальное отключение".into());}
+     let recovery=profile_recovery_mode(&name,confirmed)?;
+     let request=request_id.as_deref().map(Uuid::parse_str).transpose().map_err(err)?;
+     if name=="cancel"{
+@@ -686,6 +696,17 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
+     }).await
+ }
+ 
++#[cfg(test)]
++#[test]
++fn google_qa_isolation_drive_namespace() {
++    let owner=Uuid::new_v4();
++    let prefix=finance_prefix(owner,&[7;32]);
++    assert_eq!(FILE,"nexora-google-qa-stable-060-profile-v1.json");
++    assert_ne!(FILE,"nexora-cloud-profile-v1.json");
++    assert!(prefix.starts_with(&format!("{FINANCE_PREFIX}{owner}-")));
++    assert!(!prefix.starts_with("nexora-finances-v1-"));
++}
++
+ #[cfg(test)]
+ #[test]
+ fn finance_archive_rejects_tampering_cross_profile_and_revision_changes() {
+diff --git a/src/desktop/legal.rs b/src/desktop/legal.rs
+index 69441d2..54ef9f8 100644
+--- a/src/desktop/legal.rs
++++ b/src/desktop/legal.rs
+@@ -917,6 +917,7 @@ pub(super) fn document(db: &Connection, server: &str, id: i64) -> Result<Match>
+ 
+ #[tauri::command]
+ pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) -> Result<Value> {
++    if matches!(name.as_str(),"watch"|"refresh"){return Err("Google QA: обновление внешнего каталога отключено".into());}
+     let path = state.path.clone();
+     blocking(move || {
+         let mut db = connect(&path)?;
+diff --git a/src/desktop/media.rs b/src/desktop/media.rs
+index 3f36bd2..aa131fb 100644
+--- a/src/desktop/media.rs
++++ b/src/desktop/media.rs
+@@ -103,6 +103,12 @@ pub async fn cloud(
+     name: String,
+     data: Value,
+ ) -> Result<Value> {
++    if name=="admin-panel-status" || name=="admin-panel-launch"{
++        return Ok(json!({"authorized":false,"installed":false,"launched":false}));
++    }
++    if name=="restore" || name=="endpoint"{
++        return Err("Google QA: импорт чужого профиля и изменение адреса отключены".into());
++    }
+     let state = state.inner().clone();
+     blocking(move || {
+         if name=="sync" {
+@@ -137,6 +143,7 @@ pub async fn cloud(
+                     let url=endpoint(&ledger)?.ok_or("Облачный сервис не настроен")?;
+                     ledger.ensure_new_google_profile(&url).map_err(err)?;
+                     let nick=setting(&ledger,"profile_nickname")?.ok_or("Укажите игровой никнейм")?;
++                    if !nick.starts_with("NEXORA_QA_"){return Err("Google QA: используйте новый ник NEXORA_QA_…".into());}
+                     let server=ledger.active_server().map_err(err)?.ok_or("Выберите сервер")?;
+                     let static_status=ledger.static_status(&server).map_err(err)?;
+                     if static_status.id.is_none()||matches!(static_status.state,nexora::cloud_static::StaticState::Conflict|nexora::cloud_static::StaticState::Unconfirmed){
+@@ -274,6 +281,9 @@ fn pick(_: bool, _: &str, _: &str) -> Result<PathBuf> {
+ 
+ #[tauri::command]
+ pub async fn storage(app: AppHandle, state: tauri::State<'_, State>, name: String, data: Value) -> Result<Value> {
++    if matches!(name.as_str(),"restore"|"backup"|"csv"|"delete-account"){
++        return Err("Google QA: импорт, экспорт и удаление аккаунта отключены".into());
++    }
+     let state = state.inner().clone();
+     blocking(move || {
+         let path = &state.path;
+diff --git a/src/desktop/mod.rs b/src/desktop/mod.rs
+index e7de2e8..012568f 100644
 --- a/src/desktop/mod.rs
 +++ b/src/desktop/mod.rs
-@@ -42,11 +42,13 @@
+@@ -42,11 +42,13 @@ pub fn app_details() -> Result<Value> {
          "builtAt": option_env!("NEXORA_BUILT_AT"),
          "architecture": std::env::consts::ARCH,
          "installed": installed,
@@ -81,7 +230,7 @@
      if page=="farm-suggestion" {
          let job=job.as_deref().map(str::trim).filter(|value|!value.is_empty()&&value.chars().count()<=128).ok_or("Проверьте название работы")?;
          let mut url=reqwest::Url::parse("https://github.com/Sh1kami/NEXORA/issues/new").map_err(err)?;
-@@ -72,35 +74,92 @@
+@@ -72,35 +74,92 @@ pub fn now() -> i64 {
          .map_or(0, |duration| duration.as_secs() as i64)
  }
  
@@ -200,132 +349,11 @@
  }
  
  pub async fn blocking<T: Send + 'static>(
---- a/src/desktop/google_drive.rs
-+++ b/src/desktop/google_drive.rs
-@@ -18,7 +18,8 @@
- use chacha20poly1305::{aead::{Aead, KeyInit, Payload}, XChaCha20Poly1305, XNonce};
- 
- const CREDENTIAL: &str = "google_drive_refresh";
--const FILE: &str = "nexora-cloud-profile-v1.json";
-+const FILE: &str = "nexora-google-qa-stable-060-profile-v1.json";
-+const FINANCE_PREFIX: &str = "nexora-google-qa-stable-060-finances-v1-";
- const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
- const REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
- const DRIVE: &str = "https://www.googleapis.com/drive/v3/files";
-@@ -34,7 +35,7 @@
- 
- fn finance_prefix(owner: Uuid, key: &[u8; 32]) -> String {
-     let tag = URL_SAFE_NO_PAD.encode(&Sha256::digest(key)[..12]);
--    format!("nexora-finances-v1-{owner}-{tag}-")
-+    format!("{FINANCE_PREFIX}{owner}-{tag}-")
- }
- 
- fn finance_box(key: &[u8; 32], name: &str, archive: &[u8]) -> Result<Vec<u8>> {
-@@ -320,7 +321,7 @@
- impl Drive<'_> {
-     fn delete_profile_files(&self, owner: Uuid) -> Result<()> {
-         let owner = owner.to_string();
--        let prefix = format!("nexora-finances-v1-{owner}-");
-+        let prefix = format!("{FINANCE_PREFIX}{owner}-");
-         let filter = format!("(name = '{FILE}' or name contains '{prefix}') and trashed = false");
-         let mut page = String::new();
-         let mut ids = Vec::new();
-@@ -403,7 +404,7 @@
-             .query(&[
-                 ("spaces", "appDataFolder"),
-                 ("q", &filter),
--                ("fields", "files(id,appProperties)"),
-+                ("fields", "files(id,name,appProperties)"),
-                 ("orderBy", "modifiedTime desc"),
-                 ("pageSize", "2"),
-             ])
-@@ -414,6 +415,11 @@
-         let files = value["files"]
-             .as_array()
-             .ok_or("Некорректный список файлов Google Drive")?;
-+        // An unexpected file name must never be read/patched, especially
-+        // when the same real account also contains production NEXORA files.
-+        if files.iter().any(|file|file["name"].as_str()!=Some(FILE)) {
-+            return Err("Google QA: сервер вернул файл вне тестового пространства".into());
-+        }
-         if files.len() > 1
-             && files[0]["appProperties"]["owner"] != files[1]["appProperties"]["owner"]
-         {
-@@ -525,6 +531,10 @@
- 
- #[tauri::command]
- pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, name: String,request_id:Option<String>,confirmed:Option<bool>) -> Result<Value> {
-+    // This QA build uses the same approved OAuth client and potentially the
-+    // same real account. Revoking the Google grant can affect production.
-+    // Local disconnect remains available.
-+    if name=="revoke" {return Err("Google QA: отзыв разрешения Google отключён; используйте локальное отключение".into());}
-     let recovery=profile_recovery_mode(&name,confirmed)?;
-     let request=request_id.as_deref().map(Uuid::parse_str).transpose().map_err(err)?;
-     if name=="cancel"{
-@@ -687,6 +697,17 @@
- }
- 
- #[cfg(test)]
-+#[test]
-+fn google_qa_isolation_drive_namespace() {
-+    let owner=Uuid::new_v4();
-+    let prefix=finance_prefix(owner,&[7;32]);
-+    assert_eq!(FILE,"nexora-google-qa-stable-060-profile-v1.json");
-+    assert_ne!(FILE,"nexora-cloud-profile-v1.json");
-+    assert!(prefix.starts_with(&format!("{FINANCE_PREFIX}{owner}-")));
-+    assert!(!prefix.starts_with("nexora-finances-v1-"));
-+}
-+
-+#[cfg(test)]
- #[test]
- fn finance_archive_rejects_tampering_cross_profile_and_revision_changes() {
-     let owner=Uuid::new_v4();
---- a/src/desktop/media.rs
-+++ b/src/desktop/media.rs
-@@ -103,6 +103,12 @@
-     name: String,
-     data: Value,
- ) -> Result<Value> {
-+    if name=="admin-panel-status" || name=="admin-panel-launch"{
-+        return Ok(json!({"authorized":false,"installed":false,"launched":false}));
-+    }
-+    if name=="restore" || name=="endpoint"{
-+        return Err("Google QA: импорт чужого профиля и изменение адреса отключены".into());
-+    }
-     let state = state.inner().clone();
-     blocking(move || {
-         if name=="sync" {
-@@ -137,6 +143,7 @@
-                     let url=endpoint(&ledger)?.ok_or("Облачный сервис не настроен")?;
-                     ledger.ensure_new_google_profile(&url).map_err(err)?;
-                     let nick=setting(&ledger,"profile_nickname")?.ok_or("Укажите игровой никнейм")?;
-+                    if !nick.starts_with("NEXORA_QA_"){return Err("Google QA: используйте новый ник NEXORA_QA_…".into());}
-                     let server=ledger.active_server().map_err(err)?.ok_or("Выберите сервер")?;
-                     let static_status=ledger.static_status(&server).map_err(err)?;
-                     if static_status.id.is_none()||matches!(static_status.state,nexora::cloud_static::StaticState::Conflict|nexora::cloud_static::StaticState::Unconfirmed){
-@@ -274,6 +281,9 @@
- 
- #[tauri::command]
- pub async fn storage(app: AppHandle, state: tauri::State<'_, State>, name: String, data: Value) -> Result<Value> {
-+    if matches!(name.as_str(),"restore"|"backup"|"csv"|"delete-account"){
-+        return Err("Google QA: импорт, экспорт и удаление аккаунта отключены".into());
-+    }
-     let state = state.inner().clone();
-     blocking(move || {
-         let path = &state.path;
---- a/src/desktop/assistant.rs
-+++ b/src/desktop/assistant.rs
-@@ -493,6 +493,7 @@
- }
- 
- fn cloud() -> Option<Url> {
-+    if option_env!("NEXORA_GOOGLE_QA_ISOLATED")==Some("1"){return None;}
-     let mut url = Url::parse(option_env!("NEXORA_AI_ENDPOINT")?.trim()).ok()?;
-     if url.scheme() != "https"
-         || !url.host_str()?.ends_with(".workers.dev")
+diff --git a/src/desktop/native.rs b/src/desktop/native.rs
+index f2e2ca4..51286f3 100644
 --- a/src/desktop/native.rs
 +++ b/src/desktop/native.rs
-@@ -344,6 +344,7 @@
+@@ -344,6 +344,7 @@ pub async fn native(
      name: String,
      data: Value,
  ) -> Result<()> {
@@ -333,19 +361,11 @@
      match name.as_str() {
          "show" => window.show().map_err(err)?,
          "minimize" => window.minimize().map_err(err)?,
---- a/src/desktop/legal.rs
-+++ b/src/desktop/legal.rs
-@@ -917,6 +917,7 @@
- 
- #[tauri::command]
- pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) -> Result<Value> {
-+    if matches!(name.as_str(),"watch"|"refresh"){return Err("Google QA: обновление внешнего каталога отключено".into());}
-     let path = state.path.clone();
-     blocking(move || {
-         let mut db = connect(&path)?;
+diff --git a/src/main.rs b/src/main.rs
+index 80a08ac..576671c 100644
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -15,6 +15,11 @@
+@@ -15,6 +15,11 @@ use std::sync::{atomic::AtomicBool, Arc, Mutex};
  use tauri::Manager;
  
  fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -357,7 +377,7 @@
      update_paths::initialize_transparent_webview();
      let probe = std::env::args_os().any(|value| value == "--update-probe");
      let tray_start = std::env::args_os().any(|value| value == "--tray");
-@@ -112,9 +117,7 @@
+@@ -114,9 +119,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                  // tray could not be created.
                  window.show()?;
              }
@@ -368,9 +388,37 @@
              Ok(())
          })
          .invoke_handler(tauri::generate_handler![
+diff --git a/src/start_menu.rs b/src/start_menu.rs
+index 3d6cc3a..6420015 100644
+--- a/src/start_menu.rs
++++ b/src/start_menu.rs
+@@ -19,7 +19,7 @@ use windows::{
+     },
+ };
+ 
+-const APP_ID: &str = "com.nexora.desktop";
++const APP_ID: &str = "com.nexora.googleqa.stable060";
+ const ACTIVATE: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 31;
+ 
+ pub fn identify() {
+diff --git a/src/startup.rs b/src/startup.rs
+index 21d76ee..7cb41ad 100644
+--- a/src/startup.rs
++++ b/src/startup.rs
+@@ -5,7 +5,7 @@ use winreg::{
+ };
+ 
+ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+-const VALUE: &str = "NEXORA.Desktop";
++const VALUE: &str = "NEXORA.GoogleQA.Stable060";
+ 
+ fn command(background: bool) -> io::Result<String> {
+     let suffix = if background { " --tray" } else { "" };
+diff --git a/src/updates.rs b/src/updates.rs
+index 67f0a75..2e1a783 100644
 --- a/src/updates.rs
 +++ b/src/updates.rs
-@@ -153,6 +153,9 @@
+@@ -153,6 +153,9 @@ pub async fn update_command(
      name: String,
      version: Option<String>,
  ) -> Result<Value> {
@@ -380,28 +428,8 @@
      let state = state.inner().clone();
      if name == "ready" && std::env::args().any(|arg| arg == "--update-probe") {
          let path = probe_path()?;
---- a/src/start_menu.rs
-+++ b/src/start_menu.rs
-@@ -19,7 +19,7 @@
-     },
- };
- 
--const APP_ID: &str = "com.nexora.desktop";
-+const APP_ID: &str = "com.nexora.googleqa.stable060";
- const ACTIVATE: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 31;
- 
- pub fn identify() {
---- a/src/startup.rs
-+++ b/src/startup.rs
-@@ -5,7 +5,7 @@
- };
- 
- const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
--const VALUE: &str = "NEXORA.Desktop";
-+const VALUE: &str = "NEXORA.GoogleQA.Stable060";
- 
- fn command(background: bool) -> io::Result<String> {
-     let suffix = if background { " --tray" } else { "" };
+diff --git a/tauri.conf.json b/tauri.conf.json
+index 971337e..6265740 100644
 --- a/tauri.conf.json
 +++ b/tauri.conf.json
 @@ -1,7 +1,7 @@
@@ -423,9 +451,11 @@
          "create": false,
          "width": 1280,
          "height": 800,
+diff --git a/ui/src/App.svelte b/ui/src/App.svelte
+index 60065f7..7a41ead 100644
 --- a/ui/src/App.svelte
 +++ b/ui/src/App.svelte
-@@ -380,7 +380,7 @@
+@@ -398,7 +398,7 @@
        </div>
      {/if}
      <div class="title-drag" role="presentation" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}

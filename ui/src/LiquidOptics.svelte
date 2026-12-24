@@ -39,6 +39,9 @@
           // A diagonal, low-intensity rim with a much weaker transmitted
           // reflection retains true refraction without bright twin stripes.
           shine:frame?.10:.16,glow:frame?.035:.045,rim:.8,back:.22,side:.14,light:325,
+          // Use the same explicit radius as the client clip, including zero
+          // when maximized. Updating the signature redraws the optical maps.
+          radius:frame?Math.max(0,parseFloat(getComputedStyle(node).borderTopLeftRadius)||0):null,
           shade:.07,profile:'round',canvas:false,
         };
         const signature=JSON.stringify(options);
@@ -51,7 +54,7 @@
     }
     function schedule(){if(!frame)frame=requestAnimationFrame(refresh);}
     const preferences=new MutationObserver(schedule);
-    preferences.observe(root,{attributes:true,attributeFilter:['data-liquid','data-effects','data-glass-adaptive','data-glass-game','data-theme','data-active-app','style','class']});
+    preferences.observe(root,{attributes:true,attributeFilter:['data-liquid','data-effects','data-glass-adaptive','data-glass-game','data-theme','data-active-app','data-window-maximized','style','class']});
     const content=new MutationObserver(records=>{
       if(records.some(record=>record.type==='attributes'||[...record.addedNodes,...record.removedNodes].some(node=>node instanceof HTMLElement&&!node.matches('lg-layer, .lg-host *'))))schedule();
     });

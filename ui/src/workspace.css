@@ -3,7 +3,7 @@
   --canvas:10 13 18;--material:32 36 47;--glow:145 120 205;
   --accent:#d2c2f8;--violet:#ab92e7;--muted:#adb4c2;--text:#f2f3f8;
 }
-:root.main-window{--workspace-radius:18px;--vexora-accent:#8bdcfa}
+:root.main-window{--workspace-radius:24px;--vexora-accent:#8bdcfa}
 :root.main-window:not([data-effects=minimal]){
   --glass-fill:linear-gradient(145deg,rgb(var(--material) / .54),rgb(var(--canvas) / .68));
   --glass-edge:inset 0 1px rgb(255 255 255 / .065),0 7px 24px rgb(0 0 0 / .17);
@@ -52,7 +52,7 @@
 .nexora-workspace .nav-group button{border-radius:9px}
 .nexora-workspace .nav-group button.active{background:linear-gradient(100deg,var(--accent-wash),var(--accent-soft));border-color:var(--accent-line);box-shadow:inset 2px 0 var(--accent)}
 .nexora-workspace .nav-group button.active svg{color:var(--accent)}
-.nexora-workspace .workspace .card,.nexora-workspace .finance-panel{border-radius:var(--workspace-radius)}
+.nexora-workspace .workspace .card,.nexora-workspace .finance-panel,:root.main-window .dialog.glass{border-radius:var(--workspace-radius)}
 .nexora-workspace .workspace .glass,.nexora-workspace .bottom-nav.glass{border-color:color-mix(in srgb,var(--accent) 10%,var(--line))}
 .nexora-workspace .simple-balance.glass{border-color:var(--accent-line)}
 :root.main-window .nexora-workspace button.primary{background:var(--primary-fill);border-color:color-mix(in srgb,var(--accent) 55%,white);box-shadow:inset 0 1px #fff4,0 3px 12px var(--accent-glow)}
@@ -123,7 +123,7 @@
 .nexora-workspace .finance-panel .finance-pairs dd{font-weight:650}
 .nexora-workspace .finance-chart .chart-gridline{stroke:var(--divider)}
 .nexora-workspace .chart-metrics button.active{box-shadow:inset 0 1px var(--accent-edge);border-color:var(--accent-edge)}
-.nexora-workspace .simple-balance.glass{border-radius:24px}
+.nexora-workspace .simple-balance.glass{border-radius:var(--workspace-radius)}
 :root.main-window:not([data-effects=minimal]) .nexora-workspace .simple-balance.glass:not(.lg-host){
   background:radial-gradient(ellipse at 6% -10%,rgb(var(--glow)/.21),transparent 70%),linear-gradient(150deg,rgb(var(--material)/.78),rgb(var(--canvas)/.87));
 }
@@ -132,8 +132,8 @@
   background:radial-gradient(ellipse at 85% -16%,rgb(var(--glow)/.22),transparent 65%),radial-gradient(ellipse at 9% 4%,rgb(var(--glow)/.09),transparent 60%);
 }
 .nexora-workspace .simple-balance .display-money{font-weight:740;letter-spacing:-.053em}
-.nexora-workspace .simple-card{border-radius:20px}
-.nexora-workspace .bottom-nav.glass{border-radius:20px}
+.nexora-workspace .simple-card{border-radius:var(--workspace-radius)}
+.nexora-workspace .bottom-nav.glass{border-radius:var(--workspace-radius)}
 :root:not([data-effects=minimal]) .cursor-glow{--spotlight-alpha:.145;--spotlight-edge:.055}
 :root[data-effects=high] .cursor-glow{--spotlight-alpha:.20;--spotlight-edge:.075}
 @container finance (min-width:921px){

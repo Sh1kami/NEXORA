@@ -100,6 +100,7 @@ pub async fn action(
             | "deposit-forecast"
             | "onboard"
             | "static-confirm"
+            | "static-status"
     );
     let result = blocking(move || {
         let mut ledger = open(&state.path)?;
@@ -224,7 +225,7 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
             .set_local_setting("ui_advanced", if enabled { "1" } else { "0" })
             .map_err(err)?,
         "reset-appearance" => {
-            ledger.set_local_settings(&[("ui_theme","violet"),("ui_background","gradient"),("ui_neon","0"),("ui_neon_animation","0"),("ui_fx_enabled","1"),("ui_window_opacity","100"),("ui_zoom","1"),("ui_reduced_motion","0"),("ui_effects","balanced"),("ui_experimental_glass","1"),("ui_glass_adaptive","0"),("ui_glass_system_blur",""),("ui_glass_blur","65"),("ui_backdrop_strength","45"),("ui_sidebar_collapsed","0")]).map_err(err)?;
+            ledger.set_local_settings(&[("ui_theme","violet"),("ui_background","gradient"),("ui_neon","0"),("ui_neon_animation","0"),("ui_fx_enabled","1"),("ui_window_opacity","74"),("ui_zoom","1"),("ui_reduced_motion","0"),("ui_effects","balanced"),("ui_experimental_glass","1"),("ui_glass_adaptive","0"),("ui_glass_system_blur",""),("ui_glass_blur","65"),("ui_backdrop_strength","45"),("ui_sidebar_collapsed","0")]).map_err(err)?;
         }
         "preference" => {
             let key = text_at("key");

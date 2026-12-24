@@ -31,10 +31,29 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
   border-color:var(--line);
   box-shadow:inset 0 1px var(--divider),0 8px 24px rgb(0 0 0 / .14);
 }
-:root.main-window body{background-color:rgb(var(--canvas) / var(--window-alpha));background-image:
-  radial-gradient(ellipse at 72% -10%,rgb(var(--glow) / calc(var(--background-halo) * var(--window-alpha))),transparent 55%),
-  radial-gradient(ellipse at 8% 95%,rgb(var(--material) / calc(var(--background-base-halo) * var(--window-alpha))),transparent 62%)}
-:root.main-window[data-background=solid] body{background-image:none}
+/* One client-area shape for background, WebView content and optical rim.
+   The native HWND/backdrop uses the same 26 logical-pixel radius. A body
+   background would propagate to the rectangular root canvas. */
+:root.main-window{--main-window-radius:26px;--window-alpha:.74;background:transparent}
+/* A full-window filtered copy of the tinted canvas would otherwise nearly
+   square its opacity (65% + 65% over itself -> ~88%). Keep genuine glass at
+   the rim, but attenuate only its full-size refracted view as transparency
+   increases. Inner card optics, material and explicit opaque mode remain. */
+:root.main-window .main-glass-frame .lg-view{
+  opacity:clamp(.16,calc((var(--window-alpha) - .75) * 4.2 + .16),1);
+}
+:root.main-window[data-window-maximized="1"]{--main-window-radius:0px}
+:root.main-window body{background:transparent}
+:root.main-window #app{
+  border-radius:var(--main-window-radius);overflow:hidden;
+  clip-path:inset(0 round var(--main-window-radius));
+  background-color:rgb(var(--canvas) / var(--window-alpha));background-image:
+    radial-gradient(ellipse at 72% -10%,rgb(var(--glow) / calc(var(--background-halo) * var(--window-alpha))),transparent 55%),
+    radial-gradient(ellipse at 8% 95%,rgb(var(--material) / calc(var(--background-base-halo) * var(--window-alpha))),transparent 62%);
+}
+:root.main-window[data-background=solid] #app{background-image:none}
+/* Modal top-layer backdrops do not inherit an ancestor's clipping. */
+:root.main-window dialog::backdrop{clip-path:inset(0 round var(--main-window-radius))}
 :root.child-window[data-liquid=on] .overlay.glass{
   --tint-alpha:calc(var(--widget-opacity,.95)*.74);
   background:radial-gradient(ellipse at 18% 0%,var(--accent-soft),transparent 65%),
@@ -69,7 +88,7 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
 /* The imported glass library paints the refraction and edge in its own layer. */
 :root[data-liquid=on] .lg-host{background:transparent!important;backdrop-filter:none!important}
 :root[data-liquid=on] .lg-host .lg-pane{pointer-events:none}
-.main-glass-frame{position:fixed;inset:0;border-radius:12px;pointer-events:none;z-index:-1}
+.main-glass-frame{position:fixed;inset:0;border-radius:var(--main-window-radius,26px);pointer-events:none;z-index:-1}
 :root.main-window #app{isolation:isolate;position:relative}
 :root.child-window .overlay{--widget-opacity:var(--window-alpha,.73)}
 :root.child-window[data-liquid=on] .overlay.glass:not(.lg-host):not(.widget-content-only),
