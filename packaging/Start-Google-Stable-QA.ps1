@@ -2,8 +2,8 @@
 [CmdletBinding()]
 param([string]$ResumeSession)
 $ErrorActionPreference = 'Stop'
-$sourceExpected = 'b053fda48975b93d6df7290f86c2203725f87443'
-$treeExpected = 'a4766a04f06f262891a9a323bb9a9236f1f14cf0'
+$sourceExpected = 'f23395e102b16f562442669a4523d2c9b499414d'
+$treeExpected = 'ef07dde5e4535c5a5842026d12ac4df3ded6ce97'
 $overlayExpected = '2f75c84bb96f36eac0cde6cf2305730c40b9fcf804a7986b2eb707d1dfdc07e2'
 $marker = 'NEXORA-STABLE-GOOGLE-QA-V1'
 $artifactName = 'Nexora-Google-QA.exe'
