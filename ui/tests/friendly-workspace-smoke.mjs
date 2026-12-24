@@ -57,13 +57,13 @@ async function fixture(page,locale='ru',activeFarm=false,advanced=false){
         if(name==='preference'){prefs[data.key]=data.value;return null;}
         if(name==='analytics')return {days:workspace.days,categories:[]};
         if(name==='entry'){
-          const delta=Number(data.amount)*(data.type==='expense'?-1:1);
+          const delta=Number(String(data.amount).replace(/\s/g,''))*(data.type==='expense'?-1:1);
           workspace.accounts.find(a=>a.id===data.account).balance=String(Number(workspace.accounts.find(a=>a.id===data.account).balance)+delta);
           workspace.available=String(Number(workspace.available)+delta);workspace.capital=String(Number(workspace.capital)+delta);
           return null;
         }
         if(name==='stock-buy'){
-          workspace.stock.push({id:'stock-1',name:data.title,units:Number(data.units),cost:String(Number(data.amount)*Number(data.units))});return 'stock-1';
+          workspace.stock.push({id:'stock-1',name:data.title,units:Number(data.units),cost:String(Number(String(data.amount).replace(/\s/g,''))*Number(data.units))});return 'stock-1';
         }
         if(name==='farm-state'){
           const session=workspace.farm.find(item=>item.id===data.id);
@@ -103,7 +103,7 @@ let browser;
 try{
   browser=await chromium.launch({executablePath:process.env.NEXORA_CHROMIUM_EXECUTABLE,headless:true,args:['--no-sandbox','--disable-gpu','--disable-dev-shm-usage']});
   const errors=[];
-  const page=await browser.newPage({viewport:{width:1280,height:850},reducedMotion:'reduce'});
+  const page=await browser.newPage({viewport:{width:1280,height:850},reducedMotion:'reduce'});page.setDefaultTimeout(10000);
   page.on('pageerror',e=>errors.push(e.message));
   await fixture(page,'ru',true,false);await page.goto(origin+'/');
   const simple=page.locator('.simple-dashboard');await simple.waitFor();
