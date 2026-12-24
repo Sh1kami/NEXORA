@@ -1,7 +1,8 @@
 <script lang="ts">
+  import mark from '../../assets/brand/nexora-mark.svg';
   let { size=64 }: {size?:number}=$props();
 </script>
-<svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true">
-  <rect x=".5" y=".5" width="63" height="63" rx="18" fill="#2b263f" stroke="#75639b"/>
-  <path d="M19 45V19L45 45V19" stroke="#cec3ff" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>
+<img class="nexora-brand-mark" src={mark} width={size} height={size} alt="" aria-hidden="true" draggable="false"/>
+<style>
+  .nexora-brand-mark{display:block;flex:none;object-fit:contain;filter:drop-shadow(0 0 6px var(--accent-glow, #a89aff32))}
+</style>
