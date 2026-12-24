@@ -56,29 +56,36 @@
   </header>
 
   <div class="simple-overview">
-  <section class="glass simple-balance" aria-label={t('available')}>
-    <p class="balance-label"><Wallet size={17}/> {t('available')}</p>
-    <strong class="display-money" bind:this={balanceText}>{money(w.available,locale)}</strong>
-    <div class="balance-foot">
-      <p class:negative={today < 0n} class:positive={today > 0n} class:muted={today === 0n}>{signed(today,locale)} {t('today')}</p>
-      <div class="balance-updated">{#if w.lastReconciliation}<small class="muted">{lastCheck}</small>{/if}<button class="secondary" title={lastCheck} onclick={() => open(reconcile(w))}>{t('reconcile')}</button></div>
-    </div>
-  </section>
-  <section class="simple-action-panel" aria-label={t('quickActions')}><h2>{t('quickActions')}</h2><QuickActions {w} {open} {locale} simple /></section>
+    <section class="glass simple-balance" aria-label={t('available')}>
+      <p class="balance-label"><span class="hero-wallet"><Wallet size={17}/></span> {t('available')}</p>
+      <strong class="display-money" bind:this={balanceText}>{money(w.available,locale)}</strong>
+      <div class="balance-foot">
+        <p class="balance-change" class:negative={today < 0n} class:positive={today > 0n} class:muted={today === 0n}><strong>{signed(today,locale)}</strong> <span>{t('today')}</span></p>
+        <div class="balance-updated">{#if w.lastReconciliation}<small class="muted">{lastCheck}</small>{/if}<button class="secondary" title={lastCheck} onclick={() => open(reconcile(w))}>{t('reconcile')}</button></div>
+      </div>
+    </section>
+    <section class="simple-action-panel" aria-label={t('quickActions')}><h2>{t('quickActions')}</h2><QuickActions {w} {open} {locale} simple /></section>
   </div>
 
   <div class="simple-pair">
     <section class="glass simple-card simple-goal">
-      <p class="panel-label"><Target size={16}/> {t('mainGoal')}</p>
-      {#if goal}
-        <div class="between">
-          <h2>{goal.name}</h2><PhotoPreview entity="goal" id={goal.id} category={goal.category||goal.name}/>
+      <div class="simple-card-heading">
+        <p class="panel-label"><Target size={16}/> {t('mainGoal')}</p>
+        {#if goal}
           <button class="icon-button" title={t('openGoals')} aria-label={t('openGoals')} onclick={() => go('goals')}><ChevronRight size={17}/></button>
+        {/if}
+      </div>
+      {#if goal}
+        <div class="simple-goal-content">
+          <div class="simple-goal-detail">
+            <h2>{goal.name}</h2>
+            <strong class="goal-percentage accent">{percentage.toLocaleString(locale)}%</strong>
+            <div class="goal-track" bind:this={goalBar}><span role="progressbar" aria-label={t('savedForGoal')} aria-valuenow={percentage}
+              aria-valuemin="0" aria-valuemax="100" style:--progress={percentage+'%'}></span></div>
+            <small class="muted">{t('goalRemaining')} {money(amount(goal.price) > amount(w.available) ? amount(goal.price) - amount(w.available) : 0n,locale)}</small>
+          </div>
+          <PhotoPreview entity="goal" id={goal.id} category={goal.category||goal.name}/>
         </div>
-        <strong class="goal-percentage accent">{percentage.toLocaleString(locale)}%</strong>
-        <div class="goal-track" bind:this={goalBar}><span role="progressbar" aria-label={t('savedForGoal')} aria-valuenow={percentage}
-          aria-valuemin="0" aria-valuemax="100" style:--progress={percentage+'%'}></span></div>
-        <small class="muted">{t('goalRemaining')} {money(amount(goal.price) > amount(w.available) ? amount(goal.price) - amount(w.available) : 0n,locale)}</small>
       {:else}
         <h2>{t('addMainGoal')}</h2>
         <button class="secondary simple-card-action" onclick={() => go('goals')}>{t('openGoals')}</button>
@@ -86,14 +93,21 @@
     </section>
 
     <section class="glass simple-card session-summary" class:session-running={farm?.state==='Running'}>
-      <p class="panel-label"><Clock3 size={16}/> {t('gameSession')}</p>
+      <div class="simple-card-heading">
+        <p class="panel-label"><Clock3 size={16}/> {t('gameSession')}</p>
+        {#if farm}<span class="status-dot session-state" class:positive={farm.state==='Running'} class:muted={farm.state==='Paused'} aria-hidden="true"></span>{/if}
+      </div>
       <h2>{farm?.title ?? t(w.game?'readyToFarm':lastFarm?'lastSession':'farmLater')}</h2>
       {#if farm}
         {#if farm.needsConfirmation}
           <p class="muted">{t('confirmSession')}</p>
           <button class="primary full simple-card-action" onclick={() => go('farm')}>{t('openFarm')}</button>
         {:else}
-          <p class="time-values" class:positive={farm.state === 'Running'} class:muted={farm.state === 'Paused'}>{duration(farm.active_seconds)} · {signed(farm.net,locale)}{#if farm.hourly!==null} · {money(farm.hourly,locale)}/{t('hour')}{/if}</p>
+          <p class="time-values session-values">
+            <span class:positive={farm.state === 'Running'} class:muted={farm.state === 'Paused'}>{duration(farm.active_seconds)}</span>
+            <span class:positive={amount(farm.net)>0n} class:negative={amount(farm.net)<0n} class:muted={amount(farm.net)===0n}>{signed(farm.net,locale)}</span>
+            {#if farm.hourly!==null}<span class="muted">{money(farm.hourly,locale)}/{t('hour')}</span>{/if}
+          </p>
           {@const active = farm}
           <div class="two simple-card-action">
             <button class="secondary" onclick={() => run('farm-state', { id: active.id, state: active.state === 'Running' ? 1 : 0 })}>{t(active.state === 'Running' ? 'pauseSession' : 'continue')}</button>

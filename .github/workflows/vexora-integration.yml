@@ -1,0 +1,143 @@
+name: NEXORA VEXORA integration QA
+
+on:
+  push:
+    branches: ['preview/vexora-integration']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vexora-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    # The integration branch produces unsigned test candidates, never a release.
+    if: github.ref == 'refs/heads/preview/vexora-integration'
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Update stable Rust toolchain
+        run: |
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Prepare and verify the independently pinned VEXORA release asset
+        id: vexora
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'nexora-vexora-pinned'
+          $verified = ./packaging/prepare-vexora.ps1 -StageRoot $stage
+          $cached = ./packaging/prepare-vexora.ps1 -StageRoot $stage
+          if ($cached.Path -cne $verified.Path -or $cached.Sha256 -cne $verified.Sha256) {
+            throw 'Revalidating the staged asset returned a different file.'
+          }
+
+          # A corrupted cache must be rejected without replacing it or falling
+          # back to a different download. This fixture is isolated from staging.
+          $badRoot = Join-Path $env:RUNNER_TEMP ('vexora-invalid-cache-' + [Guid]::NewGuid().ToString('N'))
+          $badDir = New-Item -ItemType Directory -Force (Join-Path $badRoot $verified.Sha256)
+          $bad = Join-Path $badDir.FullName 'VEXORA-0.1.0-Portable.exe'
+          [IO.File]::WriteAllBytes($bad, [byte[]]@(0x4d, 0x5a))
+          try {
+            $rejected = $false
+            try { $null = ./packaging/prepare-vexora.ps1 -StageRoot $badRoot }
+            catch { $rejected = $true }
+            if (-not $rejected -or (Get-Item -LiteralPath $bad).Length -ne 2) {
+              throw 'VEXORA failed to reject a corrupted pinned cache.'
+            }
+          } finally { Remove-Item -LiteralPath $badRoot -Force -Recurse }
+
+          "path=$($verified.Path)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          "sha256=$($verified.Sha256)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          $reportDir = New-Item -ItemType Directory -Force target/vexora-integration-qa
+          [ordered]@{
+            tag = $verified.Tag
+            sha256 = $verified.Sha256
+            size_bytes = $verified.SizeBytes
+            source_commit = $verified.SourceCommit
+            verified_cache = $true
+            rejected_corrupted_cache = $true
+            nexora_source = $env:GITHUB_SHA
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $reportDir.FullName 'verified-pin.json') -Encoding utf8
+          Write-Host "VEXORA pinned asset verified: $($verified.Tag), $($verified.SizeBytes) bytes."
+
+      - name: Install and check NEXORA interface
+        run: |
+          npm --prefix ui ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm --prefix ui run check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm --prefix ui run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Test Rust implementation
+        run: |
+          cargo test --locked --all-targets
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Ensure Inno Setup 6
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path -LiteralPath $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+
+      - name: Build test package with the explicit SHA-pinned sidecar
+        env:
+          VEXORA_VERIFIED_PATH: ${{ steps.vexora.outputs.path }}
+          VEXORA_VERIFIED_SHA256: ${{ steps.vexora.outputs.sha256 }}
+          # Public verification key only; no signing, OAuth or release secrets.
+          NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
+        run: |
+          if (-not $env:VEXORA_VERIFIED_PATH -or $env:VEXORA_VERIFIED_SHA256 -cnotmatch '\A[0-9a-f]{64}\z') {
+            throw 'Verified VEXORA path and independent digest are required.'
+          }
+          ./packaging/build.ps1 -SkipInstall -VexoraSidecar $env:VEXORA_VERIFIED_PATH -VexoraSha256 $env:VEXORA_VERIFIED_SHA256
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Run native NEXORA + embedded VEXORA lifecycle smoke
+        run: |
+          python packaging/vexora_native_smoke.py dist/Nexora.exe target/vexora-integration-qa/native-report.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nexora-vexora-integration-report
+          path: |
+            target/vexora-integration-qa/verified-pin.json
+            target/vexora-integration-qa/native-report.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexora-vexora-integration-unsigned-x64
+          path: |
+            dist/Nexora.exe
+            dist/update.exe
+            dist/update-recovery.exe
+            dist/Nexora-Setup.exe
+            dist/NEXORA-Portable-*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7

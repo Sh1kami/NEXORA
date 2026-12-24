@@ -24,6 +24,7 @@
   import Supporters from './Supporters.svelte';
   import ProfileCenter from './ProfileCenter.svelte';
   import Guide from './Guide.svelte';
+  import VexoraCenter from './VexoraCenter.svelte';
   const params=new URL(location.href).searchParams;
   const view=params.get('view')??'main';
   const widget=params.get('widget')??'balance';
@@ -402,6 +403,7 @@
             <button class="text-button dashboard-shortcut" onclick={()=>api.native('quick')}><kbd>Alt + N</kbd> {ui("Быстрое меню поверх игры")}</button>
           {:else if page==='legal'}{#key w.server}<div class="page-enter"><LegalCenter {locale} server={w.server}/></div>{/key}
           {:else if page==='assistant'}<div class="page-enter"><AssistantCenter {locale} game={w.game}/></div>
+          {:else if page==='vexora'}<VexoraCenter {locale} simple={!w.advanced}/>
           {:else if page==='supporters'}<div class="page-enter"><Supporters {locale}/></div>
           {:else if page==='profile'||page==='about'}{#key page}<div class="page-enter"><ProfileCenter {page} {w} {locale} {saveLocale} {refresh} openSettings={()=>go('settings')}/></div>{/key}
           {:else if page==='settings'||page==='widgets'}{#key page}<div class="page-enter">

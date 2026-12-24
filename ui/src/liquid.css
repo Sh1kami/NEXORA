@@ -23,58 +23,61 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
 .update-banner .actions{margin:0}
 .update-notes{white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;overflow:auto;margin-top:7px}
 
+:root{--window-alpha:1}
 :root[data-liquid=on] :is(.shell .glass,.glass-toggle,.liquid-surface){
-  --glass-x:30%;--glass-y:4%;
-  --liquid-tint:linear-gradient(145deg,rgb(var(--material) / .48),rgb(var(--canvas) / .54));
-  background:radial-gradient(ellipse 65% 85% at var(--glass-x) var(--glass-y),rgb(var(--glow) / .13),transparent 65%),var(--liquid-tint);
-  border-color:#c8b7ed46;
-  box-shadow:inset 0 1px #f3eaff39,inset 1px 0 #b9b0ed1b,inset 0 -2px #11132165,0 10px 28px #080c1670,0 0 0 1px #0d122464;
+  --glass-x:26%;--glass-y:0%;
+  --liquid-tint:linear-gradient(145deg,rgb(var(--material) / .43),rgb(var(--canvas) / .34));
+  background:radial-gradient(ellipse 65% 85% at var(--glass-x) var(--glass-y),rgb(var(--glow) / .06),transparent 66%),var(--liquid-tint);
+  border-color:var(--line);
+  box-shadow:inset 0 1px var(--divider),0 8px 24px rgb(0 0 0 / .14);
 }
-:root{--window-alpha:1;--canvas:19 23 34;--material:46 51 74;--glow:145 111 199}
-:root[data-theme=ocean]{--canvas:12 26 40;--material:29 59 79;--glow:60 174 220;--accent:#a5dffa;--violet:#6cc4f4;--field:#152b3a;--line:#a5dffa3c}
-:root[data-theme=forest]{--canvas:14 29 27;--material:29 62 51;--glow:73 185 140;--accent:#a6e2c8;--violet:#72d0a6;--field:#182f28;--line:#a6e2c83c}
-:root[data-theme=ember]{--canvas:34 22 25;--material:66 42 46;--glow:221 128 91;--accent:#f3c4a7;--violet:#ee9d79;--field:#352327;--line:#f3c4a73c}
 :root.main-window body{background-color:rgb(var(--canvas) / var(--window-alpha));background-image:
-  radial-gradient(ellipse at 58% 0%,rgb(var(--glow) / calc(.23 * var(--window-alpha))),transparent 58%),
-  radial-gradient(ellipse at 16% 78%,rgb(var(--material) / calc(.31 * var(--window-alpha))),transparent 70%)}
+  radial-gradient(ellipse at 72% -10%,rgb(var(--glow) / calc(var(--background-halo) * var(--window-alpha))),transparent 55%),
+  radial-gradient(ellipse at 8% 95%,rgb(var(--material) / calc(var(--background-base-halo) * var(--window-alpha))),transparent 62%)}
 :root.main-window[data-background=solid] body{background-image:none}
-:root[data-theme]:not([data-theme=violet]) :is(.primary,.bottom-nav button.active){border-color:var(--line)}
-:root[data-theme]:not([data-theme=violet]) .primary:hover:not(:disabled){background:color-mix(in srgb,var(--accent),white 20%)}
 :root.child-window[data-liquid=on] .overlay.glass{
   --tint-alpha:calc(var(--widget-opacity,.95)*.74);
-  background:radial-gradient(ellipse at 18% 0%,#aba0df27,transparent 65%),
-    linear-gradient(145deg,rgb(46 51 71 / var(--tint-alpha)),rgb(26 33 47 / var(--tint-alpha)));
+  background:radial-gradient(ellipse at 18% 0%,var(--accent-soft),transparent 65%),
+    linear-gradient(145deg,rgb(var(--material) / var(--tint-alpha)),rgb(var(--canvas) / var(--tint-alpha)));
 }
 :root[data-liquid=on] :is(.glass-home .simple-balance,.glass-home .sidebar,.bottom-nav,.liquid-surface){
-  --liquid-tint:linear-gradient(135deg,#3b3e5829,#1c203765 70%,#2c294558);backdrop-filter:blur(var(--liquid-blur,12px)) saturate(138%);
+  --liquid-tint:linear-gradient(142deg,rgb(var(--material) / .50),rgb(var(--canvas) / .38));
+  backdrop-filter:blur(var(--liquid-blur,12px)) saturate(125%);
 }
 :root[data-liquid=on] .updater-window{
-  background:radial-gradient(ellipse at var(--glass-x) var(--glass-y),#604f8250,transparent 63%),linear-gradient(140deg,#2d314abd,#151a29af);
+  background:radial-gradient(ellipse at var(--glass-x,20%) var(--glass-y,3%),var(--accent-soft),transparent 63%),linear-gradient(140deg,rgb(var(--material) / .84),rgb(var(--canvas) / .80));
 }
-:root[data-liquid=on] .shell .glass:not(.sidebar){outline:1px solid #ac87de12;outline-offset:-4px}
-:root[data-liquid=on] .shell .widget-setting.glass{border-color:color-mix(in srgb,var(--accent) 50%,transparent);box-shadow:inset 0 1px #f3eaff39,inset 0 0 8px color-mix(in srgb,var(--accent) 17%,transparent),0 0 8px color-mix(in srgb,var(--accent) 12%,transparent)}
-:root[data-liquid=on] .glass-home .simple-balance{--liquid-tint:linear-gradient(130deg,#3f365d37,#292a4255 62%,#31345166);outline-color:#cbb7f92b}
-:root[data-liquid=on] .bottom-nav{outline-offset:-3px}
-:root[data-liquid=on] .bottom-nav::before{background:linear-gradient(135deg,#bc9deb74,#584b788a 45%,#383e6170);box-shadow:inset 0 1px #e9d6ff50,inset 0 -1px #b59cf059,0 3px 13px #b29af033}
+:root[data-liquid=on] .shell .widget-setting.glass{border-color:color-mix(in srgb,var(--accent) 50%,transparent);box-shadow:inset 0 1px var(--divider),inset 0 0 8px color-mix(in srgb,var(--accent) 17%,transparent),0 0 8px color-mix(in srgb,var(--accent) 12%,transparent)}
+:root[data-liquid=on] .glass-home .simple-balance.glass{
+  --liquid-tint:linear-gradient(142deg,rgb(var(--material) / .75),rgb(var(--canvas) / .57));
+  border-color:var(--accent-line);
+  box-shadow:inset 0 1px rgb(255 255 255 / .09),0 16px 42px rgb(0 0 0 / .25);
+}
+:root[data-liquid=on] .finance-chart{--liquid-tint:linear-gradient(147deg,rgb(var(--material) / .57),rgb(var(--canvas) / .42));box-shadow:inset 0 1px var(--divider),0 12px 26px rgb(0 0 0 / .19)}
+:root[data-liquid=on] .simple-action-panel .quick-simple button.glass{
+  background:rgb(var(--material) / .40);border-color:var(--line);box-shadow:inset 0 1px var(--divider);
+  outline:none;backdrop-filter:none;
+}
+:root[data-liquid=on] .simple-action-panel .quick-simple button.glass:hover:not(:disabled){background:var(--surface-active);border-color:var(--accent-line)}
+:root[data-liquid=on] .simple-card.session-running{border-color:color-mix(in srgb,var(--positive) 31%,transparent)}
+:root[data-liquid=on] .bottom-nav::before{background:var(--surface-active);box-shadow:inset 0 1px var(--accent-edge)}
 :root[data-liquid=on][data-effects=minimal] :is(.shell .glass,.glass-toggle,.liquid-surface){
-  --liquid-tint:linear-gradient(142deg,rgb(var(--material) / .48),rgb(var(--canvas) / .4));backdrop-filter:none;
-  box-shadow:inset 0 1px #dfd0ff24,0 6px 16px #1115214d;
+  --liquid-tint:var(--surface);background:var(--surface);backdrop-filter:none;box-shadow:none
 }
+:root[data-liquid=on][data-effects=minimal] .simple-action-panel .quick-simple button.glass{backdrop-filter:none}
 
 /* The imported glass library paints the refraction and edge in its own layer. */
 :root[data-liquid=on] .lg-host{background:transparent!important;backdrop-filter:none!important}
 :root[data-liquid=on] .lg-host .lg-pane{pointer-events:none}
 .main-glass-frame{position:fixed;inset:0;border-radius:12px;pointer-events:none;z-index:-1}
 :root.main-window #app{isolation:isolate;position:relative}
-:root[data-theme=oled]{--canvas:0 0 0;--material:14 14 18;--glow:128 105 185;--accent:#d4c5fa;--violet:#b7a1e8;--field:#101014;--line:#b5a6de35}
-:root[data-theme=graphite]{--canvas:23 24 28;--material:45 47 53;--glow:150 157 175;--accent:#e2e5f0;--violet:#a5a9bf;--field:#222329;--line:#c5c9d336}
 :root.child-window .overlay{--widget-opacity:var(--window-alpha,.73)}
 :root.child-window[data-liquid=on] .overlay.glass:not(.lg-host):not(.widget-content-only),
 :root.child-window[data-liquid=on] .updater-window:not(.lg-host){background:linear-gradient(145deg,rgb(var(--material) / var(--widget-opacity)),rgb(var(--canvas) / var(--widget-opacity)))}
 :root.child-window .widget-overlay{overflow:hidden}
 :root.child-window .widget-overlay{width:calc(100% / var(--widget-scale,1));height:calc(100% / var(--widget-scale,1));font-size:1rem;transform:scale(var(--widget-scale,1));transform-origin:top left}
 .widget-overlay.widget-low-opacity{--text:#f4f5fa;--muted:#e0e3ef;--positive:#9be6cc;--negative:#ffacbd;color:var(--text);text-shadow:0 1px 2px #000c}
-.overlay .quick-menu button,.overlay .widget-body .two button,.overlay .quick-form>button{background:var(--accent);color:#191629;border-color:var(--line)}
+.overlay .quick-menu button,.overlay .widget-body .two button,.overlay .quick-form>button{background:var(--accent);color:var(--accent-ink);border-color:var(--line)}
 .widget-overlay .between>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :root.child-window .widget-content-only{background:transparent!important;border-color:transparent!important;box-shadow:none!important;backdrop-filter:none!important;outline:none!important;text-shadow:0 1px 4px #000,0 0 6px #000}
 :root.child-window .widget-content-only.widget-outline-only{border-color:var(--accent)!important;box-shadow:inset 0 0 8px color-mix(in srgb,var(--accent) 20%,transparent)!important}
@@ -91,9 +94,14 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
 .capture-pulse{flex:none;width:7px;height:7px;border-radius:50%;margin-left:auto;background:transparent;opacity:0;transition:opacity .2s}
 .capture-pulse.reading{background:#82e5bd;box-shadow:0 0 6px #82e5bd;opacity:1;transition:none}
 :root[data-neon=on] :is(.glass,.primary,.secondary,.liquid-surface):not(.widget-content-only){
-  outline:1px solid color-mix(in srgb,var(--neon-color,#bd9df5) 60%,transparent);
+  outline:1px solid color-mix(in srgb,var(--neon-color,var(--accent)) 60%,transparent);
   outline-offset:-2px;
-  box-shadow:inset 0 0 12px color-mix(in srgb,var(--neon-color,#bd9df5) 22%,transparent),0 0 10px color-mix(in srgb,var(--neon-color,#bd9df5) 14%,transparent);
+  box-shadow:inset 0 0 12px color-mix(in srgb,var(--neon-color,var(--accent)) 22%,transparent),0 0 10px color-mix(in srgb,var(--neon-color,var(--accent)) 14%,transparent);
+}
+@media(prefers-reduced-motion:reduce){:root[data-neon=on] :is(.simple-balance,.overlay,.updater-window,.dialog[open],.finance-chart,.settings-card)::after{animation:none!important}}
+:root[data-neon=on] .simple-action-panel .quick-simple button.glass{
+  outline:1px solid color-mix(in srgb,var(--neon-color,var(--accent)) 52%,transparent);
+  outline-offset:-2px;box-shadow:inset 0 0 8px var(--accent-glow)
 }
 @property --neon-angle{syntax:'<angle>';inherits:false;initial-value:0deg}
 :root[data-neon=on][data-neon-animation=on]:not(.reduce-motion) :is(.simple-balance,.overlay,.updater-window,.finance-chart,.settings-card):not(.widget-content-only){position:relative}

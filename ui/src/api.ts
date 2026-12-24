@@ -26,8 +26,14 @@ export type Workspace={
 };
 export type Boot={locale?:import('./i18n').Locale;server:string|null;nickname:string|null;cloudAvailable:boolean;cloudActive:boolean;cloudPromptDismissed?:boolean;recovery?:string;recoveryWritable?:boolean;backups?:string[]};
 export type Payload=Record<string, unknown>;
+export type VexoraState='not_installed'|'idle'|'running'|'starting'|'error'|'unavailable';
+export type VexoraStatus={state:VexoraState;detail:string|null};
+export type VexoraSession={url:string;token:string;generation:string};
 export const api={
   boot:()=>invoke<Boot>('bootstrap'),
+  vexoraStatus:()=>invoke<VexoraStatus>('get_vexora_status'),
+  vexoraStart:()=>invoke<VexoraSession>('start_vexora'),
+  vexoraStop:()=>invoke<VexoraStatus>('stop_vexora'),
   appDetails:()=>invoke<{version:string;revision:string|null;builtAt:string|null;architecture:string;installed:boolean}>('app_details'),
   projectLink:(page:'project'|'developer'|'changes'|'issues'|'suggestion'|'support')=>invoke<void>('project_link',{page}),
   farmSuggestion:(job:string)=>invoke<void>('project_link',{page:'farm-suggestion',job}),

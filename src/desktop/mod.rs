@@ -13,6 +13,7 @@ pub mod google_drive;
 pub mod legal;
 pub mod media;
 pub mod native;
+pub mod vexora;
 
 type Result<T> = std::result::Result<T, String>;
 

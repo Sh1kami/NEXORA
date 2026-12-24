@@ -3,6 +3,8 @@ param(
     [string]$CloudEndpoint,
     [string]$LegalArchive,
     [string]$Output = 'dist',
+    [string]$VexoraSidecar,
+    [string]$VexoraSha256,
     [switch]$SkipInstall,
     [ValidateSet('x86_64-pc-windows-msvc', 'x86_64-pc-windows-gnu')]
     [string]$Target = 'x86_64-pc-windows-msvc'
@@ -40,6 +42,26 @@ try {
     if ($LASTEXITCODE -ne 0) { $env:NEXORA_BUILD_REVISION = '' }
     npm --prefix ui run build
     if ($LASTEXITCODE -ne 0) { throw 'Сборка интерфейса завершилась ошибкой.' }
+    # Optional, independently pinned RC3+ artifact. No runtime downloads and no mutable
+    # sidecar file in the installed/portable directories. The signed Nexora.exe covers it.
+    if (-not $VexoraSidecar) { $VexoraSidecar = $env:NEXORA_VEXORA_PATH }
+    if (-not $VexoraSha256) { $VexoraSha256 = $env:NEXORA_VEXORA_SHA256 }
+    if ($VexoraSidecar -or $VexoraSha256) {
+        if (-not $VexoraSidecar -or $VexoraSha256 -notmatch '^[0-9A-Fa-f]{64}$') {
+            throw 'Для VEXORA укажите файл и отдельно проверенный SHA-256 (RC3 или новее с embedded-core).'
+        }
+        $artifact = Get-Item -LiteralPath $VexoraSidecar
+        if ($artifact.Name -cne 'VEXORA-0.1.0-Portable.exe' -or $artifact.PSIsContainer -or
+            ($artifact.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $artifact.Length -lt 2 -or $artifact.Length -gt 80000000) {
+            throw 'Некорректный файл VEXORA.'
+        }
+        if ((Get-FileHash -LiteralPath $artifact.FullName -Algorithm SHA256).Hash -ine $VexoraSha256) {
+            throw 'Артефакт VEXORA не прошёл проверку SHA-256.'
+        }
+        $env:NEXORA_VEXORA_PATH = $artifact.FullName
+        $env:NEXORA_VEXORA_SHA256 = $VexoraSha256.ToLowerInvariant()
+    }
     cargo build --locked --release --features custom-protocol --target $Target
     if ($LASTEXITCODE -ne 0) { throw 'Сборка Rust завершилась ошибкой.' }
 
@@ -49,6 +71,10 @@ try {
     $recovery = Join-Path $destination 'update-recovery.exe'
     $setup = Join-Path $destination 'Nexora-Setup.exe'
     Copy-Item "target/$Target/release/nexora.exe" $app -Force
+    # Existing signed updater rejects files above 120,000,000 bytes.
+    if ((Get-Item -LiteralPath $app).Length -gt 120000000) {
+        throw 'Размер Nexora.exe превышает предел подписанного обновлятора.'
+    }
     Copy-Item "target/$Target/release/update.exe" $updater -Force
     Copy-Item $updater $recovery -Force
     python -c 'import sys; from pathlib import Path; corpus=Path(sys.argv[1]).read_bytes(); executable=Path(sys.argv[2]).read_bytes(); assert corpus and corpus in executable, "Offline legal catalogue is missing from Nexora.exe"' $env:NEXORA_LEGAL_CORPUS $app

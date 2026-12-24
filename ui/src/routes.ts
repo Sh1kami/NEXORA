@@ -1,4 +1,4 @@
-import { BookOpen, Building2, CircleUserRound, Heart, Info, Sparkles, Archive, ArrowDownLeft, ArrowUpRight, ChartNoAxesCombined, Clock3, Ellipsis, Goal, House, KeyRound, Layers3, List, Medal, Package, Settings, Trophy, Users, Wallet } from 'lucide-svelte';
+import { Radar, BookOpen, Building2, CircleUserRound, Heart, Info, Sparkles, Archive, ArrowDownLeft, ArrowUpRight, ChartNoAxesCombined, Clock3, Ellipsis, Goal, House, KeyRound, Layers3, List, Medal, Package, Settings, Trophy, Users, Wallet } from 'lucide-svelte';
 
 export const routeGroups = [
   { id:'finance', title: 'Финансы', items: [
@@ -12,6 +12,7 @@ export const routeGroups = [
   { id:'game', title: 'Игра', items: [
     { id: 'goals', title: 'Цели', icon: Goal },
     { id: 'trade', title: 'Перекуп', icon: Package },
+    { id: 'vexora', title: 'VEXORA', icon: Radar },
     { id: 'stock', title: 'Склад', icon: Archive },
     { id: 'farm', title: 'Фарм', icon: Clock3 },
     { id: 'assets', title: 'Имущество', icon: Building2 },

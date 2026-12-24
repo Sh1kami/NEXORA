@@ -127,10 +127,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             desktop::media::photo,
             desktop::media::preferences,
             desktop::native::native,
+            desktop::vexora::get_vexora_status,
+            desktop::vexora::start_vexora,
+            desktop::vexora::stop_vexora,
             #[cfg(windows)]
             desktop::farm_capture::farm_capture,
             updates::update_command
         ])
-        .run(tauri::generate_context!())?;
+        .build(tauri::generate_context!())?
+        .run(|_, event| {
+            if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
+                desktop::vexora::shutdown();
+            }
+        });
     Ok(())
 }
