@@ -614,8 +614,13 @@ def main():
         database = work / "nexora-data" / "ledger.sqlite3"
         account, schema = smoke.seed_upgrade_state(database)
         with closing(sqlite3.connect(database)) as connection, connection:
+            # The generic upgrade fixture uses "QA upgrade", which is not an
+            # actual Majestic server. Keep its one synthetic ledger intact but
+            # assign it to Phoenix to exercise an actual offline rules scope.
+            connection.execute("UPDATE accounts SET server='Phoenix' WHERE id=?", (account,))
+            connection.execute("UPDATE entries SET server='Phoenix' WHERE credit=?", (account,))
             connection.executemany("INSERT OR REPLACE INTO local_settings(key,value) VALUES(?,?)", [
-                ("ui_locale", "ru"), ("cloud_disabled", "1"), ("cloud_prompt_dismissed", "1"),
+                ("active_server", "Phoenix"), ("ui_locale", "ru"), ("cloud_disabled", "1"), ("cloud_prompt_dismissed", "1"),
                 ("updates_start", "0"), ("updates_background", "0"), ("close_to_tray", "0"),
                 ("ui_advanced", "1"), ("game_hotkey", ""), ("game_processes", "nexora-qa-never-game.exe"),
             ])
