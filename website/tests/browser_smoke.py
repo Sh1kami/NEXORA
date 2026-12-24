@@ -105,36 +105,30 @@ def check_loaded(browser):
         expect(panel.get_by_role("link", name="РЕКОМЕНДУЕМ Установщик Nexora-Setup.exe · Windows x64")).to_have_attribute("href", REPO+"/download/v0.6.0-rc.13/Nexora-Setup.exe")
         expect(panel.get_by_role("link", name="Подпись", exact=True)).to_have_attribute("href", REPO+"/download/v0.6.0-rc.13/SHA256SUMS.sig")
         expect(panel.get_by_role("link", name="SHA-256")).to_have_attribute("href", REPO+"/download/v0.6.0-rc.13/SHA256SUMS.txt")
-        # FAQ and supporter languages, periods, configured status and anonymity.
+        # FAQ and genuine help remain; donation UI is deferred in stable.
         page.get_by_text("Чем отличаются Setup и Portable?", exact=True).click()
         expect(page.get_by_text("Setup устанавливает программу", exact=False)).to_be_visible()
-        support = page.locator("#supporters")
-        expect(support.locator(".support-status")).to_contain_text("Приём платежей пока не активирован.")
-        expect(support.get_by_role("button",name="Поддержать деньгами")).to_be_disabled()
-        expect(support.get_by_role("link",name="Помочь на GitHub")).to_have_attribute("href","https://github.com/Sh1kami/NEXORA")
+        expect(page.locator("section.supporters-section")).to_have_count(0)
+        expect(page.locator(".provider-buttons,.method-status-panel,.support-status")).to_have_count(0)
+        expect(page.locator(".site-header a[href='#supporters'],.site-footer a[href='#supporters']")).to_have_count(0)
+        expect(page.locator("#faq a[href$='/issues']")).to_have_attribute("href","https://github.com/Sh1kami/NEXORA/issues")
+        expect(page.locator(".site-footer a[href$='/issues']")).to_have_attribute("href","https://github.com/Sh1kami/NEXORA/issues")
+        expect(page.locator("#faq #supporters")).to_have_count(1)
         language = page.locator(".site-language")
         expect(language.get_by_role("button", name="RU — Русский")).to_have_attribute("aria-pressed","true")
-        expect(support.locator(".method-status").filter(has_text="Donatello")).to_contain_text("Требуется допуск сервиса")
         language.get_by_role("button", name="UA — Українська").click()
         expect(page.locator("html")).to_have_attribute("lang","uk")
-        expect(support).to_have_attribute("lang", "uk")
         expect(page.get_by_role("heading",name="Капітал у фокусі. Гра в пріоритеті.")).to_be_visible()
         expect(page.get_by_text("Чи потрібна підписка або реєстрація?",exact=True)).to_be_visible()
         expect(page.get_by_role("link",name="Конфіденційність")).to_have_attribute("href","/NEXORA/privacy.html")
-        expect(support.locator(".support-status")).to_contain_text("Приймання платежів поки не активовано.")
+        expect(page.locator("section.supporters-section")).to_have_count(0)
         language.get_by_role("button", name="EN — English").click()
         expect(page.locator("html")).to_have_attribute("lang","en")
-        expect(support).to_have_attribute("lang", "en")
         expect(page.get_by_role("heading",name="Capital in focus. Game comes first.")).to_be_visible()
         expect(page.get_by_text("Do I need a subscription or an account?",exact=True)).to_be_visible()
         expect(page.get_by_role("link",name="Privacy",exact=True)).to_have_attribute("href","/NEXORA/privacy.html")
         expect(page.locator("#download").get_by_role("link",name="RECOMMENDED Installer Nexora-Setup.exe · Windows x64")).to_have_attribute("href",REPO+"/download/v0.6.0-rc.13/Nexora-Setup.exe")
-        expect(support.locator(".support-status")).to_contain_text("Payments are not enabled yet.")
-        support.get_by_role("button", name="This month").click()
-        expect(support.locator(".support-place")).to_contain_text("Anonymous")
-        expect(support.locator(".support-place")).to_contain_text("Amount hidden")
-        expect(support.locator(".support-place")).not_to_contain_text("DO NOT DISPLAY THIS TEST NAME")
-        expect(support.locator(".support-status")).to_contain_text("Only confirmed support appears")
+        expect(page.locator("section.supporters-section")).to_have_count(0)
         # Language selection is site-wide and persists across a reload.
         page.reload(wait_until="networkidle")
         expect(page.locator("html")).to_have_attribute("lang","en")
@@ -164,9 +158,24 @@ def check_loaded(browser):
         expect(page.get_by_role("heading", name="Политика конфиденциальности")).to_be_visible()
         assert not errors, errors
         assert not failed_local_assets, failed_local_assets
-        print("PASS: release order, counts, source URLs, signatures, gallery keyboard/zoom, mobile, FAQ, supports RU/UK/EN + period/privacy, legal page", flush=True)
+        print("PASS: release order, counts, source URLs, signatures, gallery keyboard/zoom, mobile, FAQ, RU/UK/EN, deferred donation UI and help, legal page", flush=True)
     finally:
         context.close()
+
+
+def check_legacy_support_link(browser):
+    for width,height in ((1440,960),(390,844)):
+        context=browser.new_context(viewport={"width":width,"height":height},locale="ru-RU",reduced_motion="reduce")
+        install_test_routes(context)
+        try:
+            page=context.new_page()
+            page.goto(BASE+"#supporters",wait_until="networkidle")
+            expect(page.locator("#faq #supporters")).to_have_count(1)
+            page.wait_for_function("document.querySelector('#faq').getBoundingClientRect().top<=innerHeight/2 && document.querySelector('#faq').getBoundingClientRect().bottom>0")
+            expect(page.locator("section.supporters-section")).to_have_count(0)
+        finally:
+            context.close()
+    print("PASS: legacy support deep link lands at genuine FAQ on desktop and mobile",flush=True)
 
 
 def check_unavailable(browser):
@@ -185,10 +194,11 @@ def check_unavailable(browser):
         expect(page.locator("#download").get_by_role("link", name="РЕКОМЕНДУЕМ Установщик Nexora-Setup.exe · Windows x64")).to_have_attribute("href", REPO+"/latest/download/Nexora-Setup.exe")
         page.locator("#download").get_by_role("button", name="Предварительная", exact=True).click()
         expect(page.get_by_role("link", name="Открыть официальный релиз Файлы и описание на GitHub")).to_have_attribute("href", REPO)
-        expect(page.locator("#supporters .support-status")).to_contain_text("Данные временно недоступны")
+        expect(page.locator("section.supporters-section")).to_have_count(0)
+        expect(page.locator("#faq a[href$='/issues']")).to_have_attribute("href","https://github.com/Sh1kami/NEXORA/issues")
         assert page.locator(".lg-host").count() <= 1, "At most one optical surface at once"
         assert not errors,errors
-        print("PASS: unavailable GitHub/cloud/supporter fallback; no fake data or JS errors", flush=True)
+        print("PASS: unavailable GitHub/cloud fallback; donation UI absent; no fake data or JS errors", flush=True)
     finally:
         context.close()
 
@@ -212,6 +222,7 @@ def main():
             browser = pw.chromium.launch(**kwargs)
             try:
                 check_loaded(browser)
+                check_legacy_support_link(browser)
                 check_unavailable(browser)
             finally:
                 browser.close()

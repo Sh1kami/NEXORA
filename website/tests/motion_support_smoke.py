@@ -64,22 +64,24 @@ def check_touch(browser):
         language.get_by_role("button",name="RU — Русский").tap()
         page.get_by_role("button",name="Открыть меню").tap()
         expect(page.get_by_role("navigation",name="Разделы сайта")).to_be_visible()
-        page.get_by_role("navigation",name="Разделы сайта").get_by_role("link",name="Поддержка").tap()
+        page.get_by_role("navigation",name="Разделы сайта").get_by_role("link",name="Вопросы").tap()
         expect(page.get_by_role("navigation",name="Разделы сайта")).not_to_be_visible()
-        expect(page.locator("#supporters .support-ways")).to_be_visible()
+        expect(page.locator("#faq a[href$='/issues']")).to_be_visible()
+        expect(page.locator("section.supporters-section")).to_have_count(0)
         assert page.locator("[data-pointing=true]").count()==0
         assert page.locator("body").evaluate("(node)=>node.scrollWidth<=innerWidth+1")
-        print("PASS: touch mobile menu, support section, no pointer effects or horizontal overflow")
+        print("PASS: touch mobile menu, FAQ/help, no pointer effects or horizontal overflow")
     finally:
         context.close()
 
 
-def check_provider_links(browser):
+def check_deferred_donations(browser):
+    requests=[]
     context=browser.new_context(viewport={"width":1280,"height":900},locale="ru-RU",reduced_motion="reduce")
     install_test_routes(context)
-    # Only attribute assertions; never navigate to a real provider or checkout.
+    # Simulate configured providers; stable must never request or display them.
     context.route("https://nexora-ai.nexora-shikami.workers.dev/supporters?**",lambda route:
-        json_response(route,{"configured":True,"count":0,"leaders":[],"recent":[],"providers":[
+        (requests.append(route.request.url),json_response(route,{"configured":True,"count":0,"leaders":[],"recent":[],"providers":[
             "unknown-string",
             {"id":"wayforpay","label":"Fake","url":"https://secure.wayforpay.com.evil.invalid/donate/test"},
             {"id":"wayforpay","label":"WayForPay","url":"https://secure.wayforpay.com/donate/fixture_123"},
@@ -92,24 +94,15 @@ def check_provider_links(browser):
             {"id":"donatello","label":"Donatello","url":"https://donatello.to/fixture"},
             {"id":"crypto","label":"Crypto","url":"https://example.invalid/wallet"},
             {"id":"other","label":"Other","url":"https://example.invalid/"},
-        ]}))
+        ]})))
     page=context.new_page()
     try:
         page.goto(BASE,wait_until="networkidle")
-        support=page.locator("#supporters")
-        expect(support.get_by_role("link",name="Поддержать через WayForPay")).to_have_attribute("href","https://secure.wayforpay.com/donate/fixture_123")
-        expect(support.get_by_role("link",name="Поддержать через Ko-fi")).to_have_attribute("href","https://ko-fi.com/fixture-test")
-        expect(support.get_by_role("link",name="Поддержать через monobank Банка")).to_have_attribute("href","https://send.monobank.ua/jar/AbC123")
-        expect(support.locator(".provider-buttons a.primary")).to_have_count(4)
-        expect(support.locator(".method-status").filter(has_text="Donatello")).to_contain_text("Доступно")
-        expect(support.locator(".provider-buttons a.primary").first).to_have_attribute("href","https://donatello.to/fixture")
-        assert support.locator(".provider-buttons a[href*='RULES']").count()==0
-        expect(support.locator(".method-status").filter(has_text="Ko-fi")).to_contain_text("Доступно")
-        expect(support.get_by_role("button",name="Поддержать деньгами")).to_have_count(0)
-        assert support.locator(".provider-buttons a[href*='evil.invalid']").count()==0
-        assert support.locator(".provider-buttons a[href*='redirect=']").count()==0
-        assert support.locator(".provider-buttons a.primary").first.get_attribute("rel")=="noopener noreferrer"
-        print("PASS: configured official-only hosted links; duplicate, fake host, query and fragment links rejected")
+        expect(page.locator("section.supporters-section,.provider-buttons,.method-status-panel,.support-status")).to_have_count(0)
+        expect(page.locator('a[href*="wayforpay"],a[href*="donatello"],a[href*="ko-fi.com"],a[href*="send.monobank.ua"]')).to_have_count(0)
+        expect(page.locator("#faq #supporters")).to_have_count(1)
+        assert requests==[],requests
+        print("PASS: donation surface and endpoint deferred, even with configured provider fixture")
     finally:
         context.close()
 
@@ -130,7 +123,7 @@ def main():
             try:
                 check_motion(browser)
                 check_touch(browser)
-                check_provider_links(browser)
+                check_deferred_donations(browser)
             finally:browser.close()
     finally:
         proc.terminate()
