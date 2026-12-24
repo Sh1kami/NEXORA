@@ -116,7 +116,7 @@ jobs:
           VEXORA_VERIFIED_SHA256: ${{ steps.vexora.outputs.sha256 }}
       - name: Check interface types
         run: npm --prefix ui run check
-      - name: Check identity cosmetics, service polling and appearance defaults
+      - name: Check identity cosmetics
         run: node --experimental-strip-types --test ui/tests/identity-cosmetics.test.mjs ui/tests/service-monitor.test.mjs
       - run: npm --prefix cloud ci --no-audit --no-fund
       - name: Test Cloudflare Worker
