@@ -8,6 +8,7 @@ import {
 import { asset, repo, releases, stableFile, releaseAsset, useReleases, useCloudStats, type Release } from './services';
 import { useOpticalGlass } from './useOpticalGlass';
 import { useMotionDesign } from './useMotionDesign';
+import { useSmoothWheel } from './useSmoothWheel';
 import { Supporters } from './Supporters';
 import { initialLanguage, saveLanguage, siteCopy, locales, languageChoices, type Language, type SiteCopy } from './i18n';
 import './style.css';
@@ -72,7 +73,7 @@ function Hero({stable,downloads,cloud,releaseState,language,t}:{stable:Release|u
         <figcaption><span><i className="figure-marker"/> {t.actualInterface}</span><span>{t.previewProfile}</span></figcaption>
         <div className="hero-screen" data-glow>
           <div className="screen-bezel">
-            <img src={asset('screens/dashboard.webp')} srcSet={asset('screens/dashboard-1280.webp')+' 1280w, '+asset('screens/dashboard.webp')+' 2560w'} sizes="(max-width:640px) calc(100vw - 44px), 980px" width="2560" height="1600" alt={t.dashboardAlt} fetchPriority="high"/>
+            <img src={asset('screens/dashboard.webp')} srcSet={asset('screens/dashboard-1280.webp')+' 1280w, '+asset('screens/dashboard.webp')+' 2560w'} sizes="(min-width:1700px) and (min-aspect-ratio:19/10) min(44vw, 1700px), (max-width:640px) calc(100vw - 44px), 980px" width="2560" height="1600" alt={t.dashboardAlt} fetchPriority="high"/>
           </div>
         </div>
         <a className="hero-side-chip surface" data-optical href="#demo" aria-label={t.financeDemo}>
@@ -124,7 +125,7 @@ function Demo({t}:{t:SiteCopy}){
           </div>
           <div className={'demo-visual '+(demo.id==='quick'?'compact-preview':'')}>
             <button type="button" className="image-button" aria-label={t.zoomLabel+': '+demo.name} ref={opener} onClick={openImage}>
-              <img key={demo.id} src={asset('screens/'+demo.image)} srcSet={demo.id==='quick'?undefined:asset('screens/'+demo.id+'-1280.webp')+' 1280w, '+asset('screens/'+demo.image)+' 2560w'} sizes="(max-width:640px) calc(100vw - 60px), (max-width:820px) 90vw, 840px" alt={t.appScreenshot+' — '+demo.name+'. '+t.demoData} width={demo.id==='quick'?920:2560} height={demo.id==='quick'?780:1600} loading="lazy"/>
+              <img key={demo.id} src={asset('screens/'+demo.image)} srcSet={demo.id==='quick'?undefined:asset('screens/'+demo.id+'-1280.webp')+' 1280w, '+asset('screens/'+demo.image)+' 2560w'} sizes="(min-width:1700px) and (min-aspect-ratio:19/10) min(54vw, 2000px), (max-width:640px) calc(100vw - 60px), (max-width:820px) 90vw, 840px" alt={t.appScreenshot+' — '+demo.name+'. '+t.demoData} width={demo.id==='quick'?920:2560} height={demo.id==='quick'?780:1600} loading="lazy"/>
               <span className="zoom-badge"><Maximize2 size={16}/><span>{t.zoom}</span></span>
             </button>
           </div>
@@ -199,6 +200,7 @@ function App(){
   const t=siteCopy[language];
   useEffect(()=>saveLanguage(language),[language]);
   useMotionDesign();
+  useSmoothWheel();
   useOpticalGlass();
   const releaseInfo=useReleases();
   const cloud=useCloudStats();
