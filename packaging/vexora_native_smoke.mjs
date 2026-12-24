@@ -200,6 +200,14 @@ try {
   }, 20_000, 'Main WebView2 did not start');
   page.setDefaultTimeout(20_000);
   await page.locator('.shell').waitFor();
+  if (mode === 'lifecycle') {
+    stage = 'verify the bundled offline rules are readable in the packaged app';
+    const rules = await command('legal',{name:'catalog',data:{}});
+    assert.ok(rules.snapshots.some(x=>x.server===''&&x.articles>0), 'Offline OOC snapshot missing');
+    assert.ok(rules.snapshots.some(x=>x.server==='Phoenix'&&x.articles>0), 'Offline Phoenix snapshot missing');
+    assert.ok(rules.titles.some(x=>x.server===''&&x.title==='Основные правила проекта'), 'Offline OOC documents missing');
+    report.offlineRulesLoaded=true;
+  }
   function classify(url){try{const u=new URL(url);if(u.protocol!=='http:'||u.hostname!=='127.0.0.1')return null;if(u.pathname==='/')return 'document';if(u.pathname==='/__vexora_embed')return 'config';if(u.pathname==='/api/status')return 'auth-status';if(u.pathname.startsWith('/assets/')&&/\.(?:m?js)$/.test(u.pathname))return 'script';if(u.pathname.startsWith('/assets/')&&/\.css$/.test(u.pathname))return 'css';return null;}catch{return null;}}
   const inc=(object,key)=>object[key]=(object[key]||0)+1;
   context.on('response',r=>{const k=classify(r.url());if(k){const mime=(r.headers()['content-type']||'').split(';')[0];const safe=/^[a-z]+\/[a-z0-9.+-]+$/i.test(mime)?mime:'missing-or-invalid';inc(handshake.responses,k+':'+r.status()+':'+safe);}});
