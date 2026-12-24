@@ -1,0 +1,176 @@
+name: Isolated stable Google QA (not a release)
+on:
+  push:
+    branches: ['qa/google-static-stable-060']
+    paths: ['.github/workflows/stable-google-qa.yml']
+permissions:
+  contents: read
+concurrency:
+  group: stable-060-google-qa
+  cancel-in-progress: false
+jobs:
+  qa:
+    if: github.ref == 'refs/heads/qa/google-static-stable-060'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      QA_SOURCE: '5bd406555507666a2ad3495d60af3aa2e26dd5a2'
+      QA_TREE: 'f6a0bb5402004c37e791a0210a5f07d858217d96'
+      QA_OVERLAY_SHA256: 'ceb583998dcfb0d2d0a03b3dfc8678245fbbb9def54de4ec59fa37fa6fd29ef4'
+      NEXORA_GOOGLE_QA_ISOLATED: '1'
+      NEXORA_CLOUD_ENDPOINT: 'https://script.google.com/macros/s/AKfycbxN_ZeLTHGdt-h2FRD83TUOjBMWIQpobBvooEQdwl0xPLR8IDbEzmZKTMmSOVCX3NnVPA/exec'
+      NEXORA_AI_ENDPOINT: 'https://qa-disabled.invalid/'
+      NEXORA_ALLOW_QA_ENDPOINT_OVERRIDE: ''
+      NEXORA_UPDATE_PUBLIC_KEY: ''
+      NEXORA_UPDATE_SIGNING_KEY: ''
+      NEXORA_VEXORA_PATH: ''
+      NEXORA_VEXORA_SHA256: ''
+    steps:
+      - name: Check out isolated workflow files only
+        uses: actions/checkout@v4
+        with:
+          path: qa-controller
+          persist-credentials: false
+      - name: Check out exact reviewed stable source
+        uses: actions/checkout@v4
+        with:
+          ref: '5bd406555507666a2ad3495d60af3aa2e26dd5a2'
+          path: stable-source
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Verify source, build configuration, and safety-only overlay
+        shell: pwsh
+        env:
+          PRODUCTION_ENDPOINT: ${{ vars.NEXORA_CLOUD_ENDPOINT }}
+          PUBLIC_GOOGLE_CLIENT: ${{ vars.NEXORA_GOOGLE_CLIENT_ID }}
+          OAUTH_CONFIGURED: ${{ vars.NEXORA_GOOGLE_CLIENT_ID != '' && secrets.NEXORA_GOOGLE_DESKTOP_SECRET != '' }}
+        run: |
+          Set-Location stable-source
+          if ((git rev-parse HEAD) -cne $env:QA_SOURCE -or (git rev-parse 'HEAD^{tree}') -cne $env:QA_TREE -or (git status --porcelain)) {
+            throw 'Stable source commit/tree is not the exact reviewed source.'
+          }
+          $defaultEndpoint = (Get-Content cloud/endpoint.txt -Raw).Trim()
+          if (-not $env:PRODUCTION_ENDPOINT -or $env:NEXORA_CLOUD_ENDPOINT -ceq $env:PRODUCTION_ENDPOINT.Trim() -or $env:NEXORA_CLOUD_ENDPOINT -ceq $defaultEndpoint) {
+            throw 'QA endpoint is not independent from the configured production endpoint.'
+          }
+          if ($env:OAUTH_CONFIGURED -cne 'true' -or $env:PUBLIC_GOOGLE_CLIENT -cnotmatch '^[A-Za-z0-9.-]+\.apps\.googleusercontent\.com$') {
+            throw 'Approved installed-client OAuth configuration missing.'
+          }
+          $expectedClient = python -c "import tomllib; print(tomllib.load(open('cloud/worker/wrangler.toml','rb'))['vars']['NEXORA_GOOGLE_CLIENT_ID'])"
+          if ($LASTEXITCODE -or $expectedClient -cne $env:PUBLIC_GOOGLE_CLIENT) {
+            throw 'Google OAuth client does not match the approved verifier audience.'
+          }
+          if ((Get-Content ui/package.json -Raw | ConvertFrom-Json).version -cne '0.6.0') { throw 'Not the stable candidate.' }
+          $overlay = (Resolve-Path ../qa-controller/packaging/stable-google-qa-overlay.patch).Path
+          if ((Get-FileHash -LiteralPath $overlay).Hash.ToLowerInvariant() -cne $env:QA_OVERLAY_SHA256) { throw 'QA overlay digest mismatch.' }
+          git apply --check $overlay
+          if ($LASTEXITCODE) { throw 'Exact stable source does not accept QA safety overlay.' }
+          git apply $overlay
+          if ($LASTEXITCODE) { throw 'QA safety overlay apply failed.' }
+          $expected = @('build.rs','src/cloud.rs','src/cloud_profile.rs','src/desktop/mod.rs','src/desktop/google_drive.rs','src/desktop/media.rs','src/desktop/assistant.rs','src/desktop/native.rs','src/desktop/legal.rs','src/main.rs','src/updates.rs','src/start_menu.rs','src/startup.rs','tauri.conf.json','ui/src/App.svelte') | Sort-Object
+          $changed = @(git diff --name-only | Sort-Object)
+          if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected runtime source differences.' }
+          git diff --check
+          if ($LASTEXITCODE) { throw 'Invalid overlay diff.' }
+          $parseErrors=$null
+          $tokens=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path ../qa-controller/packaging/Start-Google-Stable-QA.ps1).Path,[ref]$tokens,[ref]$parseErrors) | Out-Null
+          if ($parseErrors) { throw 'QA launcher syntax invalid.' }
+          Write-Host 'Exact stable source and safety-only overlay verified. OAuth values not logged.'
+      - run: rustup update stable --no-self-update
+      - name: Check UI and prepare verified offline catalogue (no OAuth secret)
+        shell: pwsh
+        working-directory: stable-source
+        run: |
+          npm --prefix ui ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm --prefix ui run check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm --prefix ui run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force target | Out-Null
+          $archive = Join-Path (Resolve-Path target).Path 'protocol-data.zip'
+          Invoke-WebRequest 'https://codeload.github.com/Fox-Cod/Protocol-Data/zip/5318f7dbef9119c68d93fc3151ef7c1c21121a5b' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '8E672E40929B4CEFFA6BB3EA2797AFBC90CA755D7ADE8E28CEDC6C9A80A22373') { throw 'Invalid offline rules archive.' }
+          $env:NEXORA_LEGAL_CORPUS = Join-Path (Resolve-Path target).Path 'legal-corpus-build.json'
+          python packaging/prepare-legal-corpus.py $archive $env:NEXORA_LEGAL_CORPUS
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "NEXORA_LEGAL_CORPUS=$env:NEXORA_LEGAL_CORPUS" >> $env:GITHUB_ENV
+          $builtAt = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+          "NEXORA_BUILT_AT=$builtAt" >> $env:GITHUB_ENV
+          "NEXORA_BUILD_REVISION=$($env:QA_SOURCE.Substring(0,12))-google-qa" >> $env:GITHUB_ENV
+      - name: Native isolation tests using non-authenticating fixture credentials
+        shell: pwsh
+        working-directory: stable-source
+        env:
+          NEXORA_GOOGLE_CLIENT_ID: ${{ vars.NEXORA_GOOGLE_CLIENT_ID }}
+          NEXORA_GOOGLE_DESKTOP_SECRET: 'synthetic-fixture-not-a-google-secret'
+        run: |
+          cargo test --locked --release --features custom-protocol --target x86_64-pc-windows-msvc --lib --bin nexora google_qa_isolation | Tee-Object -FilePath target/google-qa-isolation-tests.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $testLog = Get-Content target/google-qa-isolation-tests.log -Raw
+          foreach ($name in @('google_qa_isolation_endpoint_guard','google_qa_isolation_drive_namespace','google_qa_isolation_paths_require_launcher_and_reject_existing_prod_data')) {
+            if ($testLog -notmatch ([regex]::Escape($name) + ' \.\.\. ok')) { throw 'Missing actual isolation-test success.' }
+          }
+      - name: Compile unsigned QA-only client using approved installed Google OAuth configuration
+        shell: pwsh
+        working-directory: stable-source
+        env:
+          NEXORA_GOOGLE_CLIENT_ID: ${{ vars.NEXORA_GOOGLE_CLIENT_ID }}
+          NEXORA_GOOGLE_DESKTOP_SECRET: ${{ secrets.NEXORA_GOOGLE_DESKTOP_SECRET }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:NEXORA_GOOGLE_CLIENT_ID) -or [string]::IsNullOrWhiteSpace($env:NEXORA_GOOGLE_DESKTOP_SECRET)) { throw 'Google OAuth configuration unavailable.' }
+          cargo build --locked --release --features custom-protocol --target x86_64-pc-windows-msvc --bin nexora
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify exact binary, refuse direct launch, and create redacted build proof
+        shell: pwsh
+        working-directory: stable-source
+        run: |
+          $out = (New-Item -ItemType Directory ../qa-output).FullName
+          $exe = Join-Path $out 'Nexora-Google-QA.exe'
+          Copy-Item -LiteralPath target/x86_64-pc-windows-msvc/release/nexora.exe -Destination $exe
+          $size = (Get-Item -LiteralPath $exe).Length
+          if ($size -le 0 -or $size -gt 120000000) { throw 'QA binary size is invalid.' }
+          python packaging/verify-legal-corpus.py $env:NEXORA_LEGAL_CORPUS $exe target/x86_64-pc-windows-msvc/release/build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item Env:NEXORA_GOOGLE_QA_SESSION_ROOT -ErrorAction SilentlyContinue
+          $proc = Start-Process -FilePath $exe -WorkingDirectory $out -PassThru
+          if (-not $proc.WaitForExit(10000)) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            throw 'QA executable did not refuse unisolated launch.'
+          }
+          if ($proc.ExitCode -eq 0 -or (Test-Path (Join-Path $out 'nexora-data')) -or (Test-Path (Join-Path $out '.nexora-update'))) {
+            throw 'QA refused-launch guard did not fail closed.'
+          }
+          Copy-Item -LiteralPath ../qa-controller/packaging/Start-Google-Stable-QA.ps1 -Destination $out
+          Copy-Item -LiteralPath ../qa-controller/docs/STABLE_GOOGLE_QA.md -Destination $out
+          $proof = [ordered]@{
+            kind='isolated-google-qa-not-a-release'
+            source_sha=$env:QA_SOURCE
+            source_tree=$env:QA_TREE
+            overlay_sha256=$env:QA_OVERLAY_SHA256
+            exe_sha256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
+            exe_size=$size
+            qa_endpoint_sha256=([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($env:NEXORA_CLOUD_ENDPOINT)))).ToLowerInvariant()
+            code_sha256=(Get-FileHash -LiteralPath cloud/Code.gs).Hash.ToLowerInvariant()
+            manifest_sha256=(Get-FileHash -LiteralPath cloud/appsscript.json).Hash.ToLowerInvariant()
+            run_id=$env:GITHUB_RUN_ID
+            run_attempt=$env:GITHUB_RUN_ATTEMPT
+            oauth_configured=$true
+            isolation_unit_tests=$true
+            refused_direct_launch=$true
+            real_google_signin_verified=$false
+            signed_release=$false
+          }
+          $proof | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'qa-build-proof.json') -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NEXORA-0.6.0-Google-QA-NOT-A-RELEASE
+          path: qa-output/
+          if-no-files-found: error
+          retention-days: 3

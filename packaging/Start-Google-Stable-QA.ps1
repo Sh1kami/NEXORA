@@ -1,0 +1,101 @@
+# NEXORA 0.6.0 isolated real-Google QA only. No installation, update, or production profile.
+[CmdletBinding()]
+param([string]$ResumeSession)
+$ErrorActionPreference = 'Stop'
+$sourceExpected = '5bd406555507666a2ad3495d60af3aa2e26dd5a2'
+$treeExpected = 'f6a0bb5402004c37e791a0210a5f07d858217d96'
+$overlayExpected = 'ceb583998dcfb0d2d0a03b3dfc8678245fbbb9def54de4ec59fa37fa6fd29ef4'
+$marker = 'NEXORA-STABLE-GOOGLE-QA-V1'
+$artifactName = 'Nexora-Google-QA.exe'
+$artifact = Join-Path $PSScriptRoot $artifactName
+$proofPath = Join-Path $PSScriptRoot 'qa-build-proof.json'
+
+function Read-RegularFile([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Unexpected QA file or link.'
+    }
+    return $item
+}
+function Read-RegularDirectory([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Unexpected QA directory or link.'
+    }
+    return $item
+}
+$binary = Read-RegularFile $artifact
+$proofItem = Read-RegularFile $proofPath
+if ($proofItem.Length -gt 16000) { throw 'Invalid QA build proof.' }
+$proof = Get-Content -LiteralPath $proofPath -Raw | ConvertFrom-Json
+if ($proof.kind -cne 'isolated-google-qa-not-a-release' -or $proof.source_sha -cne $sourceExpected -or
+    $proof.source_tree -cne $treeExpected -or $proof.overlay_sha256 -cne $overlayExpected -or
+    $proof.exe_sha256 -cnotmatch '^[a-f0-9]{64}$' -or $proof.exe_size -ne $binary.Length -or
+    $binary.Length -le 0 -or $binary.Length -gt 120000000 -or
+    (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant() -cne $proof.exe_sha256) {
+    throw 'QA executable does not match the verified source/overlay/build proof.'
+}
+Write-Host 'NEXORA 0.6.0 GOOGLE QA (NOT A RELEASE)' -ForegroundColor Yellow
+Write-Host 'This isolated session uses the test sheet and QA-only Google Drive file names.'
+Write-Host 'Do not install it, replace NEXORA, import real backups, or revoke the Google app permission.'
+if ((Read-Host 'Type QA to continue') -cne 'QA') { throw 'QA launch cancelled.' }
+
+$local = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+if (-not $local -or -not [IO.Path]::IsPathRooted($local)) { throw 'Local app-data folder unavailable.' }
+$localItem = Read-RegularDirectory $local
+$drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($localItem.FullName))
+if ($drive.DriveType -ne [IO.DriveType]::Fixed) { throw 'QA must use a local fixed drive.' }
+$base = Join-Path $localItem.FullName 'NEXORA-Stable-Google-QA'
+if (-not (Test-Path -LiteralPath $base)) { New-Item -ItemType Directory -Path $base | Out-Null }
+$base = (Read-RegularDirectory $base).FullName
+if ($ResumeSession) {
+    if ($ResumeSession -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid QA session ID; no arbitrary folders allowed.' }
+    $id = $ResumeSession
+    $session = (Read-RegularDirectory (Join-Path $base ('session-' + $id))).FullName
+    $oldMarker = Read-RegularFile (Join-Path $session '.nexora-google-qa')
+    if ($oldMarker.Length -gt 80 -or (Get-Content -LiteralPath $oldMarker.FullName -Raw).TrimEnd() -cne $marker) {
+        throw 'Not a launcher-created QA session.'
+    }
+    $oldProof = Read-RegularFile (Join-Path $session 'qa-build-proof.json')
+    if ((Get-FileHash -LiteralPath $oldProof.FullName).Hash -ne (Get-FileHash -LiteralPath $proofPath).Hash) {
+        throw 'Use the same original QA artifact to resume. Start a fresh session for another build.'
+    }
+} else {
+    $id = [Guid]::NewGuid().ToString('N')
+    $session = Join-Path $base ('session-' + $id)
+    if (Test-Path -LiteralPath $session) { throw 'QA session already exists.' }
+    New-Item -ItemType Directory -Path $session | Out-Null
+    $session = (Read-RegularDirectory $session).FullName
+    Copy-Item -LiteralPath $artifact -Destination (Join-Path $session $artifactName)
+    Copy-Item -LiteralPath $proofPath -Destination (Join-Path $session 'qa-build-proof.json')
+    foreach ($name in @('appdata','roaming','webview')) { New-Item -ItemType Directory -Path (Join-Path $session $name) | Out-Null }
+    [IO.File]::WriteAllText((Join-Path $session '.nexora-google-qa'),$marker,[Text.Encoding]::ASCII)
+}
+$sessionBinary = Read-RegularFile (Join-Path $session $artifactName)
+if ((Get-FileHash -LiteralPath $sessionBinary.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $proof.exe_sha256) {
+    throw 'QA session executable changed.'
+}
+foreach ($forbidden in @('nexora-data','nexora-installed','update.exe','update-recovery.exe','.nexora-update\transaction.json')) {
+    if (Test-Path -LiteralPath (Join-Path $session $forbidden)) { throw 'Existing installation/update data found; QA refused.' }
+}
+$envs = @{
+    NEXORA_GOOGLE_QA_SESSION_ROOT = $session
+    LOCALAPPDATA = (Read-RegularDirectory (Join-Path $session 'appdata')).FullName
+    APPDATA = (Read-RegularDirectory (Join-Path $session 'roaming')).FullName
+    WEBVIEW2_USER_DATA_FOLDER = (Read-RegularDirectory (Join-Path $session 'webview')).FullName
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $null
+}
+$previous = @{}
+try {
+    foreach ($key in $envs.Keys) {
+        $previous[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
+        [Environment]::SetEnvironmentVariable($key,$envs[$key],'Process')
+    }
+    Write-Host "QA session ID: $id"
+    Write-Host "To resume only this disposable QA profile, run: .\Start-Google-Stable-QA.ps1 -ResumeSession $id"
+    Write-Host 'To test restore on a different empty local database, start a fresh session without -ResumeSession.'
+    $process = Start-Process -FilePath $sessionBinary.FullName -WorkingDirectory $session -PassThru -Wait
+    if ($process.ExitCode -ne 0) { throw 'QA client exited unsuccessfully.' }
+} finally {
+    foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process') }
+}
