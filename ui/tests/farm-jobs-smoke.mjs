@@ -205,7 +205,7 @@ try{
     await fish.locator('.resource-row').filter({hasText:'Сохранить в историю'}).waitFor();
     await page.screenshot({path:join(out,'manual-resources.png')});
   }
-  await fish.getByRole('button',{name:'Завершить',exact:true}).click();
+  await fish.getByRole('button',{name:'Завершить сессию',exact:true}).click();
   assert.equal(await dialog.getByLabel('Фактический остаток, $',{exact:true}).isVisible(),false);
   await dialog.getByRole('button',{name:'Завершить сессию',exact:true}).click();await dialog.waitFor({state:'hidden'});
   if(resourceMode){

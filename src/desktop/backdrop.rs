@@ -149,8 +149,10 @@ impl MainFrame {
         }
     }
 
-    // GDI region gives actual transparent native corners/hit testing. Unlike
-    // auxiliary frameless popups, keep main window styles and resize borders.
+    // Main config uses shadow:false: Tao keeps its native resize hit testing
+    // but WM_NCCALCSIZE no longer reserves a painted non-client shadow strip.
+    // The restored HWND, WebView client and native visual then share one frame.
+    // GDI region gives transparent corners without changing window styles.
     fn set_region(self) -> bool {
         use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
         let hwnd=self.handle as windows_sys::Win32::Foundation::HWND;

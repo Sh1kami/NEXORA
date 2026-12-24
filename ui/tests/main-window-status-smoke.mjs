@@ -70,7 +70,7 @@ try{
   });
   if(!baseline)await page.clock.install();
   await page.goto(origin+'/');await page.locator('.simple-dashboard').waitFor();
-  await page.locator('.main-glass-frame.lg-host').waitFor();
+  await page.locator('.nexora-workspace .lg-host .lg-view').first().waitFor();
   await page.waitForFunction(()=>Array.from(document.querySelectorAll('feDisplacementMap')).some(node=>Number(node.getAttribute('scale'))!==0));
   const corners=async name=>{await page.waitForTimeout(250);await page.screenshot({path:join(out,label+'-'+name+'.png'),omitBackground:true,animations:'disabled'});};
   const dot=page.locator('.service-indicator .server-dot'),serviceButton=page.locator('.service-indicator');
@@ -81,8 +81,8 @@ try{
     await dot.locator('xpath=.').waitFor();
     await page.waitForFunction(()=>document.querySelector('.service-indicator .server-dot')?.dataset.state==='ready');
     assert.equal(await page.evaluate(()=>window.fixture.serviceCalls.length),1,'one startup probe without a click');
-    const geometry=await page.evaluate(()=>({shell:getComputedStyle(document.querySelector('#app')).borderTopLeftRadius,frame:getComputedStyle(document.querySelector('.main-glass-frame')).borderTopLeftRadius,pane:getComputedStyle(document.querySelector('.main-glass-frame .lg-pane')).borderTopLeftRadius}));
-    assert.deepEqual(geometry,{shell:'26px',frame:'26px',pane:'26px'});
+    const geometry=await page.evaluate(()=>({shell:getComputedStyle(document.querySelector('#app')).borderTopLeftRadius,frame:getComputedStyle(document.querySelector('.main-glass-frame')).borderTopLeftRadius}));
+    assert.deepEqual(geometry,{shell:'26px',frame:'26px'});
   }
   await corners('desktop');
   await page.setViewportSize({width:600,height:450});await corners('compact');
@@ -96,7 +96,7 @@ try{
   await page.getByLabel('Прозрачность фона окна').fill('35');await corners('translucent');
   if(!baseline){
     assert.equal(await page.evaluate(()=>document.documentElement.style.getPropertyValue('--window-alpha')),'0.65');
-    assert.ok(Number(await page.locator('.main-glass-frame .lg-view').evaluate(el=>getComputedStyle(el).opacity))<=.17);
+    assert.equal(await page.locator('.main-glass-frame .lg-view,.main-glass-frame.lg-host').count(),0,'No second tinted viewport-wide optical plane');
     await page.waitForFunction(()=>window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength===45));
     await page.getByRole('switch',{name:'Интерактивные FX',exact:true}).click();
     await page.waitForFunction(()=>document.documentElement.dataset.fx==='off');
@@ -163,13 +163,13 @@ try{
     // saved 100% opacity or explicit system-blur off.
     await page.goto(origin+'/?testDefaults=1');
     await page.locator('.simple-dashboard').waitFor();
-    await page.waitForFunction(()=>document.documentElement.style.getPropertyValue('--window-alpha')==='0.74');
+    await page.waitForFunction(()=>document.documentElement.style.getPropertyValue('--window-alpha')==='0.6');
     await page.waitForFunction(()=>window.fixture.nativeCalls.some(call=>call.name==='backdrop-radius'&&call.data.strength===45));
-    await page.locator('.main-glass-frame.lg-host').waitFor();
+    await page.locator('.nexora-workspace .lg-host .lg-view').first().waitFor();
     await corners('default-transparent');
     await page.locator('.bottom-nav').getByRole('button',{name:'Ещё',exact:true}).click();
     await page.locator('.more-grid').getByRole('button',{name:'Настройки',exact:true}).click();
-    assert.equal(await page.getByLabel('Прозрачность фона окна').inputValue(),'26');
+    assert.equal(await page.getByLabel('Прозрачность фона окна').inputValue(),'40');
     assert.equal(await page.getByLabel('Прозрачность фона окна').isVisible(),true);
     assert.equal(await page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'}).isChecked(),true);
     assert.equal(await page.locator('details.appearance-advanced').evaluate(node=>node.open),false);

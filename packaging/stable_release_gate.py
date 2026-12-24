@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 from stable_native_user_smoke import MODES as USER_NATIVE_MODES
+from native_main_visual import composition_proof_valid
 import re
 import subprocess
 import tempfile
@@ -348,6 +349,7 @@ def user_native_proof(report, source, binary=None):
          "failedPhase" not in report and "errorType" not in report, "Stable native user-flow report incomplete")
     if binary is not None:
         need(report["binarySha256"] == binary, "Stable native user-flow binary mismatch")
+    need(composition_proof_valid(report.get("visualComposition")), "Actual desktop composition proof missing or failed")
     results = report.get("checks")
     need(isinstance(results,dict) and set(results) == set(USER_NATIVE_MODES), "Required stable native scenario missing")
     for mode, fields in USER_NATIVE_MODES.items():

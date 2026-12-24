@@ -89,7 +89,7 @@ async function offlineGuard(){
   checks.noGame=true;checks.offline=true;
 }
 async function income(amount){
-  await page.getByRole('button',{name:'Доход',exact:true}).first().click();
+  await page.getByRole('button',{name:'Записать доход',exact:true}).first().click();
   await form('Новый доход','Записать',{'Сумма, $':String(amount)});
 }
 const testImage=fill=>page.evaluate(fill=>{
@@ -108,7 +108,7 @@ try{
     await onboard('NEXORA_QA_Stable_Fresh',true);
     await income(250000);
     await wait(async()=>BigInt((await command('workspace')).capital)===250000n);
-    await page.getByRole('button',{name:'Расход',exact:true}).first().click();
+    await page.getByRole('button',{name:'Записать расход',exact:true}).first().click();
     await form('Быстрый расход','Записать',{'Сумма, $':'6500','Категория':'Заправка'});
     await wait(async()=>BigInt((await command('workspace')).capital)===243500n);
     checks.financeForms=true;
@@ -117,9 +117,9 @@ try{
     checks.noDonationNavigation=true;
     // Exercise actual packaged WebView2 + the Win32 custom window. The
     // Python hosted harness independently verifies the restored HWND shape.
-    await page.locator('.main-glass-frame.lg-host').waitFor();
+    await page.locator('.nexora-workspace .lg-host .lg-view').first().waitFor();
     const waitRadii=radius=>page.waitForFunction(expected=>{
-      const nodes=['#app','.main-glass-frame','.main-glass-frame .lg-pane'];
+      const nodes=['#app','.main-glass-frame'];
       return nodes.every(selector=>{
         const node=document.querySelector(selector);
         return node&&getComputedStyle(node).borderTopLeftRadius===expected;
@@ -130,8 +130,8 @@ try{
       getComputedStyle(document.documentElement).backgroundColor,
       getComputedStyle(document.body).backgroundColor,
       document.documentElement.style.getPropertyValue('--window-alpha')
-    ]),['rgba(0, 0, 0, 0)','rgba(0, 0, 0, 0)','0.74']);
-    assert.ok(Number(await page.locator('.main-glass-frame .lg-view').evaluate(el=>getComputedStyle(el).opacity))<=.17);
+    ]),['rgba(0, 0, 0, 0)','rgba(0, 0, 0, 0)','0.6']);
+    assert.equal(await page.locator('.main-glass-frame .lg-view,.main-glass-frame.lg-host').count(),0,'No second tinted viewport-wide optical plane');
     const maximize=page.getByRole('button',{name:'Развернуть',exact:true});
     await maximize.click();
     await page.waitForFunction(()=>document.documentElement.dataset.windowMaximized==='1');
@@ -146,7 +146,7 @@ try{
     const blur=page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'});
     const strength=page.getByLabel('Сила размытия за окном');
     assert.equal(await opacity.isVisible(),true);
-    assert.equal(await opacity.inputValue(),'26');
+    assert.equal(await opacity.inputValue(),'40');
     assert.equal(await blur.isChecked(),true);
     assert.equal(await strength.inputValue(),'45');
     assert.equal(await page.locator('details.appearance-advanced').evaluate(el=>el.open),false);

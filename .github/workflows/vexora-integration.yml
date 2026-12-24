@@ -85,7 +85,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm --prefix ui run check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node --experimental-strip-types --test ui/tests/identity-cosmetics.test.mjs ui/tests/service-monitor.test.mjs
+          node --experimental-strip-types --test ui/tests/identity-cosmetics.test.mjs ui/tests/service-monitor.test.mjs ui/tests/manual-sync.test.mjs ui/tests/friendly-actions.test.mjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm --prefix ui run build
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -145,6 +145,8 @@ jobs:
           NEXORA_UPDATE_SIGNING_KEY: ''
           GH_TOKEN: ''
         run: |
+          python -m pip install --only-binary=:all: Pillow==13.0.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python packaging/stable_native_user_smoke.py dist/Nexora.exe target/stable-user-qa/stable-user-native-report.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $report=Get-Content -LiteralPath target/stable-user-qa/stable-user-native-report.json -Raw | ConvertFrom-Json
@@ -156,6 +158,14 @@ jobs:
         with:
           name: nexora-stable-user-native-report
           path: target/stable-user-qa/stable-user-native-report.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.stable_source.outputs.stable == 'true'
+        with:
+          name: nexora-stable-native-visual-proof
+          path: target/stable-user-qa/visual/
           if-no-files-found: ignore
           retention-days: 7
 

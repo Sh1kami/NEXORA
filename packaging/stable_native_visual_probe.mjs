@@ -1,0 +1,42 @@
+// Real packaged WebView2 preferences on the isolated hosted fresh QA fixture.
+// Called by native_main_visual.py; no fake IPC, personal data or network.
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+const {chromium}=createRequire(new URL('../ui/package.json',import.meta.url))('playwright-core');
+const [,,port,profile]=process.argv;
+assert.match(port,/^[1-9]\d{0,4}$/);assert.ok(Number(port)<=65535);
+const profiles={
+  opaque:{opacity:'100',blur:'0',strength:'45',background:'solid'},
+  clear:{opacity:'60',blur:'0',strength:'45',background:'solid'},
+  blurred:{opacity:'60',blur:'1',strength:'45',background:'solid'},
+  restore:{opacity:'65',blur:'0',strength:'63',background:'gradient'},
+};
+assert.ok(Object.hasOwn(profiles,profile));
+const values=profiles[profile];
+const browser=await chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout:15000});
+try{
+  const page=browser.contexts()[0].pages().find(p=>!p.isClosed()&&p.url().startsWith('http://tauri.localhost/'));
+  assert.ok(page,'Expected real packaged WebView2');
+  await page.locator('.shell').waitFor();
+  const command=(name,args={})=>page.evaluate(([name,args])=>window.__TAURI_INTERNALS__.invoke(name,args),[name,args]);
+  for(const [key,value] of Object.entries({ui_window_opacity:values.opacity,ui_glass_system_blur:values.blur,
+    ui_backdrop_strength:values.strength,ui_background:values.background})){
+    await command('action',{name:'preference',data:{key,value}});
+  }
+  await page.waitForFunction(({opacity,background})=>
+    document.documentElement.style.getPropertyValue('--window-alpha')===String(Number(opacity)/100)&&
+    document.documentElement.dataset.background===background,values);
+  assert.equal(await page.locator('.main-glass-frame .lg-view,.main-glass-frame.lg-host').count(),0);
+  assert.equal(await page.evaluate(()=>document.documentElement.dataset.fx),'off');
+  let nativeBlur='not-requested';
+  try{
+    await command('native',{name:'backdrop-radius',data:{strength:values.blur==='1'?Number(values.strength):0}});
+    if(profile==='blurred')nativeBlur='active';
+  }catch(error){
+    // Only the application's explicit Windows transparency-policy rejection
+    // qualifies as unsupported. Do not mask unexpected compositor errors.
+    if(profile!=='blurred'||!String(error).includes('В Windows отключены эффекты прозрачности.'))throw error;
+    nativeBlur='policy-disabled';
+  }
+  console.log(JSON.stringify({profile,nativeBlur}));
+}finally{await browser.close();}

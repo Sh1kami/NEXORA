@@ -46,7 +46,7 @@ export const simpleRoutes = [
 ];
 // Keep every existing route reachable. In the easy workspace the familiar
 // account/history/settings/market anchors appear before detailed sections.
-const essentials=['profile','settings','history','vexora'];
+const essentials=['accounts','history','profile','settings','vexora'];
 export const moreGroups = [
   {id:'simpleEssentials',title:'Самое нужное',items:essentials.flatMap(id=>routes.filter(route=>route.id===id))},
   ...routeGroups.map(group=>({...group,items:group.items.filter(route=>!essentials.includes(route.id)&&!simpleRoutes.some(item=>item.id===route.id))})),

@@ -265,13 +265,12 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('heading',{name:'Добро пожаловать'}).waitFor();
     assert.equal(await page.getByLabel('Игровой сервер').inputValue(),'');
     await onboard('NEXORA_QA_Local');
-    await page.locator('.main-glass-frame.lg-host').waitFor();
+    await page.locator('.nexora-workspace .lg-host .lg-view').first().waitFor();
     assert.deepEqual(await page.evaluate(()=>[
       getComputedStyle(document.querySelector('#app')).borderTopLeftRadius,
       getComputedStyle(document.querySelector('.main-glass-frame')).borderTopLeftRadius,
-      getComputedStyle(document.querySelector('.main-glass-frame .lg-pane')).borderTopLeftRadius,
       document.documentElement.style.getPropertyValue('--window-alpha'),
-    ]),['26px','26px','26px','0.74']);
+    ]),['26px','26px','0.6']);
     // Native window controls still perform real maximize / restore; the
     // emitted state synchronizes the optical and client shapes.
     const maximize=page.getByRole('button',{name:'Развернуть',exact:true});
@@ -291,7 +290,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('button',{name:'Сохранить никнейм'}).click();
     await page.getByText('Никнейм сохранён',{exact:true}).waitFor();
     assert.equal(await page.getByLabel('Прозрачность фона окна').isVisible(),true);
-    assert.equal(await page.getByLabel('Прозрачность фона окна').inputValue(),'26');
+    assert.equal(await page.getByLabel('Прозрачность фона окна').inputValue(),'40');
     assert.equal(await page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'}).isChecked(),true);
     await page.getByLabel('Цветовая гамма').selectOption('ocean');
     const extras=page.locator('details.appearance-advanced');
@@ -423,7 +422,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.locator('.workspace').evaluate(node=>node.scrollTop=node.scrollHeight);
     await page.waitForFunction(()=>parseFloat(document.querySelector('.workspace').style.getPropertyValue('--workspace-fade-bottom'))===0&&parseFloat(document.querySelector('.workspace').style.getPropertyValue('--workspace-fade-top'))>0);
     await screenshot('workspace-fade-bottom');
-    await page.locator('.main-glass-frame.lg-host').waitFor();
+    await page.locator('.nexora-workspace .lg-host .lg-view').first().waitFor();
     execFileSync('python',['-c','import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("INSERT OR REPLACE INTO local_settings(key,value) VALUES(\'ui_theme\',\'custom\')"); c.commit()',database],{windowsHide:true});
     assert.equal((await command('preferences')).ui_theme,'violet');
     await assert.rejects(action('preference',{key:'ui_theme',value:'custom'}));
@@ -743,7 +742,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
   }else if(mode==='offline'){
     assert.equal((await command('bootstrap')).cloudAvailable,true);
     await onboard('NEXORA_QA_Offline');
-    await page.getByRole('button',{name:'Доход',exact:true}).click();
+    await page.getByRole('button',{name:'Записать доход',exact:true}).click();
     await form('Новый доход','Записать',{'Сумма, $':'500'});
     await page.getByText('$500',{exact:true}).waitFor();
     const status=await command('cloud',{name:'status',data:{}});
@@ -1016,15 +1015,15 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('button',{name:'Подтвердить статик',exact:true}).click();
     await page.getByRole('button',{name:'Пропустить обучение',exact:true}).click();
     await page.getByRole('heading',{name:'Привет, Shikami QA!',exact:true}).waitFor();
-    await page.getByRole('button',{ name:'Доход',exact:true}).first().click();
+    await page.getByRole('button',{ name:'Записать доход',exact:true}).first().click();
     await form('Новый доход','Записать',{'Сумма, $':'250000'});
     await page.getByText('$250 000',{exact:true}).first().waitFor();
-    await page.getByRole('button',{ name:'Расход',exact:true}).first().click();
+    await page.getByRole('button',{ name:'Записать расход',exact:true}).first().click();
     await form('Быстрый расход','Записать',{'Сумма, $':'6500','Категория':'Заправка'});
     await page.getByText('$243 500',{exact:true}).waitFor();
     await screenshot('03-today');
     await navigate('Склад');
-    await page.getByRole('button',{name:'Покупка',exact:true}).click();
+    await page.getByRole('button',{name:'Записать покупку',exact:true}).click();
     await page.getByLabel('Добавить фото товара').setInputFiles({
       name:'nexora-test.png', mimeType:'image/png', buffer:Buffer.from(await testImage(),'base64')
     });
@@ -1046,7 +1045,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await photo.waitFor({state:'hidden'});
 
     await new Promise(r=>setTimeout(r,1100));
-    await page.getByRole('button',{name:'Продать',exact:true}).click();
+    await page.getByRole('button',{name:'Учесть продажу',exact:true}).click();
     const sale=page.getByRole('dialog').filter({hasText:'Новая продажа'});
     await sale.getByLabel('Цена продажи за штуку, $').fill('1800');
     await sale.getByRole('button',{name:'Проверить расчёт'}).click();
@@ -1080,7 +1079,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await quick.getByRole('button',{name:'Закрыть окно'}).click();
     await closed;
     await navigate('Счета');
-    await page.getByRole('button',{name:'Сверить',exact:true}).first().click();
+    await page.getByRole('button',{name:'Сверить баланс',exact:true}).first().click();
     await page.getByRole('button',{name:'Сверить несколько счетов'}).click();
     await page.getByRole('heading',{name:'Сверка нескольких счетов'}).waitFor();
     await screenshot('23-reconcile');
