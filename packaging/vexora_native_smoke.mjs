@@ -203,8 +203,11 @@ try {
   if (mode === 'lifecycle') {
     stage = 'verify the bundled offline rules are readable in the packaged app';
     const rules = await command('legal',{name:'catalog',data:{}});
+    stage = 'verify offline OOC snapshot';
     assert.ok(rules.snapshots.some(x=>x.server===''&&x.articles>0), 'Offline OOC snapshot missing');
+    stage = 'verify offline Phoenix snapshot';
     assert.ok(rules.snapshots.some(x=>x.server==='Phoenix'&&x.articles>0), 'Offline Phoenix snapshot missing');
+    stage = 'verify offline OOC documents';
     assert.ok(rules.titles.some(x=>x.server===''&&x.title==='Основные правила проекта'), 'Offline OOC documents missing');
     report.offlineRulesLoaded=true;
   }
