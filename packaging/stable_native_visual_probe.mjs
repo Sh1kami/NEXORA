@@ -19,7 +19,12 @@ const browser=await chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout:15
 try{
   const page=browser.contexts()[0].pages().find(p=>!p.isClosed()&&p.url().startsWith('http://tauri.localhost/'));
   assert.ok(page,'Expected real packaged WebView2');
-  await page.locator('.shell').waitFor();
+  const shell=page.locator('.shell');
+  await shell.waitFor({state:'attached'});
+  // Previous perimeter probe deliberately left its QA-only hide style active.
+  // Clear it before asserting the real application shell is visible again.
+  await page.evaluate(()=>document.getElementById('nexora-hosted-perimeter-qa')?.remove());
+  await shell.waitFor({state:'visible'});
   const command=(name,args={})=>page.evaluate(([name,args])=>window.__TAURI_INTERNALS__.invoke(name,args),[name,args]);
   for(const [key,value] of Object.entries({ui_window_opacity:values.opacity,ui_glass_system_blur:values.blur,
     ui_backdrop_strength:values.strength,ui_background:values.background})){
