@@ -19,6 +19,7 @@
   import PointerGlow from './PointerGlow.svelte';
   import { update, type UpdateResult } from './update';
   import { applyAppearance, backdropStrength } from './appearance';
+  import { applyNativeBackdrop } from './native-backdrop';
   import { moreGroups, routeGroups, routes, simpleRoutes } from './routes';
   import {friendlyRouteHint} from './friendly-actions';
   import { languages, tr, type Locale } from './i18n';
@@ -208,7 +209,7 @@
     document.documentElement.dataset.effects=String(options.ui_effects??'balanced');
     document.documentElement.classList.toggle('reduce-motion',options.ui_reduced_motion==='1');
     if(view!=='widget'){
-      void api.native('backdrop-radius',{strength:backdropStrength(options)}).catch(cause=>error=message(cause));
+      void applyNativeBackdrop(backdropStrength(options)).catch(cause=>error=message(cause));
     }
     if(view==='main'){
       document.documentElement.style.setProperty('--ui-scale',String(options.ui_zoom??'1'));

@@ -9,11 +9,10 @@ export function windowOpacity(options:Preferences,main=mainWindow()){
   const opacity=value===null||value===undefined||value===''?fallback:Number(value);
   return Number.isFinite(opacity)?Math.max(0,Math.min(opacity,100)):fallback;
 }
-export function systemBackdropEnabled(options:Preferences,main=mainWindow()){
-  if(options.ui_glass_system_blur==='1'||options.ui_glass_system_blur===true)return true;
-  if(options.ui_glass_system_blur==='0'||options.ui_glass_system_blur===false)return false;
-  // Only an unset main-window preference gets the default glass treatment.
-  return main&&windowOpacity(options,true)<100;
+export function systemBackdropEnabled(options:Preferences,_main=mainWindow()){
+  // Clear real desktop glass is the safe default; system blur is opt-in
+  // because unsupported Windows host brushes can turn opaque.
+  return options.ui_glass_system_blur==='1'||options.ui_glass_system_blur===true;
 }
 export function backdropStrength(options: Preferences,main=mainWindow()) {
   // An explicitly opaque main background cannot show a native blur.

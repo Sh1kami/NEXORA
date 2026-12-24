@@ -49,7 +49,7 @@ export const api={
   googleDrive:<T=unknown>(name:string,requestId?:string,confirmed?:boolean)=>invoke<T>('google_drive',{name,requestId,confirmed}),
   storage:<T=unknown>(name:string,data:Payload={})=>invoke<T>('storage',{name,data}),
   photo:(name:string,entity:string,id:string,bytes?:string)=>invoke<string|null>('photo',{name,entity,id,bytes}),
-  native:(name:string,data:Payload={})=>invoke<void>('native',{name,data}),
+  native:<T=void>(name:string,data:Payload={})=>invoke<T>('native',{name,data}),
   preferences:()=>invoke<Record<string,string|boolean|null>>('preferences'),
 };
 export const servers=['New York','Detroit','Chicago','San Francisco','Atlanta','San Diego','Los Angeles','Miami',

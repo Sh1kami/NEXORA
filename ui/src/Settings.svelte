@@ -11,6 +11,7 @@
   import { languages, tr, type Locale } from './i18n';
   import { uiText } from './ui-text';
   import { applyAppearance, backdropStrength, palettes, windowOpacity, systemBackdropEnabled } from './appearance';
+  import { applyNativeBackdrop, nativeBackdropStatus } from './native-backdrop';
 
   type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null;background:boolean;outline:boolean;blur:number|null};
   type CloudInfo={available:boolean;enabled:boolean;connected:boolean;staged:boolean;endpoint:string|null;profileEndpoint:string|null;owner:string|null;status:{pending:number;conflicts:number;blocked:number};conflicts:{entity:string;id:string;local:string;remote:string}[];stockRejections:[string,string,number][]};
@@ -107,7 +108,7 @@
     if(backdropFrame)return;
     backdropFrame=requestAnimationFrame(()=>{
       backdropFrame=0;
-      void api.native('backdrop-radius',{strength:backdropStrength(prefs)}).catch(cause=>error=message(cause));
+      void applyNativeBackdrop(backdropStrength(prefs)).catch(cause=>error=message(cause));
     });
   }
   function previewBackdrop(value:string){prefs.ui_backdrop_strength=value;applyBackdrop()}
@@ -264,6 +265,9 @@
     <div class="field-line"><label for="backdrop-strength">{ui("Сила размытия за окном")}</label><input id="backdrop-strength" type="range" min="0" max="100" value={Number(prefs.ui_backdrop_strength??45)} disabled={!systemBackdropEnabled(prefs,true)}
       oninput={(event)=>previewBackdrop(event.currentTarget.value)} onchange={(event)=>{previewBackdrop(event.currentTarget.value);void set('ui_backdrop_strength',event.currentTarget.value)}}/>
       <output for="backdrop-strength">{prefs.ui_backdrop_strength??'45'}%</output></div>
+    {#if systemBackdropEnabled(prefs,true)&&$nativeBackdropStatus?.state==='fallback'}
+      <p class="muted" role="status">{t('desktopBlurFallback')}</p>
+    {/if}
     {#if systemBackdropEnabled(prefs,true)&&windowOpacity(prefs,true)===100}
       <p class="muted">{ui("Увеличьте прозрачность фона окна, чтобы увидеть размытие рабочего стола.")}</p>
     {/if}
