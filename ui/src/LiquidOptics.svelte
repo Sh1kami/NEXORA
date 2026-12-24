@@ -48,11 +48,11 @@
     }
     function schedule(){if(!frame)frame=requestAnimationFrame(refresh);}
     const preferences=new MutationObserver(schedule);
-    preferences.observe(root,{attributes:true,attributeFilter:['data-liquid','data-effects','data-glass-adaptive','data-glass-game','data-theme','style','class']});
+    preferences.observe(root,{attributes:true,attributeFilter:['data-liquid','data-effects','data-glass-adaptive','data-glass-game','data-theme','data-active-app','style','class']});
     const content=new MutationObserver(records=>{
       if(records.some(record=>record.type==='attributes'||[...record.addedNodes,...record.removedNodes].some(node=>node instanceof HTMLElement&&!node.matches('lg-layer, .lg-host *'))))schedule();
     });
-    content.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['open','class']});
+    content.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['open','class','hidden']});
     document.addEventListener('visibilitychange',schedule);
     document.addEventListener('scroll',schedule,true);
     reduced.addEventListener('change',schedule);

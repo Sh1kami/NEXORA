@@ -6,7 +6,7 @@
 
   type Phase='checking'|'idle'|'starting'|'connecting'|'active'|'detached'|'stopping'|'not_installed'|'unavailable'|'error';
   type Session=VexoraSession & { origin:string };
-  let { locale, simple=false }: {locale:Locale;simple?:boolean}=$props();
+  let {locale,onPhaseChange}: {locale:Locale;onPhaseChange:(phase:Phase,key:string)=>void}=$props();
   const t=(key:string)=>tr(locale,key);
   const stateKeys:Record<Phase,string>={
     checking:'vexoraChecking',idle:'vexoraIdle',starting:'vexoraStarting',
@@ -24,6 +24,8 @@
   let serial=0;
   let authSent=false;
   let handshakeTimer:ReturnType<typeof setTimeout>|undefined;
+  let pendingLaunch:Promise<VexoraSession>|null=null;
+  $effect(()=>onPhaseChange(phase,stateKeys[phase]));
 
   // A native session is trusted only at its verified, dynamically allocated
   // IPv4 loopback origin. The bearer never enters a URL, DOM or browser storage.
@@ -81,8 +83,10 @@
     resetFrame();
     phase='starting';
     nativeState='starting';
+    let requested:Promise<VexoraSession>|null=null;
     try{
-      const raw=await api.vexoraStart();
+      requested=api.vexoraStart();pendingLaunch=requested;
+      const raw=await requested;
       if(!active||request!==serial)return;
       nativeState='running';
       const checked=validated(raw);
@@ -92,6 +96,7 @@
     }catch{
       if(active&&request===serial){nativeState='error';phase='error';}
     }finally{
+      if(pendingLaunch===requested)pendingLaunch=null;
       if(active&&request===serial)busy=false;
     }
   }
@@ -126,24 +131,35 @@
     }
   }
 
-  async function stop(){
-    // Native StopGuard can also cancel a process that is still unpacking.
-    if(!active||(busy&&phase!=='starting'))return;
+  async function stop():Promise<boolean>{
+    // StopGuard cancels unpacking, and a late start response is also drained
+    // before the parent is allowed to remove this workspace.
+    if(!active||(busy&&phase!=='starting'))return false;
     const request=++serial;
+    const starting=pendingLaunch;
     busy=true;
     resetFrame();
     phase='stopping';
     try{
-      const result=await api.vexoraStop();
-      if(!active||request!==serial)return;
+      let result=await api.vexoraStop();
+      if(starting){
+        await starting.catch(()=>null);
+        if(!active||request!==serial)return false;
+        const after=await api.vexoraStatus();
+        result=['running','starting','error'].includes(after.state)?await api.vexoraStop():after;
+      }
+      if(!active||request!==serial)return false;
       nativeState=result.state;
       phase=result.state==='running'?'detached':result.state;
+      return ['idle','not_installed','unavailable'].includes(result.state);
     }catch{
       if(active&&request===serial){nativeState='error';phase='error';}
+      return false;
     }finally{
       if(active&&request===serial)busy=false;
     }
   }
+  export async function requestClose():Promise<boolean>{return stop();}
 
   onMount(()=>{
     active=true;
@@ -166,8 +182,8 @@
                     phase==='error'?'vexoraConnectHint':waiting?'vexoraStartWait':'vexoraIntro');
 </script>
 
-<section class="vexora-center" class:simple aria-label="VEXORA">
-  <header class="module-heading">
+<main class="vexora-center" class:connected={Boolean(session)} aria-label="VEXORA">
+  {#if !session}<header class="module-heading">
     <div class="brand">
       <div class="brand-icon" aria-hidden="true"><Radar size={25} strokeWidth={1.7}/></div>
       <div><h1>VEXORA</h1><p>{t('vexoraSubtitle')}</p></div>
@@ -181,7 +197,7 @@
         <button class="secondary stop-button" onclick={()=>void stop()}><Square size={14} aria-hidden="true"/>{t('vexoraStop')}</button>
       {/if}
     </div>
-  </header>
+  </header>{/if}
 
   {#if session}
     {#key session.generation}
@@ -219,11 +235,12 @@
       {/if}
     </div>
   {/if}
-  {#if phase==='active'||phase==='detached'}<p class="background-hint">{t('vexoraBackground')}</p>{/if}
-</section>
+  {#if phase==='detached'}<p class="background-hint">{t('vexoraBackground')}</p>{/if}
+</main>
 
 <style>
-  .vexora-center{min-width:0;display:grid;gap:12px;padding-bottom:1px;--vexora-accent:#72d9fa}
+  .vexora-center{min-width:0;height:100%;min-height:0;display:grid;grid-template-rows:auto minmax(min-content,1fr);gap:12px;padding:clamp(12px,2vw,26px);overflow:auto;--vexora-accent:#72d9fa}
+  .vexora-center.connected{display:block;padding:0;overflow:hidden}
   .module-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:3px}
   .brand{display:flex;align-items:center;gap:11px;min-width:0}
   .brand-icon{display:grid;place-items:center;width:48px;height:48px;flex:none;color:var(--vexora-accent);border:1px solid #7bd4fb40;border-radius:15px;background:radial-gradient(circle at 45% 0%,#56c6ff39,transparent 75%),#142838;box-shadow:inset 0 1px #ffffff12}
@@ -246,8 +263,7 @@
   .launcher-notes{display:flex;flex-wrap:wrap;justify-content:center;gap:7px;margin-top:10px}
   .launcher-notes span{display:inline-flex;align-items:center;gap:5px;padding:6px 10px;border:1px solid var(--line);border-radius:100px;color:var(--muted);font-size:.8rem}
   .launcher-notes span:first-child{color:var(--positive)}
-  .frame-shell{position:relative;min-width:0;height:max(340px,calc(100dvh - 146px));border:1px solid var(--line);border-radius:16px;overflow:hidden;background:#090d14}
-  .simple .frame-shell{height:max(320px,calc(100dvh - 210px))}
+  .frame-shell{position:relative;min-width:0;width:100%;height:100%;border:0;border-radius:0;overflow:hidden;background:#090d14}
   .frame-shell iframe{display:block;width:100%;height:100%;border:0;background:#090d14}
   .frame-hidden{visibility:hidden}
   .frame-wait{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:13px;color:var(--vexora-accent);text-align:center}

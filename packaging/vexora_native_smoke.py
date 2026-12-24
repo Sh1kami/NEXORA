@@ -30,7 +30,8 @@ STANDALONE_URL = "http://127.0.0.1:8765/"
 FIXTURE_NAME = "Synthetic QA item: standalone handoff"
 FIXTURE_TARGET = 7600
 FIXTURE_PREFS = {"theme":"lagoon", "interface_mode":"advanced", "optical":"minimal",
-                 "onboarding_completed":True, "ui_preferences_migrated":True}
+                 "onboarding_completed":True, "ui_preferences_migrated":True,
+                 "glass_opacity":65, "glass_blur":80, "glass_glow":False}
 
 
 def verified_standalone(source):

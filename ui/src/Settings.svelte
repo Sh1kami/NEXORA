@@ -254,6 +254,7 @@
       onchange={(event)=>{document.documentElement.dataset.effects=event.currentTarget.value;void set('ui_effects',event.currentTarget.value)}}>
       <option value="high">{ui("Высокое")}</option><option value="balanced">{ui("Сбалансированное")}</option><option value="minimal">{ui("Минимальное")}</option>
     </select></div>
+    <p class="muted appearance-glow-hint">{t('pointerGlowHint')}</p>
     <div class="field-line"><label for="scale">{ui("Масштаб интерфейса")}</label><select id="scale" value={String(prefs.ui_zoom??'1')} onchange={(event)=>{document.documentElement.style.setProperty('--ui-scale',event.currentTarget.value);void set('ui_zoom',event.currentTarget.value)}}>
       {#each ['0.85','1','1.15','1.3','1.5'] as scale}<option value={scale}>{Math.round(Number(scale)*100)}%</option>{/each}</select></div>
     <button class="secondary" disabled={busy} onclick={()=>run(async()=>{await api.action('reset-appearance');await preferences();applyAppearance(prefs);applyBackdrop();},'Оформление сброшено')}>{ui('Сбросить настройки интерфейса')}</button>

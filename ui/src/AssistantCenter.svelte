@@ -52,8 +52,8 @@
   let modelTest=$state<ModelTest|null>(null);
   let selected=$derived(setup?.models.find(entry=>entry.id===model));
   let gameAllowsAnswer=$derived(!game||setup?.allowGame||(setup?.lowGame&&model==='qwen2.5:1.5b'));
-  let articleLookup=$derived(/^(?:(?:дк|ук|пк|гк|акш[сs]|ткш[сs])\s*\d+(?:\.\d+)*|\d+(?:\.\d+)*\s*(?:дк|ук|пк|гк|акш[сs]|ткш[сs]))(?:\s+что\s+это)?[.?]?$/i.test(question.trim()));
-  let detentionLookup=$derived(/кафа|кафн|кефа|кафе|задерж|арест|посад|затрим|handcuff|detain|arrest|тұтқын|ұста/i.test(question));
+  let articleLookup=$derived(/^(?:(?:покажи|прочитай|найди|что такое|что означает|статья|статью|ст\.)\s+)*(?:(?:дк|ук|пк|гк|акш[сs]|ак|ткш[сs]|тк|скш[сs]|кэсп|(?:дорожный|уголовный|процессуальный|гражданский|административный|трудовой|судебный)\s+кодекс)\s*(?:ст\.?\s*)?\d+(?:\.\d+)*|\d+(?:\.\d+)*\s*(?:дк|ук|пк|гк|акш[сs]|ак|ткш[сs]|тк|скш[сs]|кэсп|(?:дорожного|уголовного|процессуального|гражданского|административного|трудового|судебного)\s+кодекса))(?:\s+(?:что\s+это|что\s+означает))?[.?]?$/i.test(question.trim()));
+  let detentionLookup=$derived(/кафа|кафн|кефа|кефн|наручник|задерж|арест|посад|затрим|handcuff|detain|arrest|тұтқын|ұста/i.test(question));
   let offlineLookup=$derived(articleLookup||detentionLookup||/^(?:что такое|что означает|объясни|what is|define)\s+(?:нрп|нрд|мг|mg|nrp|nrd|nonrp|metagaming)[.?]?$/i.test(question.trim()));
   let canAsk=$derived(provider==='local'?!!(offlineLookup||gameAllowsAnswer&&selected?.installed):!!(setup?.cloudAuthenticated&&consent&&quota?.available&&quota.remaining>=quota.cost));
   async function loadHistory(next=provider){const previous=await api.assistant<Turn[]>('history',{provider:next});if(provider===next){history=previous;const last=previous.at(-1)?.result;answer=last?{...last,answer:readable(last.answer),guidance:readable(last.guidance)}:null;}}

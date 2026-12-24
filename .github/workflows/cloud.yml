@@ -22,4 +22,4 @@ jobs:
           cache-dependency-path: cloud/package-lock.json
       - run: npm --prefix cloud ci --ignore-scripts --no-audit --no-fund
       - run: npm --prefix cloud test
-      - run: node --test cloud/worker/index.test.mjs cloud/worker/supporters.test.mjs
+      - run: node --test cloud/worker/*.test.mjs

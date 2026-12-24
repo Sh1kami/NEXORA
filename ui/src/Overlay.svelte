@@ -9,6 +9,8 @@
   import { type Locale } from './i18n';
   import { uiText } from './ui-text';
   import {jobLabel} from './forms';
+  import IdentityName from './IdentityName.svelte';
+  import type { PlayerCosmetics } from './identity-cosmetics';
   let {view,widget,w,refresh,locale}:{view:string;widget:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale}=$props();
   const ui=(text:string)=>uiText(locale,text);
   let quick=$state<'income'|'expense'|null>(null);
@@ -31,7 +33,7 @@
   let farm=$derived(w.farm.find(s=>s.state==='Running')??w.farm.find(s=>s.state==='Paused'));
   let goal=$derived(w.goals.find(g=>g.id===preferredGoal&&!g.archived&&!g.completed)??w.goals.find(g=>g.main&&!g.archived&&!g.completed)??w.goals.find(g=>!g.archived&&!g.completed));
   const labels:Record<string,string>={balance:'Баланс',goals:'Цели',farm:'Фарм',trade:'Перекуп',goal:'Цель',flows:'Доходы и расходы',hourly:'Заработок в час',players:'Игроки',rankings:'Рейтинги',chart:'График капитала'};
-  type Player={nickname:string;stats:Record<string,string>};
+  type Player={nickname:string;cosmetics?:PlayerCosmetics|null;stats:Record<string,string>};
   let players=$state<Player[]>([]);
   async function settings(){
     const prefs=await api.preferences();
@@ -159,7 +161,7 @@
       {:else if widget==='chart'}
         <Chart days={w.days} metric="capital" {locale}/>
       {:else}
-        {#each players.slice(0,3) as item}<div class="between"><span>{item.nickname}</span><strong>{item.stats.capital?money(item.stats.capital):''}</strong></div>
+        {#each players.slice(0,3) as item}<div class="between"><IdentityName nickname={item.nickname} cosmetics={item.cosmetics} {locale} compact/><strong>{item.stats.capital?money(item.stats.capital):''}</strong></div>
         {:else}<p class="muted">{w.cloudActive?ui("Данных пока нет"):ui("Подключите облачный профиль")}</p>{/each}
       {/if}
     </div>

@@ -68,6 +68,17 @@ function fixture(options = {}) {
         if(settings.method==='delete'){files.delete(id);return {getResponseCode:()=>204};}
         return {getResponseCode:()=>200,getContentText:()=>JSON.stringify({name:file.name,parents:['test-drive-folder']})};
       }
+      if(url==='https://nexora-ai-qa.nexora-shikami.workers.dev/supporters/profile-badges'){
+        assert.equal(settings.followRedirects,false);
+        assert.equal(scriptLocked,false,'cosmetic network request must not hold script lock');
+        const [proof,expiry,hash,mac]=settings.headers.Authorization.slice(7).split('.');
+        assert.equal(proof,'nexora-badges-v1');
+        assert.equal(hash,createHash('sha256').update(settings.payload).digest('hex'));
+        assert.equal(mac,createHmac('sha256',properties.get('NEXORA_AI_GRANT_KEY')).update([proof,expiry,hash].join('.')).digest('hex'));
+        const owners=JSON.parse(settings.payload).owners;
+        const data=options.badgeReply?.(owners);
+        return {getResponseCode:()=>data?200:503,getContentText:()=>JSON.stringify(data)};
+      }
       assert.equal(url,'https://nexora-ai.nexora-shikami.workers.dev/google-identity');
       assert.equal(settings.followRedirects,false);
       const [proof,expiry,hash,mac]=settings.headers.Authorization.slice(7).split('.');
@@ -652,4 +663,54 @@ test('rankings, percentages and negative hourly totals remain exact beyond safe 
     initial, goal, change('transactions', { kind: 1, amount: '9007199254740999', credit: initial.id })
   ] }).ok);
   assert.equal(call('players', alice).players.find(row => row.nickname === 'Charlie').goals[0].percent, 99);
+});
+
+
+test('directory cosmetic owner is exact verified linked identity and optional signed support bridge never leaks owner UUIDs', () => {
+  const tokenA='aaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbb';
+  const tokenB='bbb.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccc';
+  const subjectA='1'.repeat(64),subjectB='2'.repeat(64);
+  let received=[];
+  const options={googleSubjects:{[tokenA]:subjectA,[tokenB]:subjectB}};
+  const call=fixture(options);
+  call.properties.set('NEXORA_AI_GRANT_KEY','f'.repeat(64));
+  const a=call('register',{...alice,google_token:tokenA});
+  const b=call('register',{...bob,google_token:tokenB});
+  const auth={...alice,owner:a.owner,google_token:tokenA};
+  assert.ok(a.ok&&b.ok);
+  const unlinked=call('register',{nickname:'Unlinked',server:'Alpha',secret:'e'.repeat(64)});
+  const qa=call('register',{nickname:'NEXORA_QA_badges',server:'Alpha',secret:'c'.repeat(64)});
+  assert.ok(unlinked.ok&&qa.ok);
+  const get=()=>call('players',{...auth,period:'all'});
+  assert.ok(get().players.every(player=>!player.cosmetics));
+  call.properties.set('NEXORA_OWNER_PROFILE_ID',a.owner);
+  assert.ok(get().players.every(player=>!player.cosmetics)); // UUID alone is not sufficient.
+  call.properties.set('NEXORA_OWNER_GOOGLE_SUBJECT_HASH',subjectB);
+  assert.ok(get().players.every(player=>!player.cosmetics)); // wrong Google subject.
+  call.properties.set('NEXORA_OWNER_GOOGLE_SUBJECT_HASH',subjectA);
+  assert.deepEqual(get().players.find(player=>player.nickname==='Alice').cosmetics,{owner:true});
+  assert.equal(get().players.find(player=>player.nickname==='Bob').cosmetics,undefined);
+  call.properties.set('NEXORA_SUPPORTER_BADGES','1');
+  call.properties.set('NEXORA_SUPPORTER_BADGES_ENDPOINT','https://nexora-ai-qa.nexora-shikami.workers.dev/supporters/profile-badges');
+  options.badgeReply=owners=>{received=owners; return {badges:[{owner:b.owner,tier:'diamond'}]};};
+  let page=get();
+  assert.deepEqual(new Set(received),new Set([a.owner,b.owner]));
+  assert.ok(!received.includes(unlinked.owner)&&!received.includes(qa.owner));
+  assert.deepEqual(page.players.find(player=>player.nickname==='Bob').cosmetics,{supporter:'diamond'});
+  assert.deepEqual(page.players.find(player=>player.nickname==='Alice').cosmetics,{owner:true});
+  assert.ok(![a.owner,b.owner,subjectA,subjectB].some(value=>JSON.stringify(page).includes(value)));
+  assert.equal(call('players',{...auth,secret:'d'.repeat(64),cosmetics:{owner:true}}).ok,false);
+  assert.ok(call('profile_nickname',{...auth,next_nickname:'Renamed'}).ok);
+  page=get();
+  assert.deepEqual(page.players.find(player=>player.nickname==='Renamed').cosmetics,{owner:true});
+  options.badgeReply=()=>({badges:[{owner:b.owner,tier:'owner'}]});
+  assert.equal(get().players.find(player=>player.nickname==='Bob').cosmetics,undefined);
+  options.badgeReply=()=>({badges:[{owner:b.owner,tier:'gold'},{owner:unlinked.owner,tier:'gold'}]});
+  assert.equal(get().players.find(player=>player.nickname==='Bob').cosmetics,undefined);
+  call.properties.set('NEXORA_SUPPORTER_BADGES_ENDPOINT','https://untrusted.example/supporters/profile-badges');
+  assert.equal(get().players.find(player=>player.nickname==='Bob').cosmetics,undefined);
+  call.properties.set('NEXORA_SUPPORTER_BADGES_ENDPOINT','https://nexora-ai-qa.nexora-shikami.workers.dev/supporters/profile-badges');
+  options.badgeReply=()=>null; // backend unavailable, normal directory and owner label remain.
+  assert.ok(get().ok);
+  assert.deepEqual(get().players.find(player=>player.nickname==='Renamed').cosmetics,{owner:true});
 });

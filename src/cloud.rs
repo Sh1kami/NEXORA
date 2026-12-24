@@ -520,6 +520,20 @@ mod tests {
     }
 
     #[test]
+    fn directory_cosmetics_are_optional_and_only_visual_fields_survive() {
+        let legacy: Directory = serde_json::from_value(serde_json::json!({
+            "players": [{"nickname":"Fixture", "server":"QA", "self":false, "stats":{}}], "more":false
+        })).unwrap();
+        assert!(legacy.players[0].cosmetics.is_none());
+        let decorated: Directory = serde_json::from_value(serde_json::json!({
+            "players": [{"nickname":"Fixture", "server":"QA", "self":false, "stats":{},
+                "cosmetics":{"owner":true,"supporter":"gold","owner_id":"not-public","permissions":["admin"]}}], "more":false
+        })).unwrap();
+        let serialized = serde_json::to_value(decorated).unwrap();
+        assert_eq!(serialized["players"][0]["cosmetics"], serde_json::json!({"owner":true,"supporter":"gold"}));
+    }
+
+    #[test]
     #[ignore = "set NEXORA_TEST_API_URL to a real Apps Script deployment"]
     fn live_health() -> Result<()> {
         let endpoint =
@@ -553,6 +567,17 @@ pub struct PublicPlayer {
     pub last_work: Option<String>,
     pub last_sync: Option<i64>,
     pub static_id: Option<String>,
+    /// Optional visual-only metadata supplied by the authenticated directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cosmetics: Option<PublicCosmetics>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+pub struct PublicCosmetics {
+    #[serde(default)]
+    pub owner: bool,
+    #[serde(default)]
+    pub supporter: Option<String>,
 }
 
 #[derive(Deserialize, serde::Serialize)]

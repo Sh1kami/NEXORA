@@ -10,7 +10,7 @@ const [, , port, mode, temporaryRoot, reportPath, fixtureId = ''] = process.argv
 const fixtureName = 'Synthetic QA item: standalone handoff';
 const fixtureTarget = 7600;
 const fixturePreferences = {theme:'lagoon', interface_mode:'advanced', optical:'minimal',
-  onboarding_completed:true, ui_preferences_migrated:true};
+  onboarding_completed:true, ui_preferences_migrated:true, glass_opacity:65, glass_blur:80, glass_glow:false};
 const browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { timeout: 20_000 });
 const context = browser.contexts()[0];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -59,6 +59,14 @@ async function closed(url) {
 }
 
 async function navigate(name) {
+  const tabs=page.locator('.app-tabs');
+  if(await tabs.count()){
+    if(name==='VEXORA'){
+      await page.getByRole('tab',{name:'VEXORA',exact:true}).click();
+      await page.getByRole('main',{name:'VEXORA',exact:true}).waitFor({timeout:15000});return;
+    }
+    await page.getByRole('tab',{name:'NEXORA',exact:true}).click();
+  }
   const nav = page.getByRole('navigation', {name:'Разделы NEXORA'});
   const direct = nav.getByRole('button', {name, exact:true});
   if (await direct.count()) await direct.click();
@@ -106,7 +114,7 @@ async function verifyStandaloneFixture(connection) {
 
 async function verifyConnected() {
   stage = 'wait native module online';
-  await page.locator('.vexora-center .module-status.online, .vexora-center .module-status.failed').first().waitFor({timeout:110_000});
+  await page.locator('.app-tab-status[data-phase=active], .vexora-center .module-status.failed').first().waitFor({timeout:110_000});
   if (await page.locator('.vexora-center .module-status.failed').count()) throw new Error('Native sidecar reported failure');
   stage = 'wait embedded iframe visible';
   const frameElement = page.locator('iframe[title="VEXORA"]');
@@ -155,7 +163,7 @@ async function verifyConnected() {
   assert.ok(child, 'No WebView child frame');
   if (fixtureId) {
     stage = 'wait embedded preferences rendering';
-    await child.locator('.app-shell[data-theme=lagoon][data-optical=minimal]:not(.simple)')
+    await child.locator('.app-shell[data-theme=lagoon][data-optical=minimal][data-glass-opacity="65"][data-glass-blur="80"]:not(.simple)')
       .waitFor({state:'visible',timeout:15_000});
     stage = 'wait embedded navigation';
     await child.getByRole('navigation',{name:'Разделы',exact:true}).waitFor({state:'visible',timeout:15_000});
@@ -199,7 +207,9 @@ try {
   page.on('console',m=>{const s=m.text();for(const [k,r] of Object.entries({mime:/MIME type|module script/i,csp:/Content Security Policy|frame-ancestors|frame-src/i,mixed:/Mixed Content/i,localNetwork:/Local Network Access|private network|loopback.network/i,origin:/target origin|origin mismatch|cross-origin/i}))if(r.test(s))inc(handshake.console,k);});
   await page.evaluate(()=>{const m={ready:0,authenticated:0,originMatched:0,windowMatched:0,iframeEverPresent:false};Object.defineProperty(window,'__qaVexoraEvents',{value:m});addEventListener('message',e=>{if(e.data?.protocol!==1||!['vexora:ready','vexora:authenticated'].includes(e.data?.type))return;const f=document.querySelector('iframe[title="VEXORA"]');if(e.data.type==='vexora:ready')m.ready++;else m.authenticated++;if(f&&e.source===f.contentWindow)m.windowMatched++;if(f&&e.origin===new URL(f.src).origin)m.originMatched++;});new MutationObserver(()=>{if(document.querySelector('iframe[title="VEXORA"]'))m.iframeEverPresent=true;}).observe(document.body,{childList:true,subtree:true});});
   stage = 'opt-in navigation and initial status';
+  assert.equal(await page.locator('.app-tabs').count(),0);
   await navigate('VEXORA');
+  assert.equal(await page.getByRole('tab',{name:'VEXORA',exact:true}).getAttribute('aria-selected'),'true');
   const expected = mode === 'unbundled' ? 'not_installed' : 'idle';
   await until(async () => (await command('get_vexora_status')).state === expected,
     15_000, 'Unexpected native idle/absent status');
@@ -234,9 +244,13 @@ try {
     report.noTokenInBrowserStorage = true;
     if (mode === 'lifecycle') {
       stage = 'navigation away and back without duplicate child';
+      const originalFrame=await page.locator('iframe[title="VEXORA"]').elementHandle();
       await navigate('Сегодня');
       assert.equal((await command('get_vexora_status')).state,'running');
+      assert.equal(await page.locator('iframe[title="VEXORA"]').count(),1);
+      assert.equal(await page.locator('iframe[title="VEXORA"]').isVisible(),false);
       await navigate('VEXORA');
+      assert.equal(await originalFrame.evaluate(el=>el===document.querySelector('iframe[title="VEXORA"]')),true);
       const resumed = await verifyConnected();
       assert.equal(resumed.connection.generation === first.connection.generation,true);
       assert.equal(resumed.connection.token === first.connection.token,true);
@@ -244,14 +258,16 @@ try {
       report.backgroundReuse = true;
 
       stage = 'explicit stop and cleanup';
-      await page.getByRole('button',{name:'Остановить VEXORA',exact:true}).click();
+      await page.getByRole('button',{name:'Закрыть вкладку VEXORA и остановить ядро',exact:true}).click();
       await until(async () => (await command('get_vexora_status')).state === 'idle',20_000,'Sidecar did not stop');
       await until(() => !alive(first.expectedPid),20_000,'Ready process still running after stop');
       await until(() => closed(first.connection.url),10_000,'API still running after stop');
       assert.equal(await page.locator('iframe[title="VEXORA"]').count(),0);
+      await page.locator('.app-tabs').waitFor({state:'detached'});
       report.explicitStop = true;
 
       stage = 'restart after explicit stop';
+      await navigate('VEXORA');
       const second = await openFromUi();
       assert.equal(second.connection.generation !== first.connection.generation,true);
       assert.equal(second.connection.token !== first.connection.token,true);
@@ -278,7 +294,7 @@ try {
       standaloneLock: detail.includes('Закройте отдельный экземпляр'),
       exitCode: Number(detail.match(/код (\d+)\b/u)?.[1] ?? -1),
       readinessCount: readdirSync(temporaryRoot,{withFileTypes:true}).filter(x=>x.isDirectory() && x.name.startsWith('nexora-vexora-')).length,
-      onlineIndicator: await page.locator('.vexora-center .module-status.online').count(),
+      onlineIndicator: await page.locator('.app-tab-status[data-phase=active]').count(),
       failedIndicator: await page.locator('.vexora-center .module-status.failed').count(),
       iframeCount: await page.locator('iframe[title="VEXORA"]').count()
     };

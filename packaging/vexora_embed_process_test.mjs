@@ -68,7 +68,7 @@ try{
       if(command==='get_vexora_status')return {state,detail:null};
       if(command==='start_vexora'){state='running';return {url,token,generation:'interop'};}
       if(command==='stop_vexora'){state='idle';return {state,detail:null};}
-      if(command==='update_command'&&args.name==='status')return {current_version:'0.6.0-rc.13'};
+      if(command==='update_command'&&args.name==='status')return {current_version:'0.6.0-rc.14'};
       if(command==='update_command'&&args.name==='check')return {status:'up_to_date'};
       if(command==='assistant'&&args.name==='services')return {storage:true,ai:true};
       return null;
@@ -77,15 +77,23 @@ try{
   await page.goto(parentOrigin);
   await page.locator('.sidebar').getByRole('button',{name:'VEXORA',exact:true}).click();
   await page.getByRole('button',{name:'Открыть VEXORA'}).click();
-  await page.locator('.module-status').filter({hasText:'Модуль подключён'}).waitFor();
+  await page.locator('.app-tab-status[data-phase=active]').waitFor();
   const embedded=page.frameLocator('iframe[title="VEXORA"]');
   await embedded.getByRole('button',{name:'Начать работу'}).click();
   await embedded.getByRole('heading',{name:'Рынок в фокусе.'}).waitFor();
   await embedded.getByRole('button',{name:'Открыть каталог'}).click();
   await embedded.getByText('Каталог пока пуст').waitFor();
   assert.equal(await page.evaluate(secret=>document.documentElement.outerHTML.includes(secret),token),false);
-  await page.getByRole('button',{name:'Остановить VEXORA'}).click();
-  await page.getByRole('button',{name:'Открыть VEXORA'}).waitFor();
+  const shotDir=process.env.NEXORA_TEST_SCREENSHOTS;
+  if(shotDir){await mkdir(shotDir,{recursive:true});await page.screenshot({path:join(shotDir,'vexora-full-window.png')});}
+  await page.getByRole('tab',{name:'NEXORA',exact:true}).click();
+  assert.equal(await page.locator('iframe[title="VEXORA"]').count(),1);
+  assert.equal(await page.locator('iframe[title="VEXORA"]').isVisible(),false);
+  if(shotDir){await page.locator('.finance-dashboard').waitFor();await page.screenshot({path:join(shotDir,'nexora-tab.png')});}
+  await page.getByRole('tab',{name:'VEXORA',exact:true}).click();
+  await embedded.getByText('Каталог пока пуст').waitFor();
+  await page.getByRole('button',{name:'Закрыть вкладку VEXORA и остановить ядро',exact:true}).click();
+  await page.locator('.app-tabs').waitFor({state:'detached'});
   assert.equal(await page.locator('iframe[title="VEXORA"]').count(),0);
   await writeFile(stop,'stop\n');
   for(let attempt=0;child.exitCode===null&&attempt<80;attempt++)await delay(100);

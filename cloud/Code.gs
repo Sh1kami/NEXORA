@@ -118,14 +118,21 @@ function doPost(event) {
     if(request.action==='ai_grant')return response_(issueAiGrant_(request));
     const lock = LockService.getScriptLock();
     if (!lock.tryLock(5000)) return response_({ ok: false, error: 'busy' });
+    // Hold the script lock only for the authenticated directory snapshot, not
+    // for optional remote cosmetic metadata. Owner UUIDs stay in this private
+    // context and are never included in the public directory response.
+    const projection = request.action === 'players' || request.action === 'rankings' ? [] : null;
+    let result;
     try {
       const dbId = PropertiesService.getScriptProperties().getProperty('DATABASE_ID');
       if (!dbId) return response_({ ok: false, error: 'not_initialized' });
       const db = SpreadsheetApp.openById(dbId);
-      return response_(dispatch_(db, request));
+      result = dispatch_(db, request, undefined, projection);
     } finally {
       lock.releaseLock();
     }
+    if (result.ok && projection && projection.length) decorateSupporterBadges_(projection);
+    return response_(result);
   } catch (_) {
     // Avoid logging request content or authentication material.
     return response_({ ok: false, error: 'temporarily_unavailable' });
@@ -161,7 +168,7 @@ function issueAiGrant_(request){
   }finally{lock.releaseLock();}
 }
 
-function dispatch_(db, request, verifiedGoogle) {
+function dispatch_(db, request, verifiedGoogle, badgeProjection) {
   const nickname = typeof request.nickname === 'string' ? request.nickname.normalize('NFKC').trim() : '';
   if (!/^[\p{L}\p{N}_ -]{3,32}$/u.test(nickname) || typeof request.secret !== 'string'
       || !SECRET.test(request.secret)) {
@@ -290,7 +297,7 @@ function dispatch_(db, request, verifiedGoogle) {
   if (request.action === 'privacy_set') return savePrivacy_(db, owner, request.options);
   if (request.action === 'public_static') return staticId_(db, owner, JSON.parse(person[2]), request);
   if (request.action === 'players' || request.action === 'rankings') {
-    return publicDirectory_(db, users, log, owner, request);
+    return publicDirectory_(db, users, log, owner, request, badgeProjection);
   }
   if (request.action === 'pull') return pull_(log, owner, request.after, request.rental_sync === true,request.farm_trip_sync===true);
   if (request.action === 'push') return push_(log, owner, request);
@@ -830,7 +837,7 @@ function publicGoalImage_(db, users, log, request) {
   return imageRequest_(db, person[3], { action: 'image_get', id: photo.media_id });
 }
 
-function publicDirectory_(db, users, log, owner, request) {
+function publicDirectory_(db, users, log, owner, request, badgeProjection) {
   const days = { day: 1, week: 7, month: 30, all: null };
   const period = request.period || 'all';
   if (!Object.prototype.hasOwnProperty.call(days, period)) return { ok: false, error: 'invalid_period' };
@@ -840,9 +847,14 @@ function publicDirectory_(db, users, log, owner, request) {
   if (ranking && !PUBLIC_METRICS.includes(metric)) return { ok: false, error: 'invalid_metric' };
   const offset = request.offset === undefined ? 0 : request.offset;
   if (!Number.isSafeInteger(offset) || offset < 0) return { ok: false, error: 'invalid_cursor' };
-  const directory = rows_(users, 5).filter(row => !hiddenQa_(row[0])).map(row => ({
-    nickname: JSON.parse(row[1]), server: JSON.parse(row[2]), owner: row[3], entities: new Map(),
+  const directory = rows_(users, 6).filter(row => !hiddenQa_(row[0])).map(row => ({
+    nickname: JSON.parse(row[1]), server: JSON.parse(row[2]), owner: row[3], googleSubject: row[5], entities: new Map(),
   })).filter(player => !serverFilter || player.server.toLowerCase() === serverFilter);
+  const properties = PropertiesService.getScriptProperties();
+  const ownerProfile = properties.getProperty('NEXORA_OWNER_PROFILE_ID');
+  const ownerSubject = properties.getProperty('NEXORA_OWNER_GOOGLE_SUBJECT_HASH');
+  const verifiedOwner = UUID.test(ownerProfile || '') && SECRET.test(ownerSubject || '');
+  const projection = new Map();
   const profileSheet = db.getSheetByName('PublicProfiles');
   const settings = new Map(profileSheet ? rows_(profileSheet, 2).map(row => [row[0], JSON.parse(row[1])]) : []);
   const lookup = new Map(directory
@@ -861,6 +873,10 @@ function publicDirectory_(db, users, log, owner, request) {
       if (options[key] === true) stats[key] = totals[key].toString();
     }
     const summary = { nickname: player.nickname, server: player.server, self: owner === player.owner, stats };
+    // A valid linked Google subject and exact configured profile UUID are
+    // both required for this cosmetic owner label. They grant no privileges.
+    if (verifiedOwner && ownerProfile === player.owner && ownerSubject === player.googleSubject) summary.cosmetics = {owner: true};
+    if (UUID.test(player.owner || '') && SECRET.test(player.googleSubject || '')) projection.set(summary, player.owner.toLowerCase());
     const staticId = (options.staticByServer || {})[player.server];
     if (typeof staticId === 'string' && /^[0-9]{1,12}$/.test(staticId)) summary.static_id = staticId;
     if (!ranking) {
@@ -885,7 +901,53 @@ function publicDirectory_(db, users, log, owner, request) {
     }
     return a.nickname.localeCompare(b.nickname);
   });
-  return { ok: true, players: players.slice(offset, offset + 50), more: offset + 50 < players.length };
+  const page = players.slice(offset, offset + 50);
+  if (badgeProjection) for (const summary of page) {
+    const profileId = projection.get(summary);
+    if (profileId) badgeProjection.push({profileId, summary});
+  }
+  return { ok: true, players: page, more: offset + 50 < players.length };
+}
+
+// Optional, domain-separated server-to-server bridge. A temporary outage,
+// disabled binding or invalid response leaves ordinary names intact. Never
+// serialize the private context, token, profile IDs or supporter amounts.
+function decorateSupporterBadges_(projection) {
+  try {
+    const properties = PropertiesService.getScriptProperties();
+    if (properties.getProperty('NEXORA_SUPPORTER_BADGES') !== '1') return;
+    const key = properties.getProperty('NEXORA_AI_GRANT_KEY');
+    const endpoint = properties.getProperty('NEXORA_SUPPORTER_BADGES_ENDPOINT');
+    // Deployment must explicitly select the isolated QA worker or the real
+    // approved worker. Never forward the HMAC bridge proof to an arbitrary URL.
+    if (typeof key !== 'string' || !SECRET.test(key) || typeof endpoint !== 'string' ||
+        !/^https:\/\/nexora-ai(?:-qa)?\.nexora-shikami\.workers\.dev\/supporters\/profile-badges$/.test(endpoint)) return;
+    const owners = Array.from(new Set(projection.map(item => item.profileId)));
+    if (!owners.length || owners.length > 50) return;
+    const body = JSON.stringify({owners});
+    const proof = ['nexora-badges-v1', Math.floor(Date.now()/1000)+60, digest_(body)].join('.');
+    const mac = Utilities.computeHmacSha256Signature(proof,key,Utilities.Charset.UTF_8)
+      .map(byte => ('0'+(byte&255).toString(16)).slice(-2)).join('');
+    const reply = UrlFetchApp.fetch(endpoint, {
+      method:'post',contentType:'application/json',payload:body,followRedirects:false,muteHttpExceptions:true,timeoutSeconds:5,
+      headers:{Authorization:'Bearer '+proof+'.'+mac}
+    });
+    if (reply.getResponseCode() !== 200) return;
+    const raw = reply.getContentText();
+    if (typeof raw !== 'string' || raw.length > 12000) return;
+    const result = JSON.parse(raw);
+    if (!result || !Array.isArray(result.badges) || result.badges.length > owners.length) return;
+    const ranks = new Set(['supporter','silver','gold','diamond','legendary']);
+    const known = new Set(owners), badges = new Map();
+    for (const item of result.badges) {
+      if (!item || !known.has(item.owner) || badges.has(item.owner) || !ranks.has(item.tier)) return;
+      badges.set(item.owner,item.tier);
+    }
+    for (const item of projection) {
+      const tier = badges.get(item.profileId);
+      if (tier) item.summary.cosmetics = Object.assign({},item.summary.cosmetics || {},{supporter:tier});
+    }
+  } catch (_) { /* Cosmetic availability must not interrupt the directory. */ }
 }
 
 // Decimal strings keep i64 fields, wider intermediate products and aggregates exact.
