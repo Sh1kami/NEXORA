@@ -243,6 +243,56 @@ def closed_listener(url: str) -> bool:
         return True
 
 
+def fresh_webview_profile(work, phase):
+    """Browser process options belong to the WebView2 data folder.
+
+    A recently closed application may leave its WebView2 browser alive. Never
+    reuse a folder that could have been started without the new CDP arguments.
+    Only the browser profile changes; NEXORA and VEXORA SQLite paths remain the
+    same throughout all lifecycle and handoff assertions.
+    """
+    path = work / f"webview-{phase}-{uuid.uuid4().hex}"
+    path.mkdir()
+    return path
+
+
+def cdp_snapshot(smoke, process, profile, port):
+    """Fixture-only diagnostic metadata; never emit the browser command line."""
+    details = {"processAlive": smoke.wait_process(process.process, 0) == 258,
+               "mainWindowPresent": "NEXORA" in process.windows(),
+               "profilePopulated": any(profile.iterdir())}
+    details["loopbackListener"] = not closed_listener(f"http://127.0.0.1:{port}/")
+    script = """
+        $profile = $env:VEXORA_QA_CDP_PROFILE
+        $flag = '--remote-debugging-port=' + $env:VEXORA_QA_CDP_PORT
+        $matched = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
+            Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf(
+                $profile, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+        $portOwners = @(Get-NetTCPConnection -State Listen -LocalPort ([int]$env:VEXORA_QA_CDP_PORT) -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.OwningProcess })
+        [ordered]@{
+            fixtureWebviewProcesses = $matched.Count
+            fixtureProcessesWithCdpFlag = @($matched | Where-Object {
+                $_.CommandLine.IndexOf($flag, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count
+            fixtureOwnsListener = @($matched | Where-Object { $portOwners -contains $_.ProcessId }).Count -gt 0
+        } | ConvertTo-Json -Compress
+    """
+    try:
+        diagnostic = subprocess.run(
+            ["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, encoding="utf-8", check=True, timeout=20,
+            env={**os.environ, "VEXORA_QA_CDP_PROFILE": str(profile),
+                 "VEXORA_QA_CDP_PORT": str(port)},
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        reported = json.loads(diagnostic.stdout)
+        details.update({key: reported[key] for key in ("fixtureWebviewProcesses",
+            "fixtureProcessesWithCdpFlag", "fixtureOwnsListener")})
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        details["webviewProcessInspectionUnavailable"] = True
+    return details
+
+
 def inspect_sidecar_windows(smoke, desktop, temporary_root, *, allowed_standalone_pid=None):
     """Inspect only windows of the exact disposable sidecar executable."""
     query_image = smoke.bind(smoke.kernel, "QueryFullProcessImageNameW", smoke.w.BOOL,
@@ -499,14 +549,17 @@ def main():
         environment = {
             "LOCALAPPDATA": str(local), "APPDATA": str(roaming),
             "TEMP": str(temp), "TMP": str(temp),
-            "WEBVIEW2_USER_DATA_FOLDER": str(work / "webview"),
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "",
+            "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER": "",
+            "WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER": "",
             "HTTP_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1",
             "ALL_PROXY": "http://127.0.0.1:1", "NO_PROXY": "localhost,127.0.0.1",
         }
         # First launch creates the real database schema. Seed only its private
         # copy, using NEXORA's existing test fixture and no cloud identity.
         desktop.phase = "fresh-nexora-startup"
-        smoke.run_app(desktop, app, environment=environment, measure=False)
+        smoke.run_app(desktop, app, environment={**environment,
+            "WEBVIEW2_USER_DATA_FOLDER": str(fresh_webview_profile(work, "initial"))}, measure=False)
         result["checks"]["fresh-nexora-startup"] = {"normalWindowAndExit": True}
         desktop.phase = "seed-nexora-fixture"
         database = work / "nexora-data" / "ledger.sqlite3"
@@ -524,7 +577,10 @@ def main():
         def run_stage(mode, standalone_pid=None):
             desktop.phase = mode
             port = free_port()
-            env = {**environment, "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": f"--remote-debugging-port={port}"}
+            profile = fresh_webview_profile(work, mode)
+            env = {**environment, "WEBVIEW2_USER_DATA_FOLDER": str(profile),
+                   "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS":
+                       f"--remote-debugging-port={port} --remote-debugging-address=127.0.0.1"}
             with desktop.start(app, environment=env) as process:
                 def cdp_up():
                     if smoke.wait_process(process.process, 0) != 258:
@@ -532,10 +588,28 @@ def main():
                         raise RuntimeError("NEXORA exited before WebView2 CDP became available")
                     try:
                         with LOCAL_OPENER.open(f"http://127.0.0.1:{port}/json/version", timeout=1) as response:
-                            return bool(json.load(response))
-                    except OSError:
+                            raw = response.read(65_537)
+                            if len(raw) > 65_536:
+                                raise RuntimeError("Unexpected CDP response size")
+                            version = json.loads(raw)
+                    except (OSError, ValueError):
                         return False
-                wait_for(cdp_up, 30, "WebView2 debugging port unavailable")
+                    from urllib.parse import urlsplit
+                    websocket = urlsplit(version.get("webSocketDebuggerUrl", "") or "")
+                    # Never let the automation client follow a remote debugger
+                    # URL or attach to a non-CDP service.
+                    if (websocket.scheme != "ws" or websocket.hostname not in ("127.0.0.1", "localhost")
+                            or websocket.port != port or not websocket.path.startswith("/devtools/browser/")
+                            or websocket.username or websocket.password or not version.get("Browser")):
+                        raise RuntimeError("Expected a local WebView2 browser debugger endpoint")
+                    return True
+                try:
+                    wait_for(cdp_up, 60, "WebView2 debugging port unavailable")
+                except Exception:
+                    details = cdp_snapshot(smoke, process, profile, port)
+                    result.setdefault("cdpDiagnostics", {})[mode] = details
+                    print("WebView2 CDP failure diagnostic: " + json.dumps(details), flush=True)
+                    raise
                 stage_report = work / f"{mode}.json"
                 with subprocess.Popen(
                     ["node", str(Path(__file__).with_suffix(".mjs")), str(port), mode, str(temp), str(stage_report), fixture_id],
@@ -555,6 +629,7 @@ def main():
                             check.kill()
                             check.wait(5)
                 stage_data = json.loads(stage_report.read_text(encoding="utf-8"))
+                stage_data["freshWebviewProfile"] = True
                 probe = stage_data.pop("parentExitProbe", None)
                 result["checks"][mode] = stage_data
                 assert not inspect_sidecar_windows(smoke, desktop, temp, allowed_standalone_pid=standalone_pid), "VEXORA opened a separate native window"
@@ -611,7 +686,7 @@ def main():
             (vexora_database.parent / "desktop.json").write_text(json.dumps({
                 "minimize_to_tray":False, "windows_notifications":False,
             }), encoding="utf-8")
-            standalone_env = {**environment, "WEBVIEW2_USER_DATA_FOLDER":str(work / "standalone-webview"),
+            standalone_env = {**environment, "WEBVIEW2_USER_DATA_FOLDER":str(fresh_webview_profile(work, "standalone")),
                               "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS":"", "VEXORA_DATA_DIR":"",
                               "VEXORA_DB_PATH":"", "VEXORA_DEMO":"0", "VEXORA_API_TOKEN":"",
                               "VEXORA_TELEGRAM_CONFIGURED":"0", "VEXORA_ALLOWED_HOSTS":""}

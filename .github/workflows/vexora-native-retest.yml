@@ -1,0 +1,143 @@
+name: NEXORA VEXORA exact-binary native retest
+on:
+  push:
+    branches: ['preview/vexora-native-retest']
+    paths: ['.github/workflows/vexora-native-retest.yml', 'packaging/vexora_native_smoke.py', 'packaging/vexora_native_smoke.mjs']
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: vexora-native-retest
+  cancel-in-progress: false
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/preview/vexora-native-retest'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SOURCE_RUN: '51611747698'
+      SOURCE_ARTIFACT: '17778448888'
+      SOURCE_SHA: 'd64d70c0a3a77356e5530300a4f9056f1e5fad1b'
+      SOURCE_DIGEST: 'b2d7e457c9dfbead9ae03b57de0d57469533844a87c77d3a59f05283fc8ed7dc'
+      SOURCE_NAME: 'nexora-vexora-diagnostics-not-a-release'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Verify immutable source package and harness-only changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REPOSITORY -ine 'Sh1kami/NEXORA' -or ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA)) { throw 'Wrong checkout.' }
+          git merge-base --is-ancestor $env:SOURCE_SHA HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Retest is not a descendant of the source commit.' }
+          $changed = @(git diff --name-only --no-renames $env:SOURCE_SHA HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Source diff failed.' }
+          $allowed = @('packaging/vexora_native_smoke.py','packaging/vexora_native_smoke.mjs','.github/workflows/vexora-native-retest.yml')
+          if ($changed.Count -eq 0 -or @($changed | Where-Object { $_ -cnotin $allowed }).Count -ne 0) { throw 'Application or packaging changed; a native-only retest is invalid.' }
+          $repo = 'repos/Sh1kami/NEXORA'
+          $run = gh api "$repo/actions/runs/$env:SOURCE_RUN" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or [string]$run.id -cne $env:SOURCE_RUN -or $run.head_sha -cne $env:SOURCE_SHA -or $run.head_branch -cne 'preview/vexora-integration' -or $run.path -cne '.github/workflows/vexora-integration.yml' -or $run.status -cne 'completed' -or $run.conclusion -cne 'failure') { throw 'Unexpected source run.' }
+          $jobs = gh api "$repo/actions/runs/$env:SOURCE_RUN/jobs?filter=latest&per_page=100" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot verify source jobs.' }
+          $job = @($jobs.jobs | Where-Object { $_.name -ceq 'windows' -and $_.head_sha -ceq $env:SOURCE_SHA })
+          if ($job.Count -ne 1) { throw 'Unexpected source build job.' }
+          foreach ($step in @('Install and check NEXORA interface','Test Rust implementation','Build test package with the explicit SHA-pinned sidecar')) {
+            if (@($job[0].steps | Where-Object { $_.name -ceq $step -and $_.conclusion -ceq 'success' }).Count -ne 1) { throw 'Required source build step did not pass.' }
+          }
+          if (@($job[0].steps | Where-Object { $_.name -ceq 'Run native NEXORA + embedded VEXORA lifecycle smoke' -and $_.conclusion -ceq 'failure' }).Count -ne 1) { throw 'Unexpected source native test result.' }
+          $artifact = gh api "$repo/actions/artifacts/$env:SOURCE_ARTIFACT" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or [string]$artifact.id -cne $env:SOURCE_ARTIFACT -or $artifact.name -cne $env:SOURCE_NAME -or $artifact.expired -ne $false -or $artifact.digest -cne ('sha256:' + $env:SOURCE_DIGEST) -or [string]$artifact.workflow_run.id -cne $env:SOURCE_RUN -or $artifact.workflow_run.head_sha -cne $env:SOURCE_SHA -or $artifact.workflow_run.head_branch -cne 'preview/vexora-integration') { throw 'Unexpected source artifact.' }
+          $named = gh api "$repo/actions/runs/$env:SOURCE_RUN/artifacts?name=$env:SOURCE_NAME&per_page=100" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $named.total_count -ne 1 -or [string]$named.artifacts[0].id -cne $env:SOURCE_ARTIFACT) { throw 'Source artifact name is ambiguous.' }
+          $proof = New-Item -ItemType Directory -Force target/vexora-native-retest
+          [ordered]@{run_id=$env:SOURCE_RUN;artifact_id=$env:SOURCE_ARTIFACT;artifact_name=$env:SOURCE_NAME;archive_sha256=$env:SOURCE_DIGEST;source_commit=$env:SOURCE_SHA;test_commit=$env:GITHUB_SHA;changed=$changed;source_build_steps_passed=$true} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $proof.FullName 'source-provenance.json') -Encoding utf8
+      - uses: actions/download-artifact@v4
+        with:
+          repository: Sh1kami/NEXORA
+          run-id: '51611747698'
+          name: nexora-vexora-diagnostics-not-a-release
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Independently verify pinned archive digest and candidate bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE_PATH: ${{ runner.temp }}/nexora-native-retest-pinned.zip
+        run: |
+          # curl follows only HTTPS redirects and does not forward Authorization to a different origin.
+          & curl.exe --fail --silent --show-error --location --max-redirs 3 --proto '=https' --proto-redir '=https' -H ('Authorization: Bearer ' + $env:GH_TOKEN) -H 'Accept: application/vnd.github+json' --output $env:ARCHIVE_PATH 'https://api.github.com/repos/Sh1kami/NEXORA/actions/artifacts/17778448888/zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Exact source archive download failed.' }
+          if ((Get-FileHash -LiteralPath $env:ARCHIVE_PATH -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:SOURCE_DIGEST) { throw 'Source archive SHA256 mismatch.' }
+          @'
+          import hashlib,json,os,pathlib,zipfile
+          root=pathlib.Path('candidate'); version=json.loads(pathlib.Path('ui/package.json').read_text())['version']
+          expected={'Nexora.exe','Nexora-Setup.exe',f'NEXORA-Portable-{version}.zip'}
+          assert {p.name for p in root.iterdir()} == expected
+          files={}
+          with zipfile.ZipFile(os.environ['ARCHIVE_PATH']) as archive:
+              assert len(archive.infolist()) == len(expected) and set(archive.namelist()) == expected
+              for name in sorted(expected):
+                  path=root/name
+                  assert path.is_file() and not path.is_symlink()
+                  with archive.open(name) as a, path.open('rb') as b:
+                      digest=hashlib.file_digest(a,'sha256').hexdigest()
+                      assert hashlib.file_digest(b,'sha256').hexdigest() == digest
+                  files[name]=digest
+          pathlib.Path('target/vexora-native-retest/candidate-checksums.json').write_text(json.dumps(files,indent=2))
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -LiteralPath $env:ARCHIVE_PATH -Force
+      - name: Install locked UI test dependencies
+        run: |
+          npm --prefix ui ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prepare the same independently pinned standalone fixture
+        id: vexora
+        run: |
+          $verified = ./packaging/prepare-vexora.ps1 -StageRoot (Join-Path $env:RUNNER_TEMP 'nexora-vexora-pinned-retest')
+          "path=$($verified.Path)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+      - name: Native standalone handoff and embedded lifecycle on the exact binary
+        env:
+          VEXORA_VERIFIED_PATH: ${{ steps.vexora.outputs.path }}
+          PYTHONOPTIMIZE: '0'
+        run: |
+          python packaging/vexora_native_smoke.py candidate/Nexora.exe target/vexora-native-retest/native-report.json --standalone $env:VEXORA_VERIFIED_PATH
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report = Get-Content -LiteralPath target/vexora-native-retest/native-report.json -Raw | ConvertFrom-Json
+          if ($report.bundled -ne $true -or $report.standaloneHandoffVerified -ne $true) { throw 'Standalone handoff evidence missing.' }
+          $hashes = Get-Content -LiteralPath target/vexora-native-retest/candidate-checksums.json -Raw | ConvertFrom-Json -AsHashtable
+          foreach ($name in $hashes.Keys) {
+            if ((Get-FileHash -LiteralPath (Join-Path candidate $name) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hashes[$name]) { throw 'Candidate bytes changed during the test.' }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nexora-vexora-native-retest-proof
+          path: |
+            target/vexora-native-retest/source-provenance.json
+            target/vexora-native-retest/candidate-checksums.json
+            target/vexora-native-retest/native-report.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexora-vexora-retested-unsigned-test-candidate
+          path: |
+            candidate/Nexora.exe
+            candidate/Nexora-Setup.exe
+            candidate/NEXORA-Portable-*.zip
+          if-no-files-found: error
+          retention-days: 7
