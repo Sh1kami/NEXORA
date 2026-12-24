@@ -1,0 +1,328 @@
+name: One-shot verified NEXORA RC13 preview release
+
+on:
+  push:
+    branches: [main]
+    paths: ['packaging/integration-release-request.json']
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: nexora-one-shot-preview-0.6.0-rc.13
+  cancel-in-progress: false
+
+jobs:
+  controller:
+    if: github.repository == 'Sh1kami/NEXORA' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Dispatch only the exact, independently verified RC13 candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+          GH_NO_UPDATE_NOTIFIER: '1'
+          NO_COLOR: '1'
+          PYTHONOPTIMIZE: '0'
+        run: |
+          python - <<'PY'
+          import datetime as dt
+          import json, os, re, subprocess, tempfile, time, tomllib
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from urllib.parse import urlencode
+          from urllib.request import Request, build_opener, HTTPRedirectHandler
+
+          REPO = "Sh1kami/NEXORA"
+          VERSION = "0.6.0-rc.13"
+          TAG = "v" + VERSION
+          BRANCH = "preview/vexora-integration"
+          CONTROLLER = ".github/workflows/integration-release-controller.yml"
+          MARKER = "packaging/integration-release-request.json"
+          QA = "vexora-integration.yml"
+          RELEASE = "release.yml"
+          PUBLISH = "publish-verified-preview.yml"
+
+          def need(condition, message):
+              if not condition:
+                  raise RuntimeError(message)
+
+          def pairs(items):
+              result = {}
+              for k, v in items:
+                  need(k not in result, "Duplicate JSON key")
+                  result[k] = v
+              return result
+
+          def reject_constant(_):
+              raise ValueError("Non-finite JSON")
+
+          def read_json(path, limit=262144):
+              need(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= limit,
+                   "Invalid JSON evidence file: " + path.name)
+              return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=pairs,
+                                parse_constant=reject_constant)
+
+          def command(*args, timeout=60):
+              result = subprocess.run(args, text=True, capture_output=True, timeout=timeout)
+              need(result.returncode == 0, "Command failed; stop for review: " + " ".join(args[:3]))
+              return result.stdout
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          opener = build_opener(NoRedirect)
+
+          def api(path, query=None, absent=False):
+              url = "https://api.github.com/repos/" + REPO + path
+              if query:
+                  url += "?" + urlencode(query)
+              req = Request(url, headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "NEXORA-RC13-one-shot-controller",
+              })
+              try:
+                  with opener.open(req, timeout=30) as response:
+                      return json.load(response)
+              except HTTPError as error:
+                  if absent and error.code == 404:
+                      return None
+                  raise RuntimeError("GitHub API failed: " + str(error.code) + " " + path) from None
+
+          def sha(value):
+              return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) is not None
+
+          def stamp(s):
+              return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+          def checked_run(run, workflow, branch, head, events):
+              need(isinstance(run, dict) and run["path"] == ".github/workflows/" + workflow
+                   and run["head_branch"] == branch and run["head_sha"] == head
+                   and run["event"] in events and run["repository"]["full_name"] == REPO
+                   and run["head_repository"]["full_name"] == REPO,
+                   "Unexpected workflow, branch, source, event or repository")
+              return run
+
+          def successful(run):
+              need(run["status"] == "completed" and run["conclusion"] == "success",
+                   "Required hosted workflow did not finish successfully")
+
+          def job_with_steps(run, job_name, step_names):
+              data = api(f"/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs", {"per_page":100})
+              need(data["total_count"] == len(data["jobs"]), "Jobs list incomplete")
+              matches = [j for j in data["jobs"] if j["name"] == job_name]
+              need(len(matches) == 1, "Required hosted job missing or ambiguous")
+              job = matches[0]
+              need(job["head_sha"] == run["head_sha"] and job["status"] == "completed"
+                   and job["conclusion"] == "success" and "windows-latest" in job["labels"]
+                   and "self-hosted" not in job["labels"]
+                   and (job.get("runner_group_name") == "GitHub Actions"
+                        or (job.get("runner_name") or "").startswith("GitHub Actions")),
+                   "Required Windows job was skipped, failed, or not verified as GitHub-hosted")
+              for name in step_names:
+                  found = [s for s in job["steps"] if s["name"] == name]
+                  need(len(found) == 1 and found[0]["status"] == "completed"
+                       and found[0]["conclusion"] == "success", "Required step failed: " + name)
+
+          def artifact(run, name):
+              data = api(f"/actions/runs/{run['id']}/artifacts", {"per_page":100})
+              need(data["total_count"] == len(data["artifacts"]), "Artifact list incomplete")
+              found = [a for a in data["artifacts"] if a["name"] == name]
+              need(len(found) == 1 and found[0]["expired"] is False and found[0]["size_in_bytes"] > 0,
+                   "Missing, expired, or ambiguous artifact: " + name)
+              item = found[0]
+              owner = item.get("workflow_run") or {}
+              need(owner.get("id") == run["id"] and owner.get("head_sha") == run["head_sha"],
+                   "Artifact provenance mismatch")
+              attempt = api(f"/actions/runs/{run['id']}/attempts/{run['run_attempt']}")
+              successful(attempt)
+              need(stamp(item["created_at"]) >= stamp(attempt["run_started_at"]),
+                   "Artifact predates the successful run attempt")
+              return item
+
+          def report_files(run, name, expected_names):
+              item = artifact(run, name)
+              need(item["size_in_bytes"] <= 1048576, "Unexpected QA report size")
+              with tempfile.TemporaryDirectory() as directory:
+                  command("gh","run","download",str(run["id"]),"--repo",REPO,
+                          "--name",name,"--dir",directory,timeout=120)
+                  paths = [p for p in Path(directory).rglob("*") if p.is_file()]
+                  need(len(paths) == len(expected_names) and {p.name for p in paths} == set(expected_names),
+                       "Unexpected QA report files")
+                  return {p.name:read_json(p) for p in paths}
+
+          def native_proof(report):
+              need(report.get("bundled") is True and report.get("standaloneHandoffVerified") is True
+                   and report.get("desktopMode") == "hosted-interactive-default"
+                   and "failedPhase" not in report and "errorType" not in report,
+                   "Native standalone hosted proof missing")
+              checks=report["checks"]
+              need(checks["fresh-nexora-startup"]["normalWindowAndExit"] is True,
+                   "Fresh NEXORA startup proof missing")
+              for stage in ("lifecycle","parent-loss"):
+                  for flag in ("authenticatedIframe","unauthenticatedRejected","manualOnly",
+                               "noTokenInBrowserStorage","noSeparateNativeWindow","ledgerPreserved",
+                               "parentCleanup","standaloneFixtureRead","standalonePreferencesApplied",
+                               "noRepeatedOnboarding","sameStandaloneDatabase","noMigrationOrReplacement"):
+                      need(checks[stage].get(flag) is True, "Missing hosted native proof: " + stage + "." + flag)
+              for flag in ("backgroundReuse","explicitStop","reopened"):
+                  need(checks["lifecycle"].get(flag) is True, "Missing lifecycle proof: " + flag)
+              for flag in ("concurrentWriterRejected","standaloneRemainedHealthy","exclusiveLockReleased",
+                           "existingProductionData","ledgerPreserved"):
+                  need(checks["standalone-lock"].get(flag) is True, "Missing standalone lock proof: " + flag)
+
+          def main_unchanged():
+              ref = api("/git/ref/heads/main")
+              need(ref["object"]["type"] == "commit" and ref["object"]["sha"] == MAIN,
+                   "main moved; do not sign or publish")
+
+          def assert_absent_rc():
+              need(api("/git/ref/tags/" + TAG, absent=True) is None, "RC13 tag already exists")
+              need(api("/releases/tags/" + TAG, absent=True) is None, "RC13 release already exists")
+              for page in range(1,11):
+                  releases = api("/releases", {"per_page":100,"page":page})
+                  need(all(r["tag_name"] != TAG for r in releases), "RC13 release/draft already visible")
+                  if len(releases)<100:
+                      return
+              raise RuntimeError("Release listing incomplete; no publication")
+
+          def runs(workflow):
+              data = api("/actions/workflows/"+workflow+"/runs",
+                         {"event":"workflow_dispatch","branch":"main","head_sha":MAIN,"per_page":100})
+              need(data["total_count"] == len(data["workflow_runs"]), "Candidate run listing incomplete")
+              return [checked_run(r,workflow,"main",MAIN,{"workflow_dispatch"})
+                      for r in data["workflow_runs"]]
+
+          def dispatch(workflow, fields):
+              main_unchanged()
+              assert_absent_rc()
+              need(not runs(workflow), "Matching workflow dispatch already exists; manual review, no duplicate")
+              started=dt.datetime.now(dt.timezone.utc)
+              args=["gh","workflow","run",workflow,"--repo",REPO,"--ref","main"]
+              for key,value in fields.items():
+                  args.extend(["-f",key+"="+str(value)])
+              # A failed/uncertain dispatch is never retried.
+              output=command(*args,timeout=60)
+              direct=set(re.findall(r"https://github\.com/Sh1kami/NEXORA/actions/runs/([1-9][0-9]*)",output))
+              need(len(direct)<=1,"Ambiguous dispatch receipt")
+              deadline=time.monotonic()+180
+              candidate=None
+              while time.monotonic()<deadline:
+                  current=runs(workflow)
+                  need(len(current)<=1, "Multiple matching dispatches; manual review")
+                  if current:
+                      run=current[0]
+                      need(stamp(run["created_at"])>=started-dt.timedelta(seconds=3),
+                           "Matching run predates dispatch")
+                      if direct:
+                          need(str(run["id"]) in direct,"Dispatch receipt does not match run")
+                      else:
+                          need(run["actor"]["login"]=="github-actions[bot]",
+                               "Cannot attribute matching dispatch to the controller")
+                      candidate=run
+                      break
+                  time.sleep(5)
+              need(candidate is not None,"No exact matching run observed; manual review")
+              time.sleep(10)
+              need([x["id"] for x in runs(workflow)]==[candidate["id"]],
+                   "Dispatch ambiguity after receipt")
+              print(f"Observed {workflow} run {candidate['id']} for {MAIN}",flush=True)
+              return candidate["id"]
+
+          def wait_success(run_id, workflow, minutes):
+              deadline=time.monotonic()+minutes*60
+              while time.monotonic()<deadline:
+                  run=checked_run(api(f"/actions/runs/{run_id}"),workflow,"main",MAIN,{"workflow_dispatch"})
+                  if run["status"]=="completed":
+                      successful(run)
+                      return run
+                  time.sleep(20)
+              raise RuntimeError("Timed out waiting for exact run; no automatic retries")
+
+          # Guard the checked-out controller itself, marker schema, and exact source.
+          MAIN=os.environ["GITHUB_SHA"]
+          need(os.environ["GITHUB_REPOSITORY"]==REPO and os.environ["GITHUB_REF"]=="refs/heads/main"
+               and sha(MAIN) and command("git","rev-parse","HEAD").strip()==MAIN,
+               "Unexpected checked-out controller ref")
+          request=read_json(Path(MARKER),4096)
+          need(set(request)=={"version","integration_run_id","integration_source_sha"}
+               and request["version"]==VERSION and type(request["integration_run_id"]) is int
+               and 0<request["integration_run_id"]<2**63 and sha(request["integration_source_sha"]),
+               "Invalid one-shot marker")
+          tested=request["integration_source_sha"]
+          qa_id=request["integration_run_id"]
+          command("git","cat-file","-e",tested+"^{commit}")
+          diff=command("git","diff","--name-status","--no-renames","-z",tested,MAIN).split("\0")
+          need(diff[-1]=="" and len(diff)==7 and
+               set(zip(diff[:-1:2],diff[1:-1:2]))=={("A",CONTROLLER),("A",MARKER),("M","CHANGELOG.md")},
+               "main differs from tested tree beyond the release controller, marker and release notes")
+          need(read_json(Path("ui/package.json"))["version"]==VERSION and
+               read_json(Path("tauri.conf.json"))["version"]==VERSION and
+               tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]==VERSION,
+               "Release manifests disagree with RC13 marker")
+          main_unchanged()
+          assert_absent_rc()
+          proof=checked_run(api(f"/actions/runs/{qa_id}"),QA,BRANCH,tested,{"push","workflow_dispatch"})
+          successful(proof)
+          job_with_steps(proof,"windows",["Prepare and verify the independently pinned VEXORA release asset",
+                                         "Run native NEXORA + embedded VEXORA lifecycle smoke"])
+          reports=report_files(proof,"nexora-vexora-integration-report",{"verified-pin.json","native-report.json"})
+          pin=read_json(Path("packaging/vexora-pin.json"),4096)
+          verified=reports["verified-pin.json"]
+          need(set(pin)=={"tag","sha256","size_bytes","source_commit"} and
+               all(verified.get(key)==value for key,value in pin.items()) and
+               verified.get("verified_cache") is True and verified.get("rejected_corrupted_cache") is True and
+               verified.get("nexora_source")==tested, "Pinned sidecar QA provenance mismatch")
+          native_proof(reports["native-report.json"])
+          stable=api("/releases/latest")
+          need(stable["prerelease"] is False and stable["draft"] is False,"Stable release unavailable")
+
+          # The signed release dispatch on main uploads an unpublished candidate only.
+          candidate_id=dispatch(RELEASE,{})
+          candidate=wait_success(candidate_id,RELEASE,95)
+          job_with_steps(candidate,"build",["Verify packaged NEXORA and standalone VEXORA lifecycle on Windows",
+                                          "Sign the update and distribution checksums",
+                                          "Verify production signature and reject a different signing key"])
+          artifact(candidate,"signed-release-candidate")
+          signed_reports=report_files(candidate,"vexora-native-lifecycle-report",{"native-report.json"})
+          native_proof(signed_reports["native-report.json"])
+          need(api(f"/actions/runs/{candidate_id}")["run_attempt"]==candidate["run_attempt"],
+               "Signed candidate attempt changed; manual review")
+          main_unchanged()
+          assert_absent_rc()
+          current_stable=api("/releases/latest")
+          need((current_stable["id"],current_stable["tag_name"])==(stable["id"],stable["tag_name"]),
+               "Stable release changed during candidate build")
+
+          # Existing publisher independently verifies exact source, signature, and version.
+          publish_id=dispatch(PUBLISH,{"version":VERSION,"run_id":candidate_id,"source_sha":MAIN})
+          wait_success(publish_id,PUBLISH,35)
+          published=api("/releases/tags/"+TAG)
+          ref=api("/git/ref/tags/"+TAG)
+          final_stable=api("/releases/latest")
+          need(ref["object"]["type"]=="commit" and ref["object"]["sha"]==MAIN
+               and published["tag_name"]==TAG and published["prerelease"] is True and published["draft"] is False,
+               "Published preview identity is not the reviewed RC13")
+          need((final_stable["id"],final_stable["tag_name"])==(stable["id"],stable["tag_name"]),
+               "Stable release changed unexpectedly")
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as summary:
+              summary.write(f"Verified integration run: {qa_id}\n\n"
+                            f"Signed candidate run: {candidate_id}\n\n"
+                            f"Preview publishing run: {publish_id}\n\n"
+                            f"Exact main SHA: {MAIN}\n\n"
+                            f"Published preview: {TAG}; stable unchanged.\n")
+          print("RC13 verified preview completed; stable release unchanged.")
+          PY
