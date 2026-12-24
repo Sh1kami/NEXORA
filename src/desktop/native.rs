@@ -355,6 +355,16 @@ pub async fn native(
             }
         }
         "close" => window.close().map_err(err)?,
+        "window-state" => {
+            if window.label()!="main"{return Err("Состояние главного окна недоступно".into());}
+            #[cfg(windows)]
+            {
+                let on_main=window.clone();
+                window.run_on_main_thread(move||super::backdrop::sync_main_frame(&on_main,true)).map_err(err)?;
+            }
+            #[cfg(not(windows))]
+            window.emit("nexora-window-state",window.is_maximized().map_err(err)?).map_err(err)?;
+        }
         "widget-expanded" => {
             if window.label()!="widget-farm" {return Err("Изменение размера доступно только виджету фарма".into());}
             let layout=layouts(&state).get(2).cloned().unwrap_or_default();

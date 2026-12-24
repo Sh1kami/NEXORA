@@ -111,7 +111,7 @@
     {:else}
       <button class="secondary" onclick={()=>{nickname=w.nickname??'';editing=true;toast=''}}>{t('changeNickname')}</button>
     {/if}
-    <StaticIdentityEditor server={w.server} cloudActive={w.cloudActive} {locale} onDone={refresh}/>
+    <StaticIdentityEditor server={w.server} cloudActive={w.cloudActive} currentStatus={w.staticIdentity} {locale} onDone={refresh}/>
     <button class="text-button" onclick={openSettings}>{t('settings')}</button>
     {#if toast}<p role="status">{toast}</p>{/if}
   </section>

@@ -97,6 +97,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
                     .build()?;
             #[cfg(windows)]
+            desktop::backdrop::install_main_frame(&window);
+            #[cfg(windows)]
             if !probe {
                 start_menu::listen_for_activation(&window);
             }

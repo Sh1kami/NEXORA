@@ -7,7 +7,7 @@ use windows::{
     System::{DispatcherQueue, DispatcherQueueController},
     UI::Composition::{
         CompositionEffectBrush, CompositionEffectSourceParameter, CompositionGetValueStatus,
-        Compositor, Desktop::DesktopWindowTarget, SpriteVisual,
+        CompositionRoundedRectangleGeometry, Compositor, Desktop::DesktopWindowTarget, SpriteVisual,
     },
     UI::ViewManagement::UISettings,
     Win32::{
@@ -110,6 +110,109 @@ struct Backdrop {
     _target: DesktopWindowTarget,
     brush: CompositionEffectBrush,
     visual: SpriteVisual,
+    // The native host brush is behind WebView2; CSS clipping cannot clip it.
+    main_clip: Option<CompositionRoundedRectangleGeometry>,
+}
+
+// Keep the same DIP radius as --main-window-radius in ui/src/liquid.css.
+const MAIN_CORNER_DIP: f32 = 26.0;
+
+#[derive(Clone, Copy, PartialEq)]
+struct MainFrame {
+    handle: isize,
+    width: i32,
+    height: i32,
+    client_width: i32,
+    client_height: i32,
+    radius: f32,
+    maximized: bool,
+}
+
+impl MainFrame {
+    fn read(window: &tauri::WebviewWindow) -> Option<Self> {
+        use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::{GetClientRect, GetWindowRect, IsIconic, IsZoomed}};
+        if window.label() != "main" { return None; }
+        let hwnd=window.hwnd().ok()?.0.cast();
+        let scale=window.scale_factor().ok().filter(|value|value.is_finite()&&*value>0.0).unwrap_or(1.0) as f32;
+        unsafe {
+            // A minimized HWND can have off-screen/sentinel dimensions.
+            if IsIconic(hwnd)!=0 { return None; }
+            let mut outer=RECT{left:0,top:0,right:0,bottom:0};
+            let mut client=RECT{left:0,top:0,right:0,bottom:0};
+            if GetWindowRect(hwnd,&mut outer)==0||GetClientRect(hwnd,&mut client)==0 {return None;}
+            let (width,height)=(outer.right-outer.left,outer.bottom-outer.top);
+            let (client_width,client_height)=(client.right-client.left,client.bottom-client.top);
+            if width<2||height<2||client_width<2||client_height<2{return None;}
+            let maximized=IsZoomed(hwnd)!=0;
+            let radius=if maximized{0.0}else{(MAIN_CORNER_DIP*scale).min(width.min(height).min(client_width).min(client_height) as f32/2.0)};
+            Some(Self{handle:hwnd as isize,width,height,client_width,client_height,radius,maximized})
+        }
+    }
+
+    // GDI region gives actual transparent native corners/hit testing. Unlike
+    // auxiliary frameless popups, keep main window styles and resize borders.
+    fn set_region(self) -> bool {
+        use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
+        let hwnd=self.handle as windows_sys::Win32::Foundation::HWND;
+        unsafe {
+            if self.maximized{
+                return SetWindowRgn(hwnd,std::ptr::null_mut(),1)!=0;
+            }
+            let diameter=(2.0*self.radius).round().max(1.0) as i32;
+            let region=CreateRoundRectRgn(0,0,self.width,self.height,diameter,diameter);
+            if region.is_null(){return false;}
+            if SetWindowRgn(hwnd,region,1)==0{
+                DeleteObject(region);return false;
+            }
+            // Windows owns the region after successful SetWindowRgn.
+            true
+        }
+    }
+}
+
+pub fn sync_main_frame(window:&tauri::WebviewWindow,notify:bool) {
+    use tauri::Emitter;
+    let Some(frame)=MainFrame::read(window) else{return;};
+    // Set the cache before SetWindowRgn, which can synchronously deliver
+    // another window-position notification for the same size.
+    let (changed,maximized_changed,new_handle)=MAIN_FRAME.with(|entry|{
+        let mut stored=entry.borrow_mut();
+        let changed=stored.as_ref()!=Some(&frame);
+        let maximized_changed=stored.is_none_or(|previous|previous.maximized!=frame.maximized||previous.handle!=frame.handle);
+        let new_handle=stored.is_none_or(|previous|previous.handle!=frame.handle);
+        if changed{*stored=Some(frame);}
+        (changed,maximized_changed,new_handle)
+    });
+    if changed {
+        if new_handle{
+            // Suppress the system's additional, differently rounded outline;
+            // unsupported DWM properties on older Windows are best effort.
+            use windows::Win32::Graphics::Dwm::DWMWA_BORDER_COLOR;
+            let none:u32=0xfffffffe;
+            let _=unsafe{DwmSetWindowAttribute(HWND(frame.handle as *mut _),DWMWA_BORDER_COLOR,(&raw const none).cast(),4)};
+        }
+        if !frame.set_region(){ MAIN_FRAME.with(|entry|{*entry.borrow_mut()=None;}); }
+        WINDOWS.with(|slot|{
+            if let Ok(windows)=slot.try_borrow(){
+                if let Some((handle,backdrop))=windows.get("main"){
+                    if *handle==frame.handle{let _=backdrop.clip_frame(frame);}
+                }
+            }
+        });
+    }
+    if notify||maximized_changed {
+        let _=window.emit("nexora-window-state",frame.maximized);
+    }
+}
+
+pub fn install_main_frame(window:&tauri::WebviewWindow){
+    let owned=window.clone();
+    window.on_window_event(move|event|{
+        if matches!(event,tauri::WindowEvent::Resized(_)|tauri::WindowEvent::ScaleFactorChanged{..}){
+            sync_main_frame(&owned,false);
+        }
+    });
+    sync_main_frame(window,true);
 }
 
 fn blur_curve(strength: u8) -> (f32, f32) {
@@ -125,6 +228,7 @@ fn blur_curve(strength: u8) -> (f32, f32) {
 
 thread_local! {
     static QUEUE: RefCell<Option<DispatcherQueueController>> = const { RefCell::new(None) };
+    static MAIN_FRAME: RefCell<Option<MainFrame>> = const { RefCell::new(None) };
     static WINDOWS: RefCell<HashMap<String, (isize, Backdrop)>> = RefCell::new(HashMap::new());
 }
 
@@ -141,7 +245,7 @@ fn enable_host_brush(hwnd: HWND, enable: bool) -> windows::core::Result<()> {
 }
 
 impl Backdrop {
-    fn new(hwnd: HWND) -> windows::core::Result<Self> {
+    fn new(hwnd: HWND, main:bool) -> windows::core::Result<Self> {
         if DispatcherQueue::GetForCurrentThread().is_err() {
             let dispatcher = unsafe {
                 CreateDispatcherQueueController(DispatcherQueueOptions {
@@ -168,6 +272,17 @@ impl Backdrop {
         visual.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
         visual.SetIsVisible(false)?;
         visual.SetBrush(&brush)?;
+        // Geometry clips are optional on older Windows. The HWND region
+        // still clips the actual window; never disable ordinary backdrop
+        // support solely because a newer composition API is unavailable.
+        let main_clip=if main {
+            (|| -> windows::core::Result<CompositionRoundedRectangleGeometry> {
+                let shape=compositor.CreateRoundedRectangleGeometry()?;
+                let clip=compositor.CreateGeometricClipWithGeometry(&shape)?;
+                visual.SetClip(&clip)?;
+                Ok(shape)
+            })().ok()
+        }else{None};
         // A non-topmost target composites underneath the windowed WebView2 child.
         let target = unsafe {
             compositor
@@ -180,7 +295,16 @@ impl Backdrop {
             _target: target,
             brush,
             visual,
+            main_clip,
         })
+    }
+
+    fn clip_frame(&self,frame:MainFrame)->windows::core::Result<()>{
+        if let Some(shape)=&self.main_clip{
+            shape.SetSize(Vector2{X:frame.client_width as f32,Y:frame.client_height as f32})?;
+            shape.SetCornerRadius(Vector2{X:frame.radius,Y:frame.radius})?;
+        }
+        Ok(())
     }
 
     fn radius(&self, strength: u8) -> windows::core::Result<()> {
@@ -229,6 +353,7 @@ mod tests {
 
 pub fn set(window: &tauri::WebviewWindow, strength: u8) -> Result<(), String> {
     let hwnd = HWND(window.hwnd().map_err(|error| error.to_string())?.0.cast());
+    let main_frame=MainFrame::read(window);
     WINDOWS.with(|slot| {
         let mut windows = slot.borrow_mut();
         let label = window.label();
@@ -255,7 +380,7 @@ pub fn set(window: &tauri::WebviewWindow, strength: u8) -> Result<(), String> {
         }
         if !windows.contains_key(label) {
             enable_host_brush(hwnd, true).map_err(|error| error.to_string())?;
-            match Backdrop::new(hwnd) {
+            match Backdrop::new(hwnd,label=="main") {
                 Ok(backdrop) => {
                     windows.insert(label.to_owned(), (handle, backdrop));
                 }
@@ -266,11 +391,13 @@ pub fn set(window: &tauri::WebviewWindow, strength: u8) -> Result<(), String> {
             }
         }
         let (_, backdrop) = windows.get(label).expect("initialized backdrop");
+        if let Some(frame)=main_frame{let _=backdrop.clip_frame(frame);}
         backdrop.radius(strength).map_err(|error| error.to_string())
     })
 }
 
 pub fn remove(label: &str) {
+    if label=="main"{MAIN_FRAME.with(|entry|{*entry.borrow_mut()=None;});}
     WINDOWS.with(|slot| {
         slot.borrow_mut().remove(label);
     });

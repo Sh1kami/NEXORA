@@ -121,6 +121,31 @@ try{
     assert.equal(w.nickname,'Upgrade QA');assert.equal(w.server,'Phoenix');
     assert.equal(BigInt(w.capital),500n);assert.equal(w.advanced,true);
     assert.equal(w.staticIdentity.id,null);assert.equal(w.staticIdentity.state,'unconfirmed');
+    // Actual native profile refreshes must not remount the static input or
+    // write an immutable identity. Only the explicit second-step button may
+    // commit; in this migration scenario we cancel deliberately.
+    await page.locator('.window-profile').click();
+    const identity=page.getByTestId('static-identity-editor');
+    const input=identity.getByRole('textbox',{name:'Игровой статик'});
+    await input.waitFor();await input.fill('00012345');await input.press('End');
+    const inputNode=await input.elementHandle();
+    for(let i=0;i<5;i++)await action('profile_summary');
+    await input.pressSequentially('6');await page.waitForTimeout(350);
+    assert.equal(await input.inputValue(),'000123456');
+    assert.equal(await inputNode.evaluate(el=>el.isConnected&&el===document.activeElement),true);
+    assert.equal((await command('workspace')).staticIdentity.state,'unconfirmed');
+    await input.press('Enter');
+    const review=identity.getByRole('region',{name:'Перепроверьте статик'});
+    await review.waitFor();assert.match(await review.textContent(),/#123456/u);
+    const reviewNode=await review.elementHandle();
+    for(let i=0;i<5;i++)await action('profile_summary');
+    await page.waitForTimeout(350);
+    assert.equal(await reviewNode.evaluate(el=>el.isConnected),true);
+    assert.equal((await command('workspace')).staticIdentity.id,null);
+    await review.getByRole('button',{name:'Изменить введённый ID',exact:true}).click();
+    await input.waitFor();assert.equal(await input.inputValue(),'000123456');
+    const after=await command('workspace');
+    assert.equal(after.staticIdentity.id,null);assert.equal(after.staticIdentity.state,'unconfirmed');
     checks.legacyProfile=true;checks.legacyBalance=true;checks.legacyStaticUnconfirmed=true;
   }else if(mode==='offline'){
     await onboard('NEXORA_QA_Stable_Offline');

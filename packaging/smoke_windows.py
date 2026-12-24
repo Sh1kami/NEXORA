@@ -192,6 +192,38 @@ def assert_auxiliary(hwnd):
     return width, height
 
 
+def assert_main_rounded(hwnd):
+    # Do not reuse assert_auxiliary's style restrictions: the resizable main
+    # window deliberately retains its native resize/snap behavior.
+    previous = set_thread_dpi(c.c_void_p(-4))
+    try:
+        bounds = w.RECT()
+        check(get_rect(hwnd, c.byref(bounds)))
+        width, height = bounds.right-bounds.left, bounds.bottom-bounds.top
+        dpi_for_window = bind(user, "GetDpiForWindow", w.UINT, w.HWND)
+        radius = 26 * (dpi_for_window(hwnd) or 96) / 96
+        region = create_region(0,0,0,0)
+        check(region)
+        try:
+            assert get_region(hwnd,region)>1, "Main window missing native rounded region"
+            assert region_contains(region,width//2,height//2), "Center outside main region"
+            assert region_contains(region,width//2,1), "Top straight resize edge clipped"
+            assert region_contains(region,1,height//2), "Side straight resize edge clipped"
+            # A circular 26 DIP quarter-arc crosses the diagonal near r*(1-1/sqrt(2)).
+            diagonal = radius*(1-2**-.5)
+            outside=max(1,int(diagonal)-2);inside=int(diagonal)+3
+            for x,y in ((outside,outside),(width-1-outside,outside),
+                        (outside,height-1-outside),(width-1-outside,height-1-outside)):
+                assert not region_contains(region,x,y),(width,height,radius,x,y)
+            for x,y in ((inside,inside),(width-1-inside,inside),
+                        (inside,height-1-inside),(width-1-inside,height-1-inside)):
+                assert region_contains(region,x,y),(width,height,radius,x,y)
+        finally:
+            delete_gdi(region)
+    finally:
+        if previous:set_thread_dpi(previous)
+
+
 def verify_backdrops(desktop, hwnd):
     def test():
         check(set_thread_desktop(desktop.handle))

@@ -8,7 +8,7 @@
   import { identityText } from './static-identity';
   import { languages, tr, type Locale } from './i18n';
   import { uiText } from './ui-text';
-  import { applyAppearance, backdropStrength, palettes } from './appearance';
+  import { applyAppearance, backdropStrength, palettes, windowOpacity, systemBackdropEnabled } from './appearance';
 
   type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null;background:boolean;outline:boolean;blur:number|null};
   type CloudInfo={available:boolean;enabled:boolean;connected:boolean;staged:boolean;endpoint:string|null;status:{pending:number;conflicts:number};conflicts:{entity:string;id:string;local:string;remote:string}[];stockRejections:[string,string,number][]};
@@ -83,15 +83,8 @@
     control.checked=prefs.ui_fx_enabled!=='0';
   }
   function appearance(key:string,value:string){
-    applyAppearance({...prefs,[key]:value});
-    if(key==='ui_window_opacity'&&Number(value)<100&&(prefs.ui_glass_system_blur==null||prefs.ui_glass_system_blur==='')){
-      prefs.ui_glass_system_blur='1';prefs.ui_backdrop_strength='45';applyBackdrop();
-      void run(async()=>{
-        await api.action('preference',{key:'ui_window_opacity',value});
-        await api.action('preference',{key:'ui_backdrop_strength',value:'45'});
-        await api.action('preference',{key:'ui_glass_system_blur',value:'1'});
-      });return;
-    }
+    prefs[key]=value;applyAppearance(prefs);
+    if(key==='ui_window_opacity')applyBackdrop();
     void set(key,value);
   }
   function previewAppearance(key:string,value:string){
@@ -254,24 +247,25 @@
       onchange={(event)=>changeGlass('ui_experimental_glass',event.currentTarget.checked)}/></label>
     <div class="field-line"><label for="scale">{ui("Масштаб интерфейса")}</label><select id="scale" value={String(prefs.ui_zoom??'1')} onchange={(event)=>{document.documentElement.style.setProperty('--ui-scale',event.currentTarget.value);void set('ui_zoom',event.currentTarget.value)}}>
       {#each ['0.85','1','1.15','1.3','1.5'] as scale}<option value={scale}>{Math.round(Number(scale)*100)}%</option>{/each}</select></div>
+    <div class="field-line"><label for="window-opacity">{ui("Прозрачность фона окна")}</label><input id="window-opacity" type="range" min="0" max="100" step="1" value={100-windowOpacity(prefs,true)}
+      oninput={(event)=>previewAppearance('ui_window_opacity',String(100-event.currentTarget.valueAsNumber))}
+      onchange={(event)=>appearance('ui_window_opacity',String(100-event.currentTarget.valueAsNumber))}/>
+      <output for="window-opacity">{100-windowOpacity(prefs,true)}%</output></div>
+    <label class="switch-row"><span>{ui("Размытие рабочего стола и окон Windows")}</span><input type="checkbox" role="switch" checked={systemBackdropEnabled(prefs,true)}
+      onchange={(event)=>changeGlass('ui_glass_system_blur',event.currentTarget.checked)}/></label>
+    <div class="field-line"><label for="backdrop-strength">{ui("Сила размытия за окном")}</label><input id="backdrop-strength" type="range" min="0" max="100" value={Number(prefs.ui_backdrop_strength??45)} disabled={!systemBackdropEnabled(prefs,true)}
+      oninput={(event)=>previewBackdrop(event.currentTarget.value)} onchange={(event)=>{previewBackdrop(event.currentTarget.value);void set('ui_backdrop_strength',event.currentTarget.value)}}/>
+      <output for="backdrop-strength">{prefs.ui_backdrop_strength??'45'}%</output></div>
+    {#if systemBackdropEnabled(prefs,true)&&windowOpacity(prefs,true)===100}
+      <p class="muted">{ui("Увеличьте прозрачность фона окна, чтобы увидеть размытие рабочего стола.")}</p>
+    {/if}
+    <p class="muted appearance-glow-hint">{t('desktopGlassHint')}</p>
     <details class="disclosure appearance-advanced" open={w.advanced}><summary>{t('simpleAppearanceAdvanced')}</summary>
     <div class="field-line"><label for="background">{ui("Фон окна")}</label><select id="background" value={String(prefs.ui_background??'gradient')} onchange={(event)=>appearance('ui_background',event.currentTarget.value)}>
       <option value="gradient">{ui("Градиент")}</option><option value="solid">{ui("Однотонный")}</option></select></div>
     <label class="switch-row"><span>{ui("Неоновый контур")}</span><input type="checkbox" role="switch" checked={prefs.ui_neon==='1'} disabled={prefs.ui_fx_enabled==='0'} onchange={(event)=>appearance('ui_neon',event.currentTarget.checked?'1':'0')}/></label>
     {#if prefs.ui_neon==='1'}
       <label class="switch-row"><span>{ui("Анимированное свечение")}</span><input type="checkbox" role="switch" checked={prefs.ui_neon_animation==='1'} disabled={prefs.ui_fx_enabled==='0'} onchange={(event)=>appearance('ui_neon_animation',event.currentTarget.checked?'1':'0')}/></label>
-    {/if}
-    <div class="field-line"><label for="window-opacity">{ui("Прозрачность фона окна")}</label><input id="window-opacity" type="range" min="0" max="100" step="1" value={100-Number(prefs.ui_window_opacity??100)}
-      oninput={(event)=>previewAppearance('ui_window_opacity',String(100-event.currentTarget.valueAsNumber))}
-      onchange={(event)=>appearance('ui_window_opacity',String(100-event.currentTarget.valueAsNumber))}/>
-      <output for="window-opacity">{100-Number(prefs.ui_window_opacity??100)}%</output></div>
-    <label class="switch-row"><span>{ui("Размытие рабочего стола и окон Windows")}</span><input type="checkbox" role="switch" checked={prefs.ui_glass_system_blur==='1'}
-      onchange={(event)=>changeGlass('ui_glass_system_blur',event.currentTarget.checked)}/></label>
-    <div class="field-line"><label for="backdrop-strength">{ui("Сила размытия за окном")}</label><input id="backdrop-strength" type="range" min="0" max="100" value={Number(prefs.ui_backdrop_strength??45)} disabled={prefs.ui_glass_system_blur!=='1'}
-      oninput={(event)=>previewBackdrop(event.currentTarget.value)} onchange={(event)=>{previewBackdrop(event.currentTarget.value);void set('ui_backdrop_strength',event.currentTarget.value)}}/>
-      <output for="backdrop-strength">{prefs.ui_backdrop_strength??'45'}%</output></div>
-    {#if prefs.ui_glass_system_blur==='1'&&Number(prefs.ui_window_opacity??100)===100}
-      <p class="muted">{ui("Увеличьте прозрачность фона окна, чтобы увидеть размытие рабочего стола.")}</p>
     {/if}
     <div class="field-line"><label for="liquid-blur">{ui("Размытие поверхностей интерфейса")}</label><input id="liquid-blur" type="range" min="0" max="100" value={Number(prefs.ui_glass_blur??65)} disabled={prefs.ui_experimental_glass==='0'}
       oninput={(event)=>previewAppearance('ui_glass_blur',event.currentTarget.value)} onchange={(event)=>appearance('ui_glass_blur',event.currentTarget.value)}/>
