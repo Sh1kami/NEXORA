@@ -126,6 +126,8 @@ pub async fn cloud(
             "status" => {
                 let profile=ledger.cloud_profile().map_err(err)?;
                 json!({"connected":profile.as_ref().is_some_and(|p|p.owner.is_some()),
+                    "owner":profile.as_ref().and_then(|p|p.owner),
+                    "profileEndpoint":profile.as_ref().map(|p|p.endpoint.as_str()),
                     "staged":profile.is_some(),"available":endpoint(&ledger)?.is_some(),"endpoint":endpoint(&ledger)?,
                     "enabled":setting(&ledger,"cloud_disabled")?.as_deref()!=Some("1"),
                     "status":ledger.sync_status().map_err(err)?,

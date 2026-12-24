@@ -84,7 +84,7 @@ index 7cc9a0a..f15939c 100644
      if url.scheme() != "https"
          || !url.host_str()?.ends_with(".workers.dev")
 diff --git a/src/desktop/google_drive.rs b/src/desktop/google_drive.rs
-index 14ca9d6..d9389c0 100644
+index a8715b6..5590a8b 100644
 --- a/src/desktop/google_drive.rs
 +++ b/src/desktop/google_drive.rs
 @@ -18,7 +18,8 @@ use zeroize::{Zeroize, Zeroizing};
@@ -106,7 +106,7 @@ index 14ca9d6..d9389c0 100644
  }
  
  fn finance_box(key: &[u8; 32], name: &str, archive: &[u8]) -> Result<Vec<u8>> {
-@@ -320,7 +321,7 @@ struct Drive<'a> {
+@@ -490,7 +491,7 @@ struct Drive<'a> {
  impl Drive<'_> {
      fn delete_profile_files(&self, owner: Uuid) -> Result<()> {
          let owner = owner.to_string();
@@ -115,28 +115,7 @@ index 14ca9d6..d9389c0 100644
          let filter = format!("(name = '{FILE}' or name contains '{prefix}') and trashed = false");
          let mut page = String::new();
          let mut ids = Vec::new();
-@@ -403,7 +404,7 @@ impl Drive<'_> {
-             .query(&[
-                 ("spaces", "appDataFolder"),
-                 ("q", &filter),
--                ("fields", "files(id,appProperties)"),
-+                ("fields", "files(id,name,appProperties)"),
-                 ("orderBy", "modifiedTime desc"),
-                 ("pageSize", "2"),
-             ])
-@@ -414,6 +415,11 @@ impl Drive<'_> {
-         let files = value["files"]
-             .as_array()
-             .ok_or("Некорректный список файлов Google Drive")?;
-+        // An unexpected file name must never be read/patched, especially
-+        // when the same real account also contains production NEXORA files.
-+        if files.iter().any(|file|file["name"].as_str()!=Some(FILE)) {
-+            return Err("Google QA: сервер вернул файл вне тестового пространства".into());
-+        }
-         if files.len() > 1
-             && files[0]["appProperties"]["owner"] != files[1]["appProperties"]["owner"]
-         {
-@@ -525,6 +531,10 @@ fn run_profile_recovery<T>(mode:ProfileRecovery, context:&mut T,
+@@ -668,6 +669,10 @@ fn run_profile_recovery<T>(mode:ProfileRecovery, context:&mut T,
  
  #[tauri::command]
  pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, name: String,request_id:Option<String>,confirmed:Option<bool>) -> Result<Value> {
@@ -147,7 +126,7 @@ index 14ca9d6..d9389c0 100644
      let recovery=profile_recovery_mode(&name,confirmed)?;
      let request=request_id.as_deref().map(Uuid::parse_str).transpose().map_err(err)?;
      if name=="cancel"{
-@@ -686,6 +696,17 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
+@@ -836,6 +841,17 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
      }).await
  }
  
@@ -178,7 +157,7 @@ index 69441d2..54ef9f8 100644
      blocking(move || {
          let mut db = connect(&path)?;
 diff --git a/src/desktop/media.rs b/src/desktop/media.rs
-index 3f36bd2..aa131fb 100644
+index 5605a20..c9dcc57 100644
 --- a/src/desktop/media.rs
 +++ b/src/desktop/media.rs
 @@ -103,6 +103,12 @@ pub async fn cloud(
@@ -194,7 +173,7 @@ index 3f36bd2..aa131fb 100644
      let state = state.inner().clone();
      blocking(move || {
          if name=="sync" {
-@@ -137,6 +143,7 @@ pub async fn cloud(
+@@ -139,6 +145,7 @@ pub async fn cloud(
                      let url=endpoint(&ledger)?.ok_or("Облачный сервис не настроен")?;
                      ledger.ensure_new_google_profile(&url).map_err(err)?;
                      let nick=setting(&ledger,"profile_nickname")?.ok_or("Укажите игровой никнейм")?;
@@ -202,7 +181,7 @@ index 3f36bd2..aa131fb 100644
                      let server=ledger.active_server().map_err(err)?.ok_or("Выберите сервер")?;
                      let static_status=ledger.static_status(&server).map_err(err)?;
                      if static_status.id.is_none()||matches!(static_status.state,nexora::cloud_static::StaticState::Conflict|nexora::cloud_static::StaticState::Unconfirmed){
-@@ -274,6 +281,9 @@ fn pick(_: bool, _: &str, _: &str) -> Result<PathBuf> {
+@@ -276,6 +283,9 @@ fn pick(_: bool, _: &str, _: &str) -> Result<PathBuf> {
  
  #[tauri::command]
  pub async fn storage(app: AppHandle, state: tauri::State<'_, State>, name: String, data: Value) -> Result<Value> {
@@ -350,7 +329,7 @@ index e7de2e8..012568f 100644
  
  pub async fn blocking<T: Send + 'static>(
 diff --git a/src/desktop/native.rs b/src/desktop/native.rs
-index f2e2ca4..51286f3 100644
+index f2e2ca4..6e3e92c 100644
 --- a/src/desktop/native.rs
 +++ b/src/desktop/native.rs
 @@ -344,6 +344,7 @@ pub async fn native(
@@ -361,14 +340,46 @@ index f2e2ca4..51286f3 100644
      match name.as_str() {
          "show" => window.show().map_err(err)?,
          "minimize" => window.minimize().map_err(err)?,
+@@ -447,7 +448,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+         menu::{Menu, MenuItem},
+         tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+     };
+-    let show = MenuItem::with_id(app, "show", "Открыть NEXORA", true, None::<&str>)?;
++    let show = MenuItem::with_id(app, "show", "Открыть NEXORA GOOGLE QA", true, None::<&str>)?;
+     let quick = MenuItem::with_id(app, "quick", "Быстрое меню", true, None::<&str>)?;
+     let widgets = MenuItem::with_id(app, "widgets", "Показать виджеты", true, None::<&str>)?;
+     let sync = MenuItem::with_id(app, "sync", "Синхронизировать", true, None::<&str>)?;
+@@ -455,7 +456,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+     let menu = Menu::with_items(app, &[&show, &quick, &widgets, &sync, &exit])?;
+     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
+         .menu(&menu)
+-        .tooltip("NEXORA")
++        .tooltip("NEXORA GOOGLE QA")
+         .show_menu_on_left_click(false)
+         .on_menu_event(|app, event| match event.id().as_ref() {
+             "show" => main_window(app),
 diff --git a/src/main.rs b/src/main.rs
-index 80a08ac..576671c 100644
+index 80a08ac..075d184 100644
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -15,6 +15,11 @@ use std::sync::{atomic::AtomicBool, Arc, Mutex};
+@@ -14,7 +14,24 @@ mod updates;
+ use std::sync::{atomic::AtomicBool, Arc, Mutex};
  use tauri::Manager;
  
- fn main() -> Result<(), Box<dyn std::error::Error>> {
+-fn main() -> Result<(), Box<dyn std::error::Error>> {
++// Fixed startup stage codes only; no account details, paths, or tokens.
++static QA_STAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(41);
++fn qa_stage(stage:u8){QA_STAGE.store(stage,std::sync::atomic::Ordering::Relaxed);}
++fn main() -> std::process::ExitCode {
++    std::panic::set_hook(Box::new(|_| {
++        eprintln!("NEXORA GOOGLE QA panic stage {}",QA_STAGE.load(std::sync::atomic::Ordering::Relaxed));
++    }));
++    match qa_run() {
++        Ok(())=>std::process::ExitCode::SUCCESS,
++        Err(_)=>std::process::ExitCode::from(QA_STAGE.load(std::sync::atomic::Ordering::Relaxed)),
++    }
++}
++fn qa_run() -> Result<(), Box<dyn std::error::Error>> {
 +    // QA launch gate before any updater lock, recovery or database access.
 +    desktop::qa_launch_root()?;
 +    if std::env::args_os().any(|value| value=="--update-probe" || value=="--tray") {
@@ -377,7 +388,79 @@ index 80a08ac..576671c 100644
      update_paths::initialize_transparent_webview();
      let probe = std::env::args_os().any(|value| value == "--update-probe");
      let tray_start = std::env::args_os().any(|value| value == "--tray");
-@@ -114,9 +119,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@ -22,6 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+     if !probe {
+         start_menu::identify();
+     }
++    qa_stage(42); // exclusive per-session lock
+     let _install_lock = if probe {
+         None
+     } else {
+@@ -36,6 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+             }
+         }
+     };
++    qa_stage(43); // isolated path and stored endpoint check
+     let state = desktop::State {
+         path: if probe {
+             updates::probe_path()?
+@@ -46,9 +65,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+         cloud: Arc::new(Mutex::new(())),
+         game: Arc::new(AtomicBool::new(false)),
+     };
++    qa_stage(44); // local startup marker
+     if !probe {
+         desktop::media::finish_local_reset(&state.path)?;
+     }
++    qa_stage(45); // native app initialization
+     tauri::Builder::default()
+         .manage(state)
+         .on_window_event(|window, event| {
+@@ -57,24 +78,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+                 desktop::backdrop::remove(window.label());
+             }
+             if window.label() == "main" {
+-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
++                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                     let state = window.state::<desktop::State>();
+-                    let hidden = desktop::native::tray_available(window.app_handle())
+-                        && desktop::open(&state.path).ok().is_some_and(|db| {
+-                            db.active_server().ok().flatten().is_some()
+-                                && desktop::setting(&db, "close_to_tray")
+-                                    .ok()
+-                                    .flatten()
+-                                    .as_deref()
+-                                    != Some("0")
+-                        });
++                    // QA must actually exit to test persistence; do not change
++                    // the user's stored close-to-tray preference.
+                     desktop::native::remember_widgets(window.app_handle(), &state, None);
+-                    if hidden {
+-                        api.prevent_close();
+-                        let _ = window.hide();
+-                    } else {
+-                        window.app_handle().exit(0);
+-                    }
++                    window.app_handle().exit(0);
+                 }
+             }
+             if window.label().starts_with("widget-")
+@@ -92,6 +101,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+             }
+         })
+         .setup(move |app| {
++            qa_stage(46); // WebView window creation/show
+             let state = app.state::<desktop::State>();
+             let window =
+                 tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+@@ -108,15 +118,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+             if probe {
+                 return Ok(());
+             }
++            qa_stage(47); // native services
+             let has_tray = desktop::native::setup(app.handle(), &state, tray_start)?;
+             if tray_start && !has_tray {
+                 // Autostart cannot leave NEXORA running invisibly if the
                  // tray could not be created.
                  window.show()?;
              }
@@ -385,11 +468,12 @@ index 80a08ac..576671c 100644
 -            desktop::farm_capture::start(app.handle().clone(),state.inner().clone());
 -            desktop::legal::start(app.handle().clone(), state.path.clone());
 +            // No game capture or external rules polling in this authentication-only QA build.
++            qa_stage(48); // fully initialized desktop
              Ok(())
          })
          .invoke_handler(tauri::generate_handler![
 diff --git a/src/start_menu.rs b/src/start_menu.rs
-index 3d6cc3a..6420015 100644
+index 3d6cc3a..848f198 100644
 --- a/src/start_menu.rs
 +++ b/src/start_menu.rs
 @@ -19,7 +19,7 @@ use windows::{
@@ -401,6 +485,21 @@ index 3d6cc3a..6420015 100644
  const ACTIVATE: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 31;
  
  pub fn identify() {
+@@ -82,10 +82,10 @@ pub fn activate_existing() -> bool {
+     }
+     unsafe extern "system" fn find(window: HWND, context: LPARAM) -> i32 {
+         let candidate = &mut *(context as *mut Match);
+-        let mut title = [0u16; 32];
+-        if GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32) != 6
+-            || title[..6] != [78, 69, 88, 79, 82, 65]
+-        {
++        // Match the longer QA title AND the existing exact executable-path guard.
++        let mut title = [0u16; 128];
++        let len=GetWindowTextW(window,title.as_mut_ptr(),title.len() as i32);
++        if len<=0 || !title[..len as usize].iter().copied().eq("NEXORA · GOOGLE QA — NOT A RELEASE".encode_utf16()) {
+             return 1;
+         }
+         let mut pid = 0;
 diff --git a/src/startup.rs b/src/startup.rs
 index 21d76ee..7cb41ad 100644
 --- a/src/startup.rs
@@ -429,7 +528,7 @@ index 67f0a75..2e1a783 100644
      if name == "ready" && std::env::args().any(|arg| arg == "--update-probe") {
          let path = probe_path()?;
 diff --git a/tauri.conf.json b/tauri.conf.json
-index 971337e..6265740 100644
+index c79715d..a9944bf 100644
 --- a/tauri.conf.json
 +++ b/tauri.conf.json
 @@ -1,7 +1,7 @@
@@ -452,10 +551,10 @@ index 971337e..6265740 100644
          "width": 1280,
          "height": 800,
 diff --git a/ui/src/App.svelte b/ui/src/App.svelte
-index 60065f7..7a41ead 100644
+index 47150ee..3591d07 100644
 --- a/ui/src/App.svelte
 +++ b/ui/src/App.svelte
-@@ -398,7 +398,7 @@
+@@ -399,7 +399,7 @@
        </div>
      {/if}
      <div class="title-drag" role="presentation" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}

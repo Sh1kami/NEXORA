@@ -17,11 +17,13 @@ import subprocess
 import tempfile
 import uuid
 
+from native_main_visual import HOST_VISUAL_CHECKS, verify_main_surface
+
 ROOT = Path(__file__).resolve().parent.parent
 # Exact stable report contract, independently checked by the release gate.
 MODES = {
     "fresh": {"recoveryView","localOnboarding","pendingStatic","financeForms","noDonationNavigation","offline","noGame",
-              "mainWindowGeometry","mainWindowControls","desktopTransparencySettings","appearancePersisted"},
+              "mainWindowGeometry","mainWindowControls","desktopTransparencySettings","appearancePersisted"} | HOST_VISUAL_CHECKS,
     "upgrade": {"legacyProfile","legacyBalance","legacyStaticUnconfirmed","offline","noGame"},
     "offline": {"localOnboarding","pendingStatic","offlineSyncQueue","offlineMedia","goalStockRental","offline","noGame"},
     "farm-rules": {"localOnboarding","pendingStatic","perJobCalibration","manualCaptureRejected","hunterMethodsSeparate",
@@ -119,7 +121,8 @@ def scenario_reply(raw, mode):
     assert len(lines) == 1, "Stable native case must emit exactly one sanitized report"
     reply = json.loads(lines[0])
     assert set(reply) == {"mode","success","checks"} and reply["mode"] == mode and reply["success"] is True
-    assert isinstance(reply["checks"], dict) and set(reply["checks"]) == MODES[mode]
+    expected=MODES[mode]-(HOST_VISUAL_CHECKS if mode=="fresh" else set())
+    assert isinstance(reply["checks"], dict) and set(reply["checks"]) == expected
     assert all(value is True for value in reply["checks"].values())
     return reply["checks"]
 
@@ -225,6 +228,12 @@ def main():
                         # a screenshot. Restored straight resize edges must
                         # remain inside the region, all four corners outside.
                         smoke.assert_main_rounded(hwnd)
+                        desktop.phase="fresh-composition"
+                        result["visualComposition"]=verify_main_surface(
+                            smoke,hwnd,port,node_env,report.parent/"visual",work)
+                        smoke.assert_main_rounded(hwnd)
+                        checks.update(dict.fromkeys(HOST_VISUAL_CHECKS,True))
+                        desktop.phase=mode
                     smoke.check(smoke.post_message(hwnd,0x0010,0,0))
                     process.wait(20000)
                 db_proof(database,mode,old_account)

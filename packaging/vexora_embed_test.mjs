@@ -96,8 +96,8 @@ try{
   const closeTab=page.getByRole('button',{name:'Закрыть вкладку VEXORA и остановить ядро',exact:true});
   const openCore=page.getByRole('button',{name:'Открыть VEXORA',exact:true});
   await bottom.waitFor();await page.waitForFunction(()=>document.documentElement.dataset.fx==='on');assert.equal(await tabs.count(),0,'Tabs appeared before opening VEXORA');
-  await page.getByRole('button',{name:'Доход',exact:true}).waitFor();
-  assert.ok(await page.getByRole('button',{name:'Доход',exact:true}).innerText().then(t=>t.includes('Записать заработок')));
+  await page.getByRole('button',{name:'Записать доход',exact:true}).waitFor();
+  assert.ok(await page.getByRole('button',{name:'Записать доход',exact:true}).innerText().then(t=>t.includes('Полученные деньги в игре')));
   await page.getByRole('button',{name:'Создать цель',exact:true}).click();
   const goalDialog=page.getByRole('dialog').filter({hasText:'Новая цель'});await goalDialog.waitFor();
   assert.equal(await goalDialog.getByLabel('Сделать главной целью').isChecked(),true);

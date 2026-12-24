@@ -20,6 +20,7 @@
   import { update, type UpdateResult } from './update';
   import { applyAppearance, backdropStrength } from './appearance';
   import { moreGroups, routeGroups, routes, simpleRoutes } from './routes';
+  import {friendlyRouteHint} from './friendly-actions';
   import { languages, tr, type Locale } from './i18n';
   import { uiText } from './ui-text';
   import LegalCenter from './LegalCenter.svelte';
@@ -370,7 +371,7 @@
 <svelte:window onfocus={()=>{focused=true;if(view==='main')void checkServices()}} onblur={()=>focused=false} ononline={()=>{if(view==='main')serviceMonitor.connectionChanged()}} onoffline={()=>{if(view==='main')serviceMonitor.connectionChanged()}} onpointerdown={mouseHistory} onpointerup={mouseHistory} onkeydown={event=>{if(view==='assistant'&&event.key==='Escape'&&!document.querySelector('dialog[open]'))void api.native('close');}} onauxclick={event=>{if([3,4].includes(event.button))event.preventDefault();}}/>
 <svelte:document onvisibilitychange={()=>{visible=!document.hidden;if(visible){void refresh();void pollShared()}if(view==='main')void checkServices()}}/>
 <LiquidOptics/>
-{#if view==='main'}<PointerGlow/><div class="main-glass-frame" hidden={activeApp==='vexora'} aria-hidden="true"></div>{/if}
+{#if view==='main'}<PointerGlow/><div class="main-glass-frame" aria-hidden="true"></div>{/if}
 {#if view==='main'}
   <dialog class="dialog glass" bind:this={cloudPrompt} oncancel={(event)=>{event.preventDefault();void decideCloud(false)}}>
     <header class="dialog-header"><div><h2>{t('cloudPrompt')}</h2><p>{t('cloudPromptText')}</p></div></header>
@@ -451,11 +452,14 @@
           onclick={()=>void toggleSidebar()}>{#if sidebarCollapsed}<PanelLeftOpen size={17}/>{:else}<PanelLeftClose size={17}/>{/if}</button>
         <nav aria-label={ui("Разделы NEXORA")}>
           {#each routeGroups as group (group.title)}
-            <div class="nav-group" role="group" aria-label={group.title}>
+            <div class="nav-group" role="group" aria-label={t(group.id)}>
               <small>{t(group.id)}</small>
               {#each group.items as route (route.id)}
-                <button class:active={route.id===page} aria-current={route.id===page?'page':undefined} title={route.id==='assistant'?'NEXORA AI':t(route.id)} onclick={()=>go(route.id)}>
-                  <route.icon size={16}/><span>{route.id==='assistant'?'NEXORA AI':t(route.id)}</span>
+                {@const routeName=route.id==='assistant'?'NEXORA AI':t(route.id)}
+                {@const hint=friendlyRouteHint(locale,route.id)}
+                <button class:active={route.id===page} aria-current={route.id===page?'page':undefined} aria-label={routeName}
+                  title={hint?routeName+' · '+hint:routeName} onclick={()=>go(route.id)}>
+                  <route.icon size={16} aria-hidden="true"/><span>{routeName}</span>
                 </button>
               {/each}
             </div>
@@ -480,8 +484,13 @@
                 <section class="glass card" class:simple-priority-group={group.id==='simpleEssentials'}>
                   <h2>{t(group.id)}</h2>
                   {#each group.items as route (route.id)}
-                    <button class="more-link" onclick={()=>go(route.id)}>
-                      <route.icon size={17}/><span>{route.id==='assistant'?'NEXORA AI':t(route.id)}</span><ArrowRight size={15}/>
+                    {@const routeName=route.id==='assistant'?'NEXORA AI':t(route.id)}
+                    {@const hint=friendlyRouteHint(locale,route.id)}
+                    <button class="more-link friendly-more-link" aria-label={routeName} aria-describedby={hint?'more-hint-'+route.id:undefined}
+                      title={hint?routeName+' · '+hint:routeName} onclick={()=>go(route.id)}>
+                      <route.icon size={17} aria-hidden="true"/>
+                      <span class="more-link-copy"><strong>{routeName}</strong>{#if hint}<small id={'more-hint-'+route.id}>{hint}</small>{/if}</span>
+                      <ArrowRight size={15} aria-hidden="true"/>
                     </button>
                   {/each}
                 </section>
@@ -501,8 +510,8 @@
         <nav class="bottom-nav glass" aria-label={ui("Разделы NEXORA")} style:--tab={Math.max(0,simpleRoutes.findIndex(item=>item.id===page||item.id==='more'&&!simpleRoutes.some(route=>route.id===page)))}>
           {#each simpleRoutes as route (route.id)}
             {@const selected=route.id===page||(route.id==='more'&&!simpleRoutes.some(item=>item.id===page))}
-            <button class:active={selected} aria-current={route.id===page?'page':undefined} onclick={()=>go(route.id)}>
-              <route.icon size={19}/><span>{t(route.id)}</span>
+            <button class:active={selected} aria-current={route.id===page?'page':undefined} aria-label={t(route.id)} title={t(route.id)+' · '+friendlyRouteHint(locale,route.id)} onclick={()=>go(route.id)}>
+              <route.icon size={19} aria-hidden="true"/><span>{t(route.id)}</span>
             </button>
           {/each}
         </nav>
@@ -563,3 +572,11 @@
 {/if}
 </div>
 {/if}
+
+
+<style>
+  .friendly-more-link{align-items:center;gap:9px;padding-block:8px;min-height:46px}
+  .more-link-copy{display:grid;gap:3px;min-width:0;line-height:1.25}
+  .more-link-copy strong{font-weight:610;overflow-wrap:anywhere}
+  .more-link-copy small{font-size:.76rem;color:var(--muted);font-weight:400;overflow-wrap:anywhere}
+</style>

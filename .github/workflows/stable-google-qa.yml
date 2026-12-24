@@ -21,9 +21,9 @@ jobs:
       GIT_CONFIG_VALUE_0: 'false'
       GIT_CONFIG_KEY_1: 'core.eol'
       GIT_CONFIG_VALUE_1: 'lf'
-      QA_SOURCE: '3e8ac9153045cb75755e9217051f9da07edbb18a'
-      QA_TREE: '538f6865027a82231cfc829d369bee00cccbc4ad'
-      QA_OVERLAY_SHA256: '81b63fcf82b6e35edd74eff84f224fb65cad65b66833839f10e4c8b065435cdc'
+      QA_SOURCE: 'bd4777ba3bd8bdd78e4ca7edc1c5a82602309518'
+      QA_TREE: 'ede5b9b075c414c10d59b66cc6eea1c737d81035'
+      QA_OVERLAY_SHA256: '4c6f0524fb371e65138cbb597e12442b506a2373d5bbe3b8f93a7ead617f0252'
       NEXORA_GOOGLE_QA_ISOLATED: '1'
       NEXORA_CLOUD_ENDPOINT: 'https://script.google.com/macros/s/AKfycbxN_ZeLTHGdt-h2FRD83TUOjBMWIQpobBvooEQdwl0xPLR8IDbEzmZKTMmSOVCX3NnVPA/exec'
       NEXORA_AI_ENDPOINT: 'https://qa-disabled.invalid/'
@@ -41,7 +41,7 @@ jobs:
       - name: Check out exact reviewed stable source
         uses: actions/checkout@v4
         with:
-          ref: '3e8ac9153045cb75755e9217051f9da07edbb18a'
+          ref: 'bd4777ba3bd8bdd78e4ca7edc1c5a82602309518'
           path: stable-source
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -124,6 +124,19 @@ jobs:
           foreach ($name in @('google_qa_isolation_endpoint_guard','google_qa_isolation_drive_namespace','google_qa_isolation_paths_require_launcher_and_reject_existing_prod_data')) {
             if ($testLog -notmatch ([regex]::Escape($name) + ' \.\.\. ok')) { throw 'Missing actual isolation-test success.' }
           }
+          # Exercise shared verified Drive backup/restore logic compiled with
+          # the QA filenames and synthetic OAuth configuration, no real API.
+          cargo test --locked --release --features custom-protocol --target x86_64-pc-windows-msvc --lib --bin nexora verified_drive_tests | Tee-Object -FilePath target/google-qa-drive-tests.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $testLog = Get-Content target/google-qa-drive-tests.log -Raw
+          foreach ($name in @('drive_recovery_follows_empty_pages_and_checks_all_duplicate_owners','drive_recovery_write_requires_exact_ack_readback_and_discoverability','drive_finance_pages_and_readback_reject_wrong_prefix_or_content')) {
+            if ($testLog -notmatch ([regex]::Escape($name) + ' \.\.\. ok')) { throw 'Missing actual verified Drive-test success.' }
+          }
+          cargo test --locked --release --features custom-protocol --target x86_64-pc-windows-msvc --lib --bin nexora profile_recovery_tests | Tee-Object -FilePath target/google-qa-profile-recovery-tests.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-Content target/google-qa-profile-recovery-tests.log -Raw) -notmatch 'stale_backup_failure_never_rotates_and_explicit_confirmed_recovery_bypasses_backup \.\.\. ok') {
+            throw 'Missing non-rotating recovery-test success.'
+          }
       - name: Compile unsigned QA-only client using approved installed Google OAuth configuration
         shell: pwsh
         working-directory: stable-source
@@ -151,8 +164,94 @@ jobs:
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
             throw 'QA executable did not refuse unisolated launch.'
           }
-          if ($proc.ExitCode -eq 0 -or (Test-Path (Join-Path $out 'nexora-data')) -or (Test-Path (Join-Path $out '.nexora-update'))) {
+          if ($proc.ExitCode -ne 41 -or (Test-Path (Join-Path $out 'nexora-data')) -or (Test-Path (Join-Path $out '.nexora-update'))) {
             throw 'QA refused-launch guard did not fail closed.'
+          }
+          # Exact packaged native close/reopen proof with a disposable linked
+          # Atlanta fixture. No real identity, OAuth, Drive or cloud writes.
+          $fixtureBase = Join-Path $env:RUNNER_TEMP ('qa-resume-fixture-' + [Guid]::NewGuid().ToString('N'))
+          $session = Join-Path $fixtureBase ('NEXORA-Stable-Google-QA/session-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $session -Force | Out-Null
+          foreach ($dir in @('appdata','roaming','webview','nexora-google-qa-data')) {
+            New-Item -ItemType Directory -Path (Join-Path $session $dir) | Out-Null
+          }
+          [IO.File]::WriteAllText((Join-Path $session '.nexora-google-qa'),'NEXORA-STABLE-GOOGLE-QA-V1',[Text.Encoding]::ASCII)
+          $fixtureExe = Join-Path $session 'Nexora-Google-QA.exe'
+          Copy-Item -LiteralPath $exe -Destination $fixtureExe
+          $dbPath = Join-Path $session 'nexora-google-qa-data/ledger.sqlite3'
+          $envs = @{
+            NEXORA_GOOGLE_QA_SESSION_ROOT = $session
+            LOCALAPPDATA = (Join-Path $session 'appdata')
+            APPDATA = (Join-Path $session 'roaming')
+            WEBVIEW2_USER_DATA_FOLDER = (Join-Path $session 'webview')
+            WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $null
+          }
+          $previous = @{}
+          $active = $null
+          try {
+            foreach ($key in $envs.Keys) {
+              $previous[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
+              [Environment]::SetEnvironmentVariable($key,$envs[$key],'Process')
+            }
+            @'
+          import sqlite3, sys, json, uuid
+          from pathlib import Path
+          from contextlib import closing
+          path, endpoint = sys.argv[1:]
+          owner = "8a491eec-cc2d-4cdd-bff0-00f974636065" # synthetic fixture only
+          with closing(sqlite3.connect(path)) as db:
+              for schema in [Path("src/schema.sql"), *[Path(f"src/schema_v{n}.sql") for n in range(2,22)]]:
+                  db.executescript(schema.read_text(encoding="utf-8"))
+              assert db.execute("PRAGMA user_version").fetchone() == (21,)
+              db.execute("INSERT INTO cloud_identity(singleton,endpoint,nickname,server,secret,owner) VALUES(1,?,?,?,?,?)",(endpoint,"NEXORA_QA_RESUME","Atlanta",b"fake-not-dpapi",owner))
+              settings={"active_server":"Atlanta","profile_nickname":"NEXORA_QA_RESUME","cloud_disabled":"1","cloud_prompt_dismissed":"1","close_to_tray":"1","static_identity_v1/atlanta":json.dumps({"server":"Atlanta","id":"111222333","state":"locked","legacy":None,"legacy_ambiguous":False})}
+              # Leave locale unselected so no account/service OAuth probe starts.
+              db.executemany("INSERT INTO local_settings(key,value) VALUES(?,?)",settings.items())
+              for name in ("Cash","Bank"):
+                  db.execute("INSERT INTO accounts(id,server,name,available) VALUES(?,?,?,1)",(str(uuid.uuid4()),"Atlanta",name))
+              db.commit()
+              assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+          '@ | python - $dbPath $env:NEXORA_CLOUD_ENDPOINT
+            if ($LASTEXITCODE) { throw 'Synthetic QA ledger fixture failed.' }
+            foreach ($cycle in @(1,2)) {
+              $active = Start-Process -FilePath $fixtureExe -WorkingDirectory $session -PassThru
+              $deadline = [DateTime]::UtcNow.AddSeconds(45)
+              do {
+                Start-Sleep -Milliseconds 250
+                $active.Refresh()
+                if ($active.HasExited) { throw "QA cycle $cycle exited early (code $($active.ExitCode))." }
+              } while ($active.MainWindowHandle -eq [IntPtr]::Zero -and [DateTime]::UtcNow -lt $deadline)
+              if ($active.MainWindowHandle -eq [IntPtr]::Zero -or $active.MainWindowTitle -cne 'NEXORA · GOOGLE QA — NOT A RELEASE') {
+                throw "QA cycle $cycle main window not found."
+              }
+              Start-Sleep -Seconds 2
+              # WM_CLOSE must exit even with a linked/active profile and
+              # close_to_tray=1. A hidden process is a real failure.
+              if (-not $active.CloseMainWindow() -or -not $active.WaitForExit(20000) -or $active.ExitCode -ne 0) {
+                throw "QA cycle $cycle failed to exit normally."
+              }
+            }
+            @'
+          import json, sqlite3, sys
+          from contextlib import closing
+          with closing(sqlite3.connect(sys.argv[1])) as db:
+              assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+              assert db.execute("SELECT endpoint,nickname,server,owner FROM cloud_identity WHERE singleton=1").fetchone() == (sys.argv[2],"NEXORA_QA_RESUME","Atlanta","8a491eec-cc2d-4cdd-bff0-00f974636065")
+              value = json.loads(db.execute("SELECT value FROM local_settings WHERE key='static_identity_v1/atlanta'").fetchone()[0])
+              assert value["id"] == "111222333" and value["state"] == "locked"
+              assert db.execute("SELECT COUNT(*) FROM accounts WHERE server='Atlanta'").fetchone() == (2,)
+              assert db.execute("SELECT value FROM local_settings WHERE key='cloud_disabled'").fetchone() == ("1",)
+              assert db.execute("SELECT value FROM local_settings WHERE key='close_to_tray'").fetchone() == ("1",)
+          '@ | python - $dbPath $env:NEXORA_CLOUD_ENDPOINT
+            if ($LASTEXITCODE) { throw 'QA close/reopen did not preserve the fixture.' }
+            Write-Host 'Exact packaged QA closed and reopened twice with linked profile/static fixture retained.'
+          } finally {
+            if ($active -and -not $active.HasExited) { Stop-Process -Id $active.Id -Force -ErrorAction SilentlyContinue }
+            foreach ($key in $previous.Keys) {
+              [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process')
+            }
+            # Only a new isolated hosted runner fixture, never any user session.
+            Remove-Item -LiteralPath $fixtureBase -Recurse -Force -ErrorAction SilentlyContinue
           }
           Copy-Item -LiteralPath ../qa-controller/packaging/Start-Google-Stable-QA.ps1 -Destination $out
           Copy-Item -LiteralPath ../qa-controller/docs/STABLE_GOOGLE_QA.md -Destination $out
@@ -170,7 +269,9 @@ jobs:
             run_attempt=$env:GITHUB_RUN_ATTEMPT
             oauth_configured=$true
             isolation_unit_tests=$true
+            drive_readback_mock_tests=$true
             refused_direct_launch=$true
+            native_close_reopen_fixture=$true
             real_google_signin_verified=$false
             signed_release=$false
           }

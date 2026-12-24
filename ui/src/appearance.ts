@@ -1,6 +1,6 @@
 export type Preferences = Record<string, string | boolean | null>;
 
-export const DEFAULT_MAIN_WINDOW_OPACITY=74;
+export const DEFAULT_MAIN_WINDOW_OPACITY=60;
 const mainWindow=()=>typeof document!=='undefined'&&document.documentElement.classList.contains('main-window');
 
 export function windowOpacity(options:Preferences,main=mainWindow()){

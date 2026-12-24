@@ -200,6 +200,24 @@ def assert_main_rounded(hwnd):
         bounds = w.RECT()
         check(get_rect(hwnd, c.byref(bounds)))
         width, height = bounds.right-bounds.left, bounds.bottom-bounds.top
+        client_rect = bind(user, "GetClientRect", w.BOOL, w.HWND, c.POINTER(w.RECT))
+        client_to_screen = bind(user, "ClientToScreen", w.BOOL, w.HWND, c.POINTER(w.POINT))
+        client, origin = w.RECT(), w.POINT(0,0)
+        check(client_rect(hwnd,c.byref(client)))
+        check(client_to_screen(hwnd,c.byref(origin)))
+        assert (origin.x,origin.y,client.right-client.left,client.bottom-client.top)==(
+            bounds.left,bounds.top,width,height), "Visible non-client shadow/resize strip remains"
+        assert window_style(hwnd,-16)&0x00040000, "Native resize frame style was removed"
+        hit_test = bind(user,"SendMessageTimeoutW",w.LPARAM,w.HWND,w.UINT,w.WPARAM,w.LPARAM,
+                        w.UINT,w.UINT,c.POINTER(c.c_size_t))
+        # Shadow-free Tao still exposes all four native resize edges.
+        # WM_NCHITTEST queries only; never inject mouse input.
+        for dx,dy,expected in ((1,height//2,10),(width-2,height//2,11),
+                               (width//2,1,12),(width//2,height-2,15)):
+            point=((bounds.top+dy)&0xffff)<<16|((bounds.left+dx)&0xffff)
+            result=c.c_size_t()
+            check(hit_test(hwnd,0x0084,0,point,0x0002,1000,c.byref(result)))
+            assert result.value==expected, ("Broken resize hit test",expected,result.value)
         dpi_for_window = bind(user, "GetDpiForWindow", w.UINT, w.HWND)
         radius = 26 * (dpi_for_window(hwnd) or 96) / 96
         region = create_region(0,0,0,0)

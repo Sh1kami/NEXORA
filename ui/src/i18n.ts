@@ -260,6 +260,7 @@ const strings = {
   testModel:['Проверить модель','Перевірити модель','Test model','Модельді тексеру'],
   backendSelected:['Режим вычислений','Режим обчислень','Compute mode','Есептеу режимі'],
   drivePublish:['Передать финансы в Drive','Передати фінанси в Drive','Publish finances to Drive','Қаржыны Drive-қа жіберу'],
+  drivePullConfirmHint:['Это отдельное восстановление подтверждённого финансового журнала текущего профиля. Оно не выполняется при обычной синхронизации.','Це окреме відновлення підтвердженого фінансового журналу поточного профілю. Воно не виконується під час звичайної синхронізації.','This separately restores the current profile’s committed financial journal. It is never part of ordinary sync.','Бұл ағымдағы профильдің расталған қаржы журналын бөлек қалпына келтіру. Қалыпты синхрондау кезінде орындалмайды.'],
   drivePull:['Загрузить финансы из Drive','Завантажити фінанси з Drive','Load finances from Drive','Қаржыны Drive-тан жүктеу'],
   drivePublished:['Зашифрованный журнал сохранён в Google Drive','Зашифрований журнал збережено в Google Drive','Encrypted journal saved to Google Drive','Шифрланған журнал Google Drive-қа сақталды'],
   driveCurrent:['В Google Drive уже сохранён актуальный журнал','У Google Drive уже збережено актуальний журнал','Google Drive already has the latest journal','Google Drive-та журналдың соңғы нұсқасы сақталған'],

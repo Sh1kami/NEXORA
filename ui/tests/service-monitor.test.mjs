@@ -5,11 +5,12 @@ import {windowOpacity,systemBackdropEnabled,backdropStrength,DEFAULT_MAIN_WINDOW
 const flush=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
 
 test('default glass is translucent but explicit opacity/blur and auxiliary choices remain authoritative',()=>{
-  assert.equal(DEFAULT_MAIN_WINDOW_OPACITY,74);
-  assert.equal(windowOpacity({},true),74);
+  assert.equal(DEFAULT_MAIN_WINDOW_OPACITY,60);
+  assert.equal(windowOpacity({},true),60);
   assert.equal(systemBackdropEnabled({},true),true);
   assert.equal(backdropStrength({},true),45);
   assert.equal(windowOpacity({ui_window_opacity:'100'},true),100);
+  assert.equal(windowOpacity({ui_window_opacity:'74'},true),74);
   assert.equal(backdropStrength({ui_window_opacity:'100',ui_glass_system_blur:'1'},true),0);
   assert.equal(windowOpacity({ui_window_opacity:'0'},true),0);
   assert.equal(backdropStrength({ui_window_opacity:'65',ui_glass_system_blur:'0'},true),0);

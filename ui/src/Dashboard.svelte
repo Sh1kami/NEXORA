@@ -6,6 +6,7 @@
   import QuickActions from './QuickActions.svelte';
   import PhotoPreview from './PhotoPreview.svelte';
   import { tr, type Locale } from './i18n';
+  import {friendly,type FriendlyAction} from './friendly-actions';
 
   let { w, open, go, run, locale }: {
     w: Workspace;
@@ -15,6 +16,7 @@
     run: (action: string, data: Record<string, unknown>) => Promise<void>;
   } = $props();
   const t=(key:string)=>tr(locale,key);
+  const f=(key:FriendlyAction)=>friendly(locale,key);
 
   let farm = $derived(w.farm.find(item => item.state === 'Running') ?? w.farm.find(item => item.state === 'Paused'));
   let lastFarm = $derived(w.farm.find(item => item.state === 'Finished'));
@@ -56,16 +58,20 @@
       <p class="game-status" class:positive={w.game}><span class="status-dot"></span> {t(w.game?'gtaRunning':'gtaStopped')}</p>
     </div>
     <div class="simple-tools"><span class="simple-server" title={t('server')}><Gamepad2 size={16}/> {w.server}</span>
-      <button class="text-button" title={t('quickMenu')} aria-label={t('quickMenu')} onclick={()=>api.native('quick')}><kbd>Alt + N</kbd></button></div>
+      <button class="text-button simple-quick-link" title={t('quickMenu')} aria-label={f('quickMenu')+' · '+t('quickMenu')} onclick={()=>api.native('quick')}><span>{f('quickMenu')}</span><kbd>Alt + N</kbd></button></div>
   </header>
 
   <div class="simple-overview">
     <section class="glass simple-balance" aria-label={t('available')}>
-      <p class="balance-label" title={t('simpleBalanceHint')}><span class="hero-wallet"><Wallet size={17}/></span> {t('simpleBalance')}</p>
+      <div class="between simple-balance-heading">
+        <p class="balance-label" title={t('simpleBalanceHint')}><span class="hero-wallet"><Wallet size={17}/></span> {t('simpleBalance')}</p>
+        <button class="text-button" title={f('accountsLink')} onclick={()=>go('accounts')}>{f('accountsLink')} <ChevronRight size={15} aria-hidden="true"/></button>
+      </div>
       <strong class="display-money" bind:this={balanceText}>{money(w.available,locale)}</strong>
+      <small class="muted simple-balance-source">{f('balanceSource')}</small>
       <div class="balance-foot">
         <p class="balance-change" class:negative={today < 0n} class:positive={today > 0n} class:muted={today === 0n}><strong>{signed(today,locale)}</strong> <span>{t('today')}</span></p>
-        <div class="balance-updated">{#if w.lastReconciliation}<small class="muted">{lastCheck}</small>{/if}<button class="secondary" title={lastCheck} onclick={() => open(reconcile(w))}>{t('simpleCheckBalance')}</button></div>
+        <div class="balance-updated"><small class="muted">{lastCheck}</small><button class="secondary" title={f('balanceCheckHint')} onclick={() => open(reconcile(w))}>{t('simpleCheckBalance')}</button></div>
       </div>
     </section>
     <section class="simple-action-panel" aria-label={t('quickActions')}><div class="simple-action-heading"><h2>{t('simpleRecord')}</h2><button class="text-button" onclick={()=>go('history')}>{t('simpleAllTransactions')} <ChevronRight size={15}/></button></div><QuickActions {w} {open} {locale} simple /></section>
@@ -75,9 +81,7 @@
     <section class="glass simple-card simple-goal">
       <div class="simple-card-heading">
         <p class="panel-label"><Target size={16}/> {t('mainGoal')}</p>
-        {#if goal}
-          <button class="text-button" title={t('openGoals')} aria-label={t('openGoals')} onclick={() => go('goals')}>{t('simpleGoalsLink')} <ChevronRight size={15}/></button>
-        {/if}
+        <button class="text-button" title={t('openGoals')} onclick={() => go('goals')}>{t('simpleGoalsLink')} <ChevronRight size={15} aria-hidden="true"/></button>
       </div>
       {#if goal}
         <div class="simple-goal-content">
@@ -92,6 +96,7 @@
         </div>
       {:else}
         <h2>{t('addMainGoal')}</h2>
+        <small class="muted">{f(w.goals.some(item=>!item.archived&&!item.completed)?'goalExistingHint':'goalEmptyHint')}</small>
         <button class="primary simple-card-action" onclick={createMainGoal}>{t('simpleCreateGoal')}</button>
       {/if}
     </section>
@@ -99,7 +104,7 @@
     <section class="glass simple-card session-summary" class:session-running={farm?.state==='Running'}>
       <div class="simple-card-heading">
         <p class="panel-label"><Clock3 size={16}/> {t('gameSession')}</p>
-        {#if farm}<span class="status-dot session-state" class:positive={farm.state==='Running'} class:muted={farm.state==='Paused'} aria-hidden="true"></span>{/if}
+        {#if farm}<span class="simple-session-status" class:positive={farm.state==='Running'} class:muted={farm.state==='Paused'}><span class="status-dot session-state" aria-hidden="true"></span>{f(farm.state==='Running'?'farmRunning':'farmPaused')}</span>{/if}
       </div>
       <h2>{farm?jobLabel(locale,farm.title):t(w.game?'readyToFarm':lastFarm?'lastSession':'farmLater')}</h2>
       {#if farm}
@@ -121,14 +126,24 @@
             <button class="text-button" onclick={()=>open(farmEntry(w,active,'expense'))}><ArrowUpRight size={15}/> {farmText(locale,'expense')}</button>
           </div>
           <div class="two simple-card-action">
-            <button class="secondary" onclick={() => run('farm-state', { id: active.id, state: active.state === 'Running' ? 1 : 0 })}>{t(active.state === 'Running' ? 'pauseSession' : 'continue')}</button>
-            <button class="primary" onclick={() => open(finishFarm(w, active))}>{t('finish')}</button>
+            <button class="secondary" onclick={() => run('farm-state', { id: active.id, state: active.state === 'Running' ? 1 : 0 })}>{f(active.state === 'Running' ? 'pauseSession' : 'resumeSession')}</button>
+            <button class="primary" onclick={() => open(finishFarm(w, active))}>{f('finishSession')}</button>
           </div>
         {/if}
       {:else}
-        {#if lastFarm}<p class="muted">{jobLabel(locale,lastFarm.title)} · {signed(lastFarm.net,locale)}</p>{/if}
+        {#if lastFarm}<p class="muted">{jobLabel(locale,lastFarm.title)} · {signed(lastFarm.net,locale)}</p>
+        {:else}<small class="muted">{f('farmStartHint')}</small>{/if}
         <button class="primary full simple-card-action" onclick={() => open(startFarm(w))}>{t('startFarm')}</button>
       {/if}
     </section>
   </div>
 </div>
+
+
+<style>
+  .simple-balance-heading{flex-wrap:wrap;gap:5px;min-width:0}
+  .simple-balance-heading .text-button{font-size:.84rem;padding:3px 5px;min-height:26px;gap:3px}
+  .simple-balance-source{font-size:.8rem;line-height:1.3}
+  .simple-session-status{display:flex;align-items:center;gap:5px;font-size:.77rem;font-weight:550;line-height:1.25}
+  .simple-quick-link{gap:6px;flex-wrap:wrap}
+</style>

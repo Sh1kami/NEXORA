@@ -31,17 +31,11 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
   border-color:var(--line);
   box-shadow:inset 0 1px var(--divider),0 8px 24px rgb(0 0 0 / .14);
 }
-/* One client-area shape for background, WebView content and optical rim.
-   The native HWND/backdrop uses the same 26 logical-pixel radius. A body
-   background would propagate to the rectangular root canvas. */
-:root.main-window{--main-window-radius:26px;--window-alpha:.74;background:transparent}
-/* A full-window filtered copy of the tinted canvas would otherwise nearly
-   square its opacity (65% + 65% over itself -> ~88%). Keep genuine glass at
-   the rim, but attenuate only its full-size refracted view as transparency
-   increases. Inner card optics, material and explicit opaque mode remain. */
-:root.main-window .main-glass-frame .lg-view{
-  opacity:clamp(.16,calc((var(--window-alpha) - .75) * 4.2 + .16),1);
-}
+/* One client-area shape for background and optical rim. The native HWND
+   and desktop backdrop own the same 26 DIP shape. The WebView cannot sample
+   the desktop with CSS filters, so do not add a full-window refracted copy
+   of the already tinted canvas. Genuine optical panes remain on cards. */
+:root.main-window{--main-window-radius:26px;--window-alpha:.60;background:transparent}
 :root.main-window[data-window-maximized="1"]{--main-window-radius:0px}
 :root.main-window body{background:transparent}
 :root.main-window #app{
@@ -88,7 +82,12 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
 /* The imported glass library paints the refraction and edge in its own layer. */
 :root[data-liquid=on] .lg-host{background:transparent!important;backdrop-filter:none!important}
 :root[data-liquid=on] .lg-host .lg-pane{pointer-events:none}
-.main-glass-frame{position:fixed;inset:0;border-radius:var(--main-window-radius,26px);pointer-events:none;z-index:-1}
+/* Single restrained inside edge, independent of desktop blur and FX.
+   No gradient strip, displaced copy, outer shadow or opaque extra layer. */
+.main-glass-frame{position:fixed;inset:0;border-radius:var(--main-window-radius,26px);pointer-events:none;z-index:2;
+  border:1px solid rgb(255 255 255 / .09);
+}
+:root.main-window[data-window-maximized="1"] .main-glass-frame{border-color:transparent}
 :root.main-window #app{isolation:isolate;position:relative}
 :root.child-window .overlay{--widget-opacity:var(--window-alpha,.73)}
 :root.child-window[data-liquid=on] .overlay.glass:not(.lg-host):not(.widget-content-only),

@@ -19,6 +19,7 @@
         "minWidth": 600,
         "minHeight": 450,
         "decorations": false,
+        "shadow": false,
         "transparent": true,
         "backgroundColor": [0, 0, 0, 0],
         "visible": false,

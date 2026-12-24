@@ -2,9 +2,9 @@
 [CmdletBinding()]
 param([string]$ResumeSession)
 $ErrorActionPreference = 'Stop'
-$sourceExpected = '3e8ac9153045cb75755e9217051f9da07edbb18a'
-$treeExpected = '538f6865027a82231cfc829d369bee00cccbc4ad'
-$overlayExpected = '81b63fcf82b6e35edd74eff84f224fb65cad65b66833839f10e4c8b065435cdc'
+$sourceExpected = 'bd4777ba3bd8bdd78e4ca7edc1c5a82602309518'
+$treeExpected = 'ede5b9b075c414c10d59b66cc6eea1c737d81035'
+$overlayExpected = '4c6f0524fb371e65138cbb597e12442b506a2373d5bbe3b8f93a7ead617f0252'
 $marker = 'NEXORA-STABLE-GOOGLE-QA-V1'
 $artifactName = 'Nexora-Google-QA.exe'
 $artifact = Join-Path $PSScriptRoot $artifactName
@@ -30,6 +30,7 @@ if ($proofItem.Length -gt 16000) { throw 'Invalid QA build proof.' }
 $proof = Get-Content -LiteralPath $proofPath -Raw | ConvertFrom-Json
 if ($proof.kind -cne 'isolated-google-qa-not-a-release' -or $proof.source_sha -cne $sourceExpected -or
     $proof.source_tree -cne $treeExpected -or $proof.overlay_sha256 -cne $overlayExpected -or
+    $proof.isolation_unit_tests -ne $true -or $proof.drive_readback_mock_tests -ne $true -or $proof.native_close_reopen_fixture -ne $true -or
     $proof.exe_sha256 -cnotmatch '^[a-f0-9]{64}$' -or $proof.exe_size -ne $binary.Length -or
     $binary.Length -le 0 -or $binary.Length -gt 120000000 -or
     (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant() -cne $proof.exe_sha256) {
@@ -94,8 +95,23 @@ try {
     Write-Host "QA session ID: $id"
     Write-Host "To resume only this disposable QA profile, run: .\Start-Google-Stable-QA.ps1 -ResumeSession $id"
     Write-Host 'To test restore on a different empty local database, start a fresh session without -ResumeSession.'
-    $process = Start-Process -FilePath $sessionBinary.FullName -WorkingDirectory $session -PassThru -Wait
-    if ($process.ExitCode -ne 0) { throw 'QA client exited unsuccessfully.' }
+    # Wait for the QA application, not a browser opened for OAuth.
+    $process = Start-Process -FilePath $sessionBinary.FullName -WorkingDirectory $session -PassThru
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) {
+        $diagnosis = switch ($process.ExitCode) {
+            41 { 'isolated launcher/marker rejected' }
+            42 { 'same-session lock unavailable; check for a running QA window' }
+            43 { 'isolated ledger read-only validation failed' }
+            44 { 'local startup marker check failed' }
+            45 { 'native application initialization failed' }
+            46 { 'WebView window initialization failed' }
+            47 { 'native service initialization failed' }
+            48 { 'runtime failure after window setup' }
+            default { 'native process failed; no further details available' }
+        }
+        throw "QA exit code $($process.ExitCode): $diagnosis. Session preserved; do not delete or replace its files."
+    }
 } finally {
     foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process') }
 }

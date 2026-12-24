@@ -179,9 +179,15 @@ class GateTest(unittest.TestCase):
 
     def test_stable_native_user_report_exact_modes_and_binary(self):
         from stable_native_user_smoke import MODES, scenario_reply
+        from native_main_visual import HOST_VISUAL_CHECKS
         source,binary="a"*40,"b"*64
         report={"schema":1,"sourceSha":source,"binarySha256":binary,"desktopMode":"hosted-interactive-default",
-                "allPassed":True,"checks":{
+                "allPassed":True,"visualComposition":{
+                    "desktop":"verified","nativeBlur":"verified","outsideContrast":221,
+                    "opaqueEdgeContrast":1,"clearEdgeContrast":80,"clearEdgeUniformity":2,
+                    "clearFineContrast":79,"blurredEdgeContrast":78,"blurredFineContrast":10,
+                    "opaqueWorkspaceContrast":1,"clearWorkspaceContrast":35,"blurredWorkspaceContrast":34},
+                "checks":{
                     mode:{"scenario":dict.fromkeys(fields,True),"cleanNativeExit":True,"dbIntegrity":True,
                           "noCloudIdentity":True,"freshWebviewProfile":True,"legacyBackupVerified":mode=="upgrade"}
                     for mode,fields in MODES.items()}}
@@ -194,7 +200,20 @@ class GateTest(unittest.TestCase):
         with self.assertRaises(RuntimeError): gate.user_native_proof(bad,source,binary)
         bad=copy.deepcopy(report);bad["checks"]["upgrade"]["legacyBackupVerified"]=False
         with self.assertRaises(RuntimeError): gate.user_native_proof(bad,source,binary)
-        sample={"mode":"fresh","success":True,"checks":dict.fromkeys(MODES["fresh"],True)}
+        bad=copy.deepcopy(report);bad["visualComposition"]["clearEdgeContrast"]=0
+        with self.assertRaises(RuntimeError): gate.user_native_proof(bad,source,binary)
+        bad=copy.deepcopy(report);bad["visualComposition"]["clearWorkspaceContrast"]=2
+        with self.assertRaises(RuntimeError): gate.user_native_proof(bad,source,binary)
+        bad=copy.deepcopy(report);bad["visualComposition"]["nativeBlur"]="unknown"
+        with self.assertRaises(RuntimeError): gate.user_native_proof(bad,source,binary)
+        bad=copy.deepcopy(report);bad["visualComposition"]["blurredFineContrast"]=79
+        with self.assertRaises(RuntimeError): gate.user_native_proof(bad,source,binary)
+        supported=copy.deepcopy(report);supported["visualComposition"].update(
+            nativeBlur="policy-disabled",blurredEdgeContrast=80,blurredFineContrast=None)
+        gate.user_native_proof(supported,source,binary)
+        supported["visualComposition"]["blurredEdgeContrast"]=0
+        with self.assertRaises(RuntimeError): gate.user_native_proof(supported,source,binary)
+        sample={"mode":"fresh","success":True,"checks":dict.fromkeys(MODES["fresh"]-HOST_VISUAL_CHECKS,True)}
         self.assertEqual(scenario_reply(gate.json.dumps(sample),"fresh"),sample["checks"])
         with self.assertRaises(AssertionError): scenario_reply(gate.json.dumps(sample),"offline")
         with self.assertRaises(AssertionError): scenario_reply(gate.json.dumps(sample)+"\nextra","fresh")

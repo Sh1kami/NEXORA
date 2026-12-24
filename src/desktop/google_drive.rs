@@ -313,6 +313,176 @@ impl Drop for Recovery {
     }
 }
 
+// Google may return an empty/partial page before the end of a list.
+// Never interpret a missing first-page match as a missing recovery copy.
+const MAX_DRIVE_LIST_PAGES: usize = 20;
+const DRIVE_LIST_FIELDS: &str = "nextPageToken,incompleteSearch,files(id,name,appProperties)";
+
+fn drive_file_id(value: &Value) -> Result<&str> {
+    value["id"].as_str().filter(|id| !id.is_empty() && id.len() <= 512 &&
+        id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte,b'-'|b'_')))
+        .ok_or_else(|| "Некорректный идентификатор файла Google Drive".into())
+}
+
+fn drive_page(value: &Value) -> Result<(&[Value], Option<&str>)> {
+    if value.get("incompleteSearch").is_some_and(|flag|flag.as_bool()!=Some(false)) {
+        return Err("Google Drive не завершил поиск. Копии не изменены, повторите попытку.".into());
+    }
+    let next=match value.get("nextPageToken") {
+        None|Some(Value::Null)=>None,
+        Some(token)=>Some(token.as_str().filter(|value|!value.is_empty()&&value.len()<=4096)
+            .ok_or("Некорректная страница Google Drive")?),
+    };
+    // Some API responses omit an empty repeated field. Accept that only
+    // when a continuation token or explicit complete-search marker proves
+    // this is a valid list page, never an arbitrary empty object.
+    let files=match value.get("files") {
+        Some(Value::Array(items))=>items.as_slice(),
+        None if next.is_some()||value["incompleteSearch"].as_bool()==Some(false)=>&[],
+        _=>return Err("Некорректный список Google Drive".into()),
+    };
+    Ok((files,next))
+}
+
+fn next_drive_page(next: &str, seen: &mut std::collections::HashSet<String>) -> Result<String> {
+    if !seen.insert(next.to_owned()) {
+        return Err("Google Drive повторил страницу. Копии не изменены.".into());
+    }
+    Ok(next.to_owned())
+}
+
+#[derive(Debug,PartialEq,Eq)]
+struct RecoveryFile { id: String, owner: Option<Uuid> }
+
+fn recovery_file(value: &Value) -> Result<RecoveryFile> {
+    // Exact filename, also when this function is compiled into the isolated
+    // QA namespace. Never read or patch a differently named Drive object.
+    if value["name"].as_str()!=Some(FILE) {
+        return Err("Google Drive вернул файл вне пространства копий профиля".into());
+    }
+    let owner=match value["appProperties"].get("owner") {
+        None=>None, // older copies can omit appProperties; body is checked before use
+        Some(owner)=>Some(owner.as_str().and_then(|id|Uuid::parse_str(id).ok())
+            .ok_or("Некорректный владелец копии Google Drive")?),
+    };
+    Ok(RecoveryFile{id:drive_file_id(value)?.to_owned(),owner})
+}
+
+fn collect_recovery_files(mut fetch:impl FnMut(&str)->Result<Value>) -> Result<Vec<RecoveryFile>> {
+    let mut page=String::new();
+    let mut seen=std::collections::HashSet::new();
+    let mut files:Vec<RecoveryFile>=Vec::new();
+    for _ in 0..MAX_DRIVE_LIST_PAGES {
+        let reply=fetch(&page)?;
+        let (items,next)=drive_page(&reply)?;
+        for item in items {
+            let file=recovery_file(item)?;
+            if let Some(existing)=files.iter().find(|existing|existing.id==file.id) {
+                if existing!=&file {return Err("Google Drive вернул противоречивую копию".into());}
+                continue;
+            }
+            if files.len()>=32 {return Err("Слишком много копий профиля Google Drive".into());}
+            files.push(file);
+        }
+        match next {
+            None=>return Ok(files),
+            Some(next)=>page=next_drive_page(next,&mut seen)?,
+        }
+    }
+    Err("Поиск копии Google Drive не завершён. Копии не изменены.".into())
+}
+
+fn select_recovery_file(files:&[RecoveryFile], mut read_owner:impl FnMut(&str)->Result<Uuid>) -> Result<Option<String>> {
+    if files.len()>1 {
+        // Validate every duplicate's owner, including old files without metadata.
+        let mut owner=None;
+        for file in files {
+            let actual=read_owner(&file.id)?;
+            if file.owner.is_some_and(|value|value!=actual)||owner.is_some_and(|value|value!=actual) {
+                return Err("На Google Диске найдены копии разных профилей NEXORA".into());
+            }
+            owner=Some(actual);
+        }
+    }
+    Ok(files.first().map(|file|file.id.clone()))
+}
+
+fn verify_recovery_upload(expected:&Recovery, metadata:&Value, previous:Option<&str>,
+    mut read:impl FnMut(&str)->Result<Recovery>,
+    mut discover:impl FnMut()->Result<Option<String>>,
+    mut pause:impl FnMut(usize)) -> Result<()> {
+    let uploaded=recovery_file(metadata)?;
+    if uploaded.owner!=Some(expected.owner)||previous.is_some_and(|id|id!=uploaded.id.as_str()) {
+        return Err("Google Drive не подтвердил владельца или идентификатор новой копии".into());
+    }
+    let saved=read(&uploaded.id)?;
+    if saved.owner!=expected.owner||saved.code!=expected.code||saved.data!=expected.data {
+        return Err("Содержимое новой копии Google Drive не подтверждено".into());
+    }
+    // Allow a short indexing delay, without uploading twice or deleting
+    // anything. A successful status means a new session can find the copy.
+    for attempt in 0..3 {
+        if discover()?.as_deref()==Some(uploaded.id.as_str()) {return Ok(());}
+        if attempt<2 {pause(attempt);}
+    }
+    Err("Google принял копию, но поиск ещё не подтвердил восстановление. Повторите проверку позже.".into())
+}
+
+fn latest_finance_file(prefix:&str,mut fetch:impl FnMut(&str)->Result<Value>) -> Result<Option<(String,String,u64)>> {
+    let mut page=String::new();
+    let mut seen=std::collections::HashSet::new();
+    for _ in 0..MAX_DRIVE_LIST_PAGES {
+        let reply=fetch(&page)?;
+        let (items,next)=drive_page(&reply)?;
+        // API orderBy=name desc returns greatest zero-padded revision first.
+        // Validate the complete first non-empty page, not a foreign prefix.
+        let mut latest:Option<(String,String,u64)>=None;
+        for item in items {
+            let id=drive_file_id(item)?.to_owned();
+            let name=item["name"].as_str().ok_or("Некорректное имя журнала Google Drive")?;
+            let revision=name.strip_prefix(prefix).filter(|value|value.len()==20&&value.bytes().all(|byte|byte.is_ascii_digit()))
+                .and_then(|value|value.parse::<u64>().ok()).ok_or("Некорректная ревизия журнала Google Drive")?;
+            if latest.as_ref().is_none_or(|(_,_,current)|revision>*current){
+                latest=Some((id,name.to_owned(),revision));
+            }
+        }
+        if latest.is_some(){return Ok(latest);}
+        match next {
+            None=>return Ok(None),
+            Some(next)=>page=next_drive_page(next,&mut seen)?,
+        }
+    }
+    Err("Поиск журнала Google Drive не завершён".into())
+}
+
+fn verify_finance_upload(name:&str,expected:[u8;32],metadata:&Value,
+    mut read:impl FnMut(&str)->Result<Vec<u8>>,
+    mut discover:impl FnMut()->Result<Option<(String,String,u64)>>,
+    mut pause:impl FnMut(usize))->Result<()> {
+    if metadata["name"].as_str()!=Some(name){return Err("Google Drive не подтвердил имя журнала".into());}
+    let id=drive_file_id(metadata)?;
+    let actual:[u8;32]=Sha256::digest(read(id)?).into();
+    if actual!=expected {return Err("Содержимое записанного журнала Google Drive не подтверждено".into());}
+    for attempt in 0..3 {
+        if discover()?.is_some_and(|(file,found,_)|file==id&&found==name){return Ok(());}
+        if attempt<2 {pause(attempt);}
+    }
+    Err("Google принял журнал, но поиск ещё не подтвердил его доступность. Повторите проверку позже.".into())
+}
+
+fn verified_finance_batches(key:&[u8;32],name:&str,revision:u64,bytes:&[u8])->Result<Vec<nexora::cloud::Batch>> {
+    let data=open_finance_box(key,name,bytes)?;
+    let batches:Vec<nexora::cloud::Batch>=serde_json::from_slice(&data).map_err(err)?;
+    let mut previous=0;
+    for batch in &batches {
+        if batch.revision<=previous||batch.revision>revision {
+            return Err("Некорректная ревизия журнала Google Drive".into());
+        }
+        previous=batch.revision;
+    }
+    Ok(batches)
+}
+
 struct Drive<'a> {
     client: &'a Client,
     token: &'a str,
@@ -364,16 +534,8 @@ impl Drive<'_> {
 
     fn latest_finances(&self,prefix:&str)->Result<Option<(String,String,u64)>> {
         let filter=format!("name contains '{prefix}' and trashed = false");
-        let response=self.client.get(DRIVE).bearer_auth(self.token).query(&[
-            ("spaces","appDataFolder"),("q",&filter),("fields","files(id,name)"),("orderBy","name desc"),("pageSize","1"),
-        ]).send().and_then(Response::error_for_status).map_err(|_|"Список журналов Google Drive недоступен")?;
-        let value:Value=serde_json::from_slice(&limited(response,LIMIT)?).map_err(err)?;
-        let files=value["files"].as_array().ok_or("Некорректный список Google Drive")?;
-        let Some(file)=files.first() else {return Ok(None);};
-        let id=file["id"].as_str().filter(|id|!id.is_empty() && id.bytes().all(|byte|byte.is_ascii_alphanumeric()||matches!(byte,b'-'|b'_'))).ok_or("Некорректный идентификатор журнала")?;
-        let name=file["name"].as_str().ok_or("Некорректное имя журнала")?;
-        let revision=name.strip_prefix(prefix).filter(|value|value.len()==20).and_then(|value|value.parse::<u64>().ok()).ok_or("Некорректная ревизия журнала")?;
-        Ok(Some((id.to_owned(),name.to_owned(),revision)))
+        let deadline=Instant::now()+Duration::from_secs(45);
+        latest_finance_file(prefix,|page|self.list_page(&filter,"name desc",page,deadline))
     }
 
     fn download_finances(&self,id:&str)->Result<Vec<u8>> {
@@ -382,58 +544,36 @@ impl Drive<'_> {
         limited(response,FINANCE_LIMIT)
     }
 
-    fn upload_finances(&self,name:&str,bytes:Vec<u8>)->Result<()> {
+    fn upload_finances(&self,prefix:&str,name:&str,bytes:Vec<u8>)->Result<()> {
+        let expected:[u8;32]=Sha256::digest(&bytes).into();
         let boundary=format!("nexora-{}",Uuid::new_v4());
         let metadata=json!({"name":name,"parents":["appDataFolder"],"mimeType":"application/octet-stream"});
         let mut body=format!("--{boundary}\r\nContent-Type: application/json\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
         body.extend(bytes);
         body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());
-        self.client.post(UPLOAD).query(&[("uploadType","multipart")]).bearer_auth(self.token)
+        let response=self.client.post(UPLOAD).query(&[("uploadType","multipart"),("fields","id,name")]).bearer_auth(self.token)
             .header(reqwest::header::CONTENT_TYPE,format!("multipart/related; boundary={boundary}"))
             .body(body).send().and_then(Response::error_for_status).map_err(|_|"Не удалось сохранить журнал финансов")?;
-        Ok(())
+        let metadata:Value=serde_json::from_slice(&limited(response,LIMIT)?).map_err(|_|"Google Drive не подтвердил метаданные журнала")?;
+        verify_finance_upload(name,expected,&metadata,|id|self.download_finances(id),||self.latest_finances(prefix),
+            |attempt|std::thread::sleep(Duration::from_millis(500*(attempt as u64+1))))
+    }
+
+    fn list_page(&self,filter:&str,order:&str,page:&str,deadline:Instant)->Result<Value> {
+        let remaining=deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero(){return Err("Поиск копии Google Drive не завершён".into());}
+        let request=self.client.get(DRIVE).bearer_auth(self.token).timeout(remaining.min(Duration::from_secs(15)))
+            .query(&[("spaces","appDataFolder"),("q",filter),("fields",DRIVE_LIST_FIELDS),("orderBy",order),("pageSize","100")]);
+        let request=if page.is_empty(){request}else{request.query(&[("pageToken",page)])};
+        let response=request.send().and_then(Response::error_for_status).map_err(|_|"Список файлов Google Drive недоступен")?;
+        serde_json::from_slice(&limited(response,200_000)?).map_err(err)
     }
 
     fn file(&self) -> Result<Option<String>> {
-        let filter = format!("name = '{FILE}' and trashed = false");
-        let response = self
-            .client
-            .get(DRIVE)
-            .bearer_auth(self.token)
-            .query(&[
-                ("spaces", "appDataFolder"),
-                ("q", &filter),
-                ("fields", "files(id,appProperties)"),
-                ("orderBy", "modifiedTime desc"),
-                ("pageSize", "2"),
-            ])
-            .send()
-            .and_then(Response::error_for_status)
-            .map_err(|_| "Список файлов Google Drive недоступен")?;
-        let value: Value = serde_json::from_slice(&limited(response, LIMIT)?).map_err(err)?;
-        let files = value["files"]
-            .as_array()
-            .ok_or("Некорректный список файлов Google Drive")?;
-        if files.len() > 1
-            && files[0]["appProperties"]["owner"] != files[1]["appProperties"]["owner"]
-        {
-            return Err("На Google Диске найдены копии разных профилей NEXORA".into());
-        }
-        files
-            .first()
-            .map(|file| {
-                file["id"]
-                    .as_str()
-                    .filter(|id| {
-                        !id.is_empty()
-                            && id
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                    })
-                    .map(str::to_owned)
-                    .ok_or_else(|| "Некорректный идентификатор файла Google Drive".into())
-            })
-            .transpose()
+        let filter=format!("name = '{FILE}' and trashed = false");
+        let deadline=Instant::now()+Duration::from_secs(45);
+        let files=collect_recovery_files(|page|self.list_page(&filter,"modifiedTime desc",page,deadline))?;
+        select_recovery_file(&files,|id|Ok(self.read(id)?.owner))
     }
 
     fn read(&self, id: &str) -> Result<Recovery> {
@@ -451,6 +591,7 @@ impl Drive<'_> {
 
     fn write(&self, recovery: &Recovery) -> Result<()> {
         let content = Zeroizing::new(serde_json::to_string(recovery).map_err(err)?);
+        if content.len() as u64>LIMIT {return Err("Копия профиля превышает допустимый размер. Копии не изменены.".into());}
         let current = self.file()?;
         if let Some(id) = current.as_deref() {
             let previous = self.read(id)?;
@@ -461,7 +602,7 @@ impl Drive<'_> {
         let response = {
             let boundary = format!("nexora-{}", Uuid::new_v4());
             let mut metadata = json!({"name":FILE,"mimeType":"application/json","appProperties":{"owner":recovery.owner.to_string()}});
-            let request = if let Some(id) = current {
+            let request = if let Some(id) = current.as_deref() {
                 self.client.patch(format!("{UPLOAD}/{id}"))
             } else {
                 metadata["parents"] = json!(["appDataFolder"]);
@@ -469,7 +610,7 @@ impl Drive<'_> {
             };
             let body = Zeroizing::new(format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/json\r\n\r\n{content}\r\n--{boundary}--\r\n",content=content.as_str()));
             request
-                .query(&[("uploadType", "multipart")])
+                .query(&[("uploadType", "multipart"),("fields","id,name,appProperties")])
                 .header(
                     reqwest::header::CONTENT_TYPE,
                     format!("multipart/related; boundary={boundary}"),
@@ -478,10 +619,12 @@ impl Drive<'_> {
                 .body(body.to_string())
                 .send()
         };
-        response
-            .and_then(Response::error_for_status)
+        let response=response.and_then(Response::error_for_status)
             .map_err(|_| "Не удалось сохранить копию в Google Drive")?;
-        Ok(())
+        let metadata:Value=serde_json::from_slice(&limited(response,LIMIT)?)
+            .map_err(|_|"Google Drive не подтвердил метаданные новой копии")?;
+        verify_recovery_upload(recovery,&metadata,current.as_deref(),|id|self.read(id),||self.file(),
+            |attempt|std::thread::sleep(Duration::from_millis(500*(attempt as u64+1))))
     }
 }
 
@@ -566,7 +709,7 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
         if name=="backup-linked" && stored.is_none() {
             return Ok(json!({"copied":false}));
         }
-        if matches!(name.as_str(),"publish-finances"|"pull-finances")&&stored.is_none(){return Err("Сначала подключите Google в настройках".into());}
+        if matches!(name.as_str(),"backup"|"publish-finances"|"pull-finances")&&stored.is_none(){return Err("Сначала подключите Google в настройках".into());}
         let (id, desktop_secret) = configuration().ok_or("В этой сборке вход Google ещё не настроен")?;
         let new_connection = matches!(name.as_str(),"signin"|"connect") || stored.is_none();
         let (refresh,initial_identity) = if new_connection {
@@ -600,6 +743,7 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
         }
         if let Some(identity)=identity{cache_identity(&ledger,identity)?;}
         else if name=="connect"||recovery.is_some(){return Err("Google не подтвердил личность. Повторите вход.".into());}
+        else if matches!(name.as_str(),"backup"|"backup-linked"|"publish-finances") {ensure_identity_token(&ledger)?;}
         let drive = Drive{client:&client,token:&token.access_token};
         if matches!(name.as_str(),"publish-finances"|"pull-finances") {
             let (owner,key)=ledger.drive_finance_key().map_err(err)?;
@@ -607,17 +751,23 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
             let latest=drive.latest_finances(&prefix)?;
             if name=="publish-finances" {
                 let (revision,batches)=ledger.capture_drive_finances(100).map_err(err)?;
-                if latest.is_some_and(|(_,_,current)|current>=revision) {return Ok(json!({"revision":revision,"unchanged":true}));}
-                let name=format!("{prefix}{revision:020}");
                 let data=Zeroizing::new(serde_json::to_vec(&batches).map_err(err)?);
                 if data.len() as u64 > FINANCE_LIMIT-40 {return Err("Журнал превышает 8 МБ. Копия не изменена".into());}
-                drive.upload_finances(&name,finance_box(&key,&name,&data)?)?;
-                return Ok(json!({"revision":revision}));
+                if let Some((id,name,current))=latest {
+                    if current>revision {return Err("На Google Drive журнал новее полученных данных. Повторите синхронизацию.".into());}
+                    if current==revision {
+                        let saved=verified_finance_batches(&key,&name,current,&drive.download_finances(&id)?)?;
+                        let saved=Zeroizing::new(serde_json::to_vec(&saved).map_err(err)?);
+                        if saved.as_slice()!=data.as_slice(){return Err("Журнал той же ревизии Google Drive не совпадает. Копия не изменена.".into());}
+                        return Ok(json!({"revision":revision,"unchanged":true,"verified":true}));
+                    }
+                }
+                let name=format!("{prefix}{revision:020}");
+                drive.upload_finances(&prefix,&name,finance_box(&key,&name,&data)?)?;
+                return Ok(json!({"revision":revision,"verified":true}));
             }
             let (id,name,revision)=latest.ok_or("Для этого профиля нет журнала финансов на Google Drive")?;
-            let data=open_finance_box(&key,&name,&drive.download_finances(&id)?)?;
-            let batches:Vec<nexora::cloud::Batch>=serde_json::from_slice(&data).map_err(err)?;
-            if batches.last().is_some_and(|batch|batch.revision>revision){return Err("Некорректная ревизия журнала Google Drive".into());}
+            let batches=verified_finance_batches(&key,&name,revision,&drive.download_finances(&id)?)?;
             let applied=ledger.apply_drive_finances(owner,&batches).map_err(err)?;
             use tauri::Emitter;
             let _=app.emit("nexora-refresh",());
@@ -658,7 +808,7 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
                 ledger.ensure_empty_cloud().map_err(err)?;
                 run_profile_recovery(mode,&mut ledger,
                     |ledger| {
-                        let id=drive.file()?.ok_or("Сохранённая копия ключа не найдена. Выберите явное восстановление через Google с обновлением ключа.")?;
+                        let id=drive.file()?.ok_or("Сохранённая копия ключа не найдена после полного поиска Google Drive. Проверьте копию на исходном устройстве; обновление ключа требует отдельного подтверждения.")?;
                         let data=drive.read(&id)?;
                         let bytes=STANDARD.decode(&data.data).map_err(|_|"Повреждённая копия NEXORA")?;
                         ledger.restore_cloud_recovery_bytes(&bytes,&data.code).map_err(err)
@@ -750,5 +900,96 @@ mod profile_recovery_tests {
         let mode=profile_recovery_mode("recover-identity",Some(true)).unwrap().unwrap();
         let result=run_profile_recovery(mode,&mut calls,|_|panic!("confirmed Google recovery must not reread stale backup"),|calls|{calls.push("verified_google_recovery");Ok(())});
         assert!(result.is_ok());assert_eq!(calls,vec!["stale_backup_exists","verified_google_recovery"]);
+    }
+}
+
+#[cfg(test)]
+mod verified_drive_tests {
+    use super::*;
+
+    fn meta(id:&str,owner:Uuid)->Value {
+        json!({"id":id,"name":FILE,"appProperties":{"owner":owner.to_string()}})
+    }
+    fn recovery(owner:Uuid)->Recovery { Recovery{owner,code:"fixture-code".into(),data:"fixture-data".into()} }
+
+    #[test]
+    fn drive_recovery_follows_empty_pages_and_checks_all_duplicate_owners() {
+        let owner=Uuid::new_v4();
+        let other=Uuid::new_v4();
+        let mut calls=Vec::new();
+        let files=collect_recovery_files(|page|{
+            calls.push(page.to_owned());
+            match page {
+                ""=>Ok(json!({"files":[],"nextPageToken":"next","incompleteSearch":false})),
+                "next"=>Ok(json!({"files":[meta("new_id",owner)],"nextPageToken":"later"})),
+                "later"=>Ok(json!({"files":[{"id":"old_id","name":FILE}]})),
+                _=>panic!("unexpected page"),
+            }
+        }).unwrap();
+        assert_eq!(calls,vec!["","next","later"]);
+        assert_eq!(files.len(),2);
+        assert_eq!(select_recovery_file(&files,|_|Ok(owner)).unwrap().as_deref(),Some("new_id"));
+        assert!(select_recovery_file(&files,|id|Ok(if id=="old_id"{other}else{owner})).is_err());
+        assert!(collect_recovery_files(|_|Ok(json!({"files":[],"incompleteSearch":true}))).is_err());
+        assert!(collect_recovery_files(|_|Ok(json!({"files":[],"nextPageToken":"repeat"}))).is_err());
+        assert!(collect_recovery_files(|_|Ok(json!({"files":[{"id":"outside","name":"another-namespace.json"}]}))).is_err());
+        assert!(collect_recovery_files(|_|Ok(json!({"files":[{"id":"../wrong","name":FILE}]}))).is_err());
+        assert!(collect_recovery_files(|_|Ok(json!({"files":[]}))).unwrap().is_empty());
+        assert!(collect_recovery_files(|_|Ok(json!({"incompleteSearch":false}))).unwrap().is_empty());
+        assert!(collect_recovery_files(|_|Ok(json!({}))).is_err());
+    }
+
+    #[test]
+    fn drive_recovery_write_requires_exact_ack_readback_and_discoverability() {
+        let owner=Uuid::new_v4();
+        let expected=recovery(owner);
+        let ack=meta("copy_id",owner);
+        let mut discoveries=0;
+        let mut pauses=0;
+        verify_recovery_upload(&expected,&ack,Some("copy_id"),|id|{
+            assert_eq!(id,"copy_id");Ok(recovery(owner))
+        },||{
+            discoveries+=1;
+            Ok((discoveries==2).then(||"copy_id".to_owned()))
+        },|_|pauses+=1).unwrap();
+        assert_eq!((discoveries,pauses),(2,1));
+        // An accepted HTTP upload with malformed metadata must not attempt
+        // content access or report success.
+        assert!(verify_recovery_upload(&expected,&meta("other",owner),Some("copy_id"),
+            |_|panic!("wrong id must not be read"),||panic!("wrong id must not be discovered"),|_|{}).is_err());
+        assert!(verify_recovery_upload(&expected,&meta("copy_id",Uuid::new_v4()),None,
+            |_|panic!("wrong owner must not be read"),||panic!("wrong owner must not be discovered"),|_|{}).is_err());
+        assert!(verify_recovery_upload(&expected,&ack,None,|_|Ok(Recovery{owner,code:"wrong".into(),data:"fixture-data".into()}),
+            ||panic!("incorrect readback must fail first"),|_|{}).is_err());
+        let mut attempts=0;
+        assert!(verify_recovery_upload(&expected,&ack,None,|_|Ok(recovery(owner)),||{attempts+=1;Ok(None)},|_|{}).is_err());
+        assert_eq!(attempts,3);
+    }
+
+    #[test]
+    fn drive_finance_pages_and_readback_reject_wrong_prefix_or_content() {
+        let prefix=finance_prefix(Uuid::new_v4(),&[5;32]);
+        let name=format!("{prefix}{:020}",17);
+        let mut calls=0;
+        let found=latest_finance_file(&prefix,|page|{
+            calls+=1;
+            if page.is_empty(){Ok(json!({"files":[],"nextPageToken":"more"}))}
+            else{Ok(json!({"files":[{"id":"journal","name":name.clone()}]}))}
+        }).unwrap();
+        assert_eq!(calls,2);
+        assert_eq!(found,Some(("journal".to_owned(),name.clone(),17)));
+        assert!(latest_finance_file(&prefix,|_|Ok(json!({"files":[{"id":"journal","name":"wrong"}]}))).is_err());
+        let bytes=b"synthetic encrypted bytes".to_vec();
+        let expected:[u8;32]=Sha256::digest(&bytes).into();
+        let ack=json!({"id":"journal","name":name.clone()});
+        verify_finance_upload(&name,expected,&ack,|id|{assert_eq!(id,"journal");Ok(bytes.clone())},
+            ||Ok(Some(("journal".into(),name.clone(),17))),|_|{}).unwrap();
+        assert!(verify_finance_upload(&name,expected,&ack,|_|Ok(b"wrong".to_vec()),||panic!("wrong bytes"),|_|{}).is_err());
+        assert!(verify_finance_upload(&name,expected,&ack,|_|Ok(bytes.clone()),||Ok(None),|_|{}).is_err());
+        let sealed=finance_box(&[5;32],&name,br#"[]"#).unwrap();
+        assert!(verified_finance_batches(&[5;32],&name,17,&sealed).unwrap().is_empty());
+        let invalid=serde_json::to_vec(&json!([{"revision":9,"batch":Uuid::new_v4(),"changes":[]},{"revision":8,"batch":Uuid::new_v4(),"changes":[]}])).unwrap();
+        let sealed=finance_box(&[5;32],&name,&invalid).unwrap();
+        assert!(verified_finance_batches(&[5;32],&name,17,&sealed).is_err());
     }
 }
