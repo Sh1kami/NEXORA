@@ -249,7 +249,7 @@ class GateTest(unittest.TestCase):
     def test_mutating_publish_stops_before_ref_if_approval_missing(self):
         with patch.object(gate,"api") as remote, patch.object(gate,"preflight") as pre:
             with self.assertRaises(RuntimeError):
-                gate.publish("b"*64,"a"*40,12,"not approved","candidate","proof.json")
+                gate.publish("b"*64,"a"*40,12,"not approved","candidate","proof.json","legacy.json")
             pre.assert_not_called(); remote.assert_not_called()
 
 

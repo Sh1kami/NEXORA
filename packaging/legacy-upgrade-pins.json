@@ -1,0 +1,36 @@
+{
+  "0.5.3": {
+    "release_id": 481014827,
+    "ref_type": "tag",
+    "ref_sha": "6c9cab3f9f39f244259bbf26224cbc332d7636a8",
+    "source_sha": "957953f18f7b4c7797ad7962f2cc8d9b3a5a7652",
+    "schema": 20,
+    "prerelease": false,
+    "assets": {
+      "Nexora.exe": [877390622, 18749440, "df24e14509c9ee992591ca7d4adc333035a0e78a83d8dabaddc1859b8190dcd1"],
+      "update.exe": [877390883, 14997504, "54699b751413e668b147aa39a5768df8bc9f22ce36a12de8f1ce30681443d080"],
+      "update-recovery.exe": [877390821, 14997504, "54699b751413e668b147aa39a5768df8bc9f22ce36a12de8f1ce30681443d080"],
+      "update-manifest.json": [877390762, 600, "70c298086dca68fe5e348cc0e19c1657d6caa31f305b9f1ab8cf5dbc124f7277"],
+      "update-manifest.sig": [877390783, 89, "29c05229d2cfb47ddffda664069c7bbdd5fa0d4bf7b44838c26543e46fbf6d77"],
+      "SHA256SUMS.txt": [877390721, 496, "088aa4438cbf0a492c90d59b0177d309fe10cb240e4b210b732bb4e708901ae0"],
+      "SHA256SUMS.sig": [877390693, 89, "4ee1f4a8f53c67fbc210e9867060589bb876892bf8f43baf5d7c4ead07afaf5c"]
+    }
+  },
+  "0.6.0-rc.13": {
+    "release_id": 496350215,
+    "ref_type": "commit",
+    "ref_sha": "cf810de4ae5108a7288396476a0f456b3e7f781e",
+    "source_sha": "cf810de4ae5108a7288396476a0f456b3e7f781e",
+    "schema": 21,
+    "prerelease": true,
+    "assets": {
+      "Nexora.exe": [935525957, 115869696, "395f5f7b075ac59abe9931a9c393545a86c6553f0d1e0391039509cae9b0ec66"],
+      "update.exe": [935527342, 15322624, "107a3a2f7c6e96c1e7b0df02ccc69544aaba93615200436effd533a1ec30edf1"],
+      "update-recovery.exe": [935527127, 15322624, "107a3a2f7c6e96c1e7b0df02ccc69544aaba93615200436effd533a1ec30edf1"],
+      "update-manifest.json": [935526978, 607, "cc2fef09f97e1821bddbf4f68bde661fd58b8f1acf1ce94dfc27c9aeacd961bc"],
+      "update-manifest.sig": [935527040, 89, "a457e0bc6bd8892079eae8323e07666a2279add3169d2febdf2fd08a89df9ff5"],
+      "SHA256SUMS.txt": [935526902, 496, "eb1cf735017ac0c04cfc9527cf9ad4ba925435e9bea376b49a1189ac0dde8701"],
+      "SHA256SUMS.sig": [935526810, 89, "10d3387d54d6b5db94077d456739b2441415b4bea7b4188724824741a77e1b87"]
+    }
+  }
+}

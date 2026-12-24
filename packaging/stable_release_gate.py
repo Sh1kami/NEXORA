@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 from stable_native_user_smoke import MODES as USER_NATIVE_MODES
+from stable_upgrade_rehearsal import CHECKS as LEGACY_UPGRADE_CHECKS
 from native_main_visual import composition_proof_valid
 import re
 import subprocess
@@ -29,11 +30,11 @@ REVIEW_FLAGS = {"google_signin", "google_recovery", "google_cloud_sync", "google
                 "production_legacy_compatibility", "production_smoke", "donations_disabled",
                 "monetization_disabled"}
 INTEGRATION_STEPS = ("Prepare and verify the independently pinned VEXORA release asset",
-                     "Install and check NEXORA interface", "Test Rust implementation",
+                     "Install and check NEXORA interface", "Verify offline release-control contracts", "Test Rust implementation",
                      "Build test package with the explicit SHA-pinned sidecar",
                      "Run native NEXORA + embedded VEXORA lifecycle smoke",
                      "Verify stable native user workflows on Windows")
-SIGNED_STEPS = ("Verify reviewed stable gate before build", "Check release configuration",
+SIGNED_STEPS = ("Verify reviewed stable gate before build", "Check release configuration", "Verify offline release-control contracts",
                 "Prepare the pinned VEXORA sidecar when integrated", "Build Windows package",
                 "Check interface types", "Check identity cosmetics", "Test Cloudflare Worker",
                 "Test Apps Script cloud contracts", "Test Rust implementation",
@@ -621,7 +622,31 @@ def rc13_proof(report_path, directory):
          report.get("max_file_bytes") == 120000000, "Frozen RC13 updater compatibility proof missing")
 
 
-def publish(expected, source, run_id, approval, directory, compat_report):
+def legacy_upgrade_proof(report_path, directory, main):
+    report = file_json(report_path, 65536)
+    pin_path = Path("packaging/legacy-upgrade-pins.json")
+    pinmap = file_json(pin_path, 16384)
+    need(isinstance(report, dict) and set(report) ==
+         {"schema", "source_sha", "version", "candidate", "prior_pins_sha256", "legacy", "host", "status"} and
+         type(report["schema"]) is int and report["schema"] == 1 and report["source_sha"] == main and
+         report["version"] == VERSION and report["host"] == "github-hosted-windows" and
+         report["status"] == "verified" and report["prior_pins_sha256"] == sha_file(pin_path) and
+         report["candidate"] == {name: sha_file(directory/name) for name in ASSETS},
+         "Signed legacy local-upgrade rehearsal is missing or mismatched")
+    need(isinstance(report["legacy"], dict) and set(report["legacy"]) == set(pinmap) == {"0.5.3", "0.6.0-rc.13"},
+         "Both previous stable and RC13 upgrade rehearsals are required")
+    for version, pin in pinmap.items():
+        old = report["legacy"][version]
+        need(isinstance(old, dict) and set(old) ==
+             {"prior_source_sha", "prior_app_sha256", "prior_recovery_sha256", "input_schema", "checks"} and
+             old["prior_source_sha"] == pin["source_sha"] and old["prior_app_sha256"] == pin["assets"]["Nexora.exe"][2] and
+             old["prior_recovery_sha256"] == pin["assets"]["update-recovery.exe"][2] and
+             type(old["input_schema"]) is int and old["input_schema"] == pin["schema"] and
+             isinstance(old["checks"], dict) and set(old["checks"]) == LEGACY_UPGRADE_CHECKS and
+             all(value is True for value in old["checks"].values()), "Old-version upgrade proof failed: " + version)
+
+
+def publish(expected, source, run_id, approval, directory, compat_report, legacy_report):
     need(approval == "PUBLISH " + TAG, "Explicit final stable approval missing")
     marker, main, digest = preflight(expected)
     need(source == main, "Publisher source differs")
@@ -631,6 +656,7 @@ def publish(expected, source, run_id, approval, directory, compat_report):
     need({path.name for path in files} == ASSETS and all(path.is_file() and not path.is_symlink() for path in files)
          and asset_state(directory) == assets, "Verified candidate bytes changed")
     rc13_proof(compat_report, directory)
+    legacy_upgrade_proof(legacy_report, directory, main)
     verify_signed_runtime(directory)
     notes = re.split(r"^## ", Path("CHANGELOG.md").read_text(encoding="utf-8"), flags=re.M)
     note = next((entry.split("\n", 1)[1].strip() for entry in notes if entry.startswith(VERSION + "\n")), None)
@@ -706,6 +732,7 @@ def main():
         command_parser.add_argument("--directory", required=True)
         if mode == "publish":
             command_parser.add_argument("--compat-report", required=True)
+            command_parser.add_argument("--legacy-report", required=True)
     args = parser.parse_args()
     if args.mode == "snapshot-stable":
         print(json.dumps(stable_snapshot(), indent=2))
@@ -720,7 +747,7 @@ def main():
         if args.mode == "prepare-publish":
             prepare_publish(args.marker_sha, args.source, args.run_id, args.approval, args.directory)
         else:
-            publish(args.marker_sha, args.source, args.run_id, args.approval, args.directory, args.compat_report)
+            publish(args.marker_sha, args.source, args.run_id, args.approval, args.directory, args.compat_report, args.legacy_report)
 
 
 if __name__ == "__main__":
