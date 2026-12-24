@@ -622,6 +622,101 @@ def main():
         vexora_database = local / "VEXORA" / "vexora.sqlite3"
         baseline = None
 
+        def direct_sidecar_diagnostic(verbatim):
+            """Isolate the production EXE's path compatibility before testing NEXORA."""
+            import secrets
+            from urllib.parse import urlsplit
+            session = work / ('direct-verbatim' if verbatim else 'direct-normal')
+            session.mkdir()
+            profile_local = session / 'local'
+            profile_roaming = session / 'roaming'
+            profile_local.mkdir()
+            profile_roaming.mkdir()
+            executable = session / ARTIFACT_NAME
+            shutil.copy2(standalone_source, executable)
+            verified_standalone(executable)
+            ready, stop = session / 'ready.json', session / 'stop'
+            token = secrets.token_hex(32)
+            def native_path(path):
+                value = str(path.absolute())
+                if not verbatim or value.startswith('\\\\?\\'):
+                    return value
+                if value.startswith('\\\\'):
+                    return '\\\\?\\UNC\\' + value[2:]
+                return '\\\\?\\' + value
+            keys = ('SystemRoot','WINDIR','LOCALAPPDATA','APPDATA','USERPROFILE','HOMEDRIVE',
+                    'HOMEPATH','ProgramData','ProgramFiles','ProgramFiles(x86)','CommonProgramFiles',
+                    'COMSPEC','PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS','USERNAME')
+            env = {k: os.environ[k] for k in keys if k in os.environ}
+            env.update(LOCALAPPDATA=str(profile_local), APPDATA=str(profile_roaming),
+                       PATH=str(Path(env['SystemRoot']) / 'System32'),
+                       TEMP=native_path(session), TMP=native_path(session),
+                       VEXORA_API_TOKEN=token, VEXORA_EMBED_PARENT_ORIGIN='http://tauri.localhost',
+                       VEXORA_EMBED_PARENT_PID=str(os.getpid()))
+            argv = [native_path(executable), '--embedded-core', '--ready-file', native_path(ready),
+                    '--stop-file', native_path(stop)]
+            command = ' '.join('"' + arg + '"' for arg in argv)
+            info = {'verbatim':verbatim, 'ready':False, 'authorized':False, 'gracefulStop':False}
+            child = None
+            try:
+                child = subprocess.Popen(command, executable=argv[0], cwd=native_path(session), env=env,
+                                         creationflags=subprocess.CREATE_NO_WINDOW, close_fds=True,
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                deadline = time.monotonic() + 75
+                while time.monotonic() < deadline:
+                    if ready.is_file():
+                        raw = ready.read_bytes()
+                        meta = json.loads(raw)
+                        url = urlsplit(meta['url'])
+                        if (token.encode() in raw or meta.get('protocol') != 1 or
+                            set(meta) != {'protocol','url','pid'} or url.scheme != 'http' or
+                            url.hostname != '127.0.0.1' or not url.port or url.port <= 1023 or
+                            url.path != '/' or url.query or url.fragment or url.username or url.password):
+                            info['invalidReady'] = True
+                            break
+                        info['ready'] = True
+                        from urllib.request import Request
+                        with LOCAL_OPENER.open(Request(meta['url']+'api/status', headers={
+                            'Authorization':'Bearer '+token}), timeout=5) as response:
+                            status = json.load(response)
+                            info['authorized'] = response.status == 200 and status['sources']['live'] is False
+                        break
+                    code = child.poll()
+                    if code is not None:
+                        info['exitCodeBeforeReady'] = code
+                        break
+                    time.sleep(0.1)
+                else:
+                    info['timeout'] = True
+            except OSError as exc:
+                info['errorType'] = type(exc).__name__
+                info['winerror'] = getattr(exc, 'winerror', None)
+                if hasattr(exc, 'code'):
+                    info['httpCode'] = exc.code
+            except (ValueError, KeyError, TypeError) as exc:
+                info['errorType'] = type(exc).__name__
+            finally:
+                if child is not None:
+                    if child.poll() is None:
+                        stop.touch(exist_ok=True)
+                        try:
+                            info['exitCodeAfterStop'] = child.wait(20)
+                            info['gracefulStop'] = info['exitCodeAfterStop'] == 0 and not ready.exists()
+                        except subprocess.TimeoutExpired:
+                            subprocess.run(['taskkill.exe','/PID',str(child.pid),'/T','/F'],
+                                           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False)
+                            child.wait(10)
+                    if standalone_pids(executable):
+                        terminate_fixture_standalone(smoke, executable)
+                token = None
+            return info
+
+        if standalone_source:
+            result['directSidecarDiagnostics'] = [direct_sidecar_diagnostic(v) for v in (False, True)]
+            print('Direct sidecar diagnostics: ' + json.dumps(result['directSidecarDiagnostics']), flush=True)
+            report_path.write_text(json.dumps(result, indent=2), encoding='utf-8')
+
+
         def run_stage(mode, standalone_pid=None):
             desktop.phase = mode
             port = free_port()
