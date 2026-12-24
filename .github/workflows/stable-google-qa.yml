@@ -14,6 +14,13 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     env:
+      # Preserve the committed bytes of the hashed overlay and source files
+      # on Git for Windows; never let an automatic CRLF transform break proof.
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: 'core.autocrlf'
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: 'core.eol'
+      GIT_CONFIG_VALUE_1: 'lf'
       QA_SOURCE: '5bd406555507666a2ad3495d60af3aa2e26dd5a2'
       QA_TREE: 'f6a0bb5402004c37e791a0210a5f07d858217d96'
       QA_OVERLAY_SHA256: 'ceb583998dcfb0d2d0a03b3dfc8678245fbbb9def54de4ec59fa37fa6fd29ef4'
