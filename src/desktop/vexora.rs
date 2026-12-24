@@ -102,7 +102,7 @@ mod platform {
         fs,
         io::{Read, Write},
         os::windows::{ffi::OsStrExt, io::{AsRawHandle, FromRawHandle, OwnedHandle}},
-        path::{Path, PathBuf},
+        path::{Component, Path, PathBuf, Prefix},
         sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Mutex, TryLockError},
         time::{Duration, Instant},
     };
@@ -120,7 +120,7 @@ mod platform {
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             },
             Threading::{
-                CreateProcessW, GetCurrentProcess, OpenProcess, OpenProcessToken, ResumeThread,
+                CreateProcessW, GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken, ResumeThread,
                 TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
                 CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
                 STARTUPINFOW,
@@ -237,6 +237,21 @@ mod platform {
             return Err(win_error());
         }
         drop(memory);
+        // PyInstaller's one-file bootloader may propagate the Win32 verbatim
+        // prefix to sys.executable / _MEIPASS. Use the ordinary DOS spelling
+        // only when reopening it proves this is the exact protected directory.
+        let mut components = directory.components();
+        if let Some(Component::Prefix(prefix)) = components.next() {
+            if let Prefix::VerbatimDisk(drive) = prefix.kind() {
+                let mut normal = PathBuf::from(format!("{}:\\", char::from(drive)));
+                for component in components {
+                    if let Component::Normal(part) = component { normal.push(part); }
+                }
+                if normal.canonicalize().ok().as_ref() == Some(&directory) {
+                    return Ok(normal);
+                }
+            }
+        }
         Ok(directory)
     }
 
@@ -316,7 +331,8 @@ mod platform {
         let mut entries: Vec<(String, OsString)> = Vec::new();
         for key in ["SystemRoot", "WINDIR", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOMEDRIVE",
             "HOMEPATH", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "CommonProgramFiles",
-            "COMSPEC", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "USERNAME"] {
+            "COMSPEC", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "USERNAME",
+            "SystemDrive", "OS", "ProgramW6432", "CommonProgramW6432", "USERDOMAIN", "PATHEXT"] {
             if let Some(value) = std::env::var_os(key) { entries.push((key.to_owned(), value)); }
         }
         let root = std::env::var_os("SystemRoot").ok_or("Не найдена системная папка Windows")?;
@@ -324,6 +340,7 @@ mod platform {
         for (key, value) in [
             ("TEMP", directory.as_os_str().to_owned()),
             ("TMP", directory.as_os_str().to_owned()),
+            ("PYINSTALLER_RESET_ENVIRONMENT", OsString::from("1")),
             ("VEXORA_EMBED_PARENT_ORIGIN", OsString::from(origin)),
             ("VEXORA_EMBED_PARENT_PID", OsString::from(std::process::id().to_string())),
         ] { entries.push((key.to_owned(), value)); }
@@ -380,7 +397,11 @@ mod platform {
             command.push(0);
             let executable = wide(path.as_os_str())?;
             let working = wide(directory.as_os_str())?;
-            let environment = child_environment(directory, token, origin)?;
+            // Separate extraction workspace with inherited protected ACL, matching
+            // the validated standalone embedded-core launch conditions.
+            let runtime = directory.join("runtime");
+            fs::create_dir(&runtime).map_err(io_error)?;
+            let environment = child_environment(&runtime, token, origin)?;
             let mut startup = STARTUPINFOW::default();
             startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
             let mut info = PROCESS_INFORMATION::default();
@@ -406,6 +427,15 @@ mod platform {
 
         fn running(&self) -> bool {
             unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) == WAIT_TIMEOUT }
+        }
+
+        fn exit_code(&self) -> Option<u32> {
+            let mut code = 0u32;
+            if unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } != 0 {
+                Some(code)
+            } else {
+                None
+            }
         }
 
         fn contains(&self, pid: u32) -> bool {
@@ -456,7 +486,13 @@ mod platform {
                 if stopping() {
                     return Err("Запуск VEXORA остановлен".into());
                 }
-                if !result.child.running() { return Err("VEXORA завершился до запуска. Закройте отдельный экземпляр, если он запущен.".into()); }
+                if !result.child.running() {
+                    return Err(match result.child.exit_code() {
+                        Some(4) => "VEXORA уже запущена (код 4). Закройте отдельный экземпляр, если он запущен.".into(),
+                        Some(code) => format!("VEXORA завершился до запуска (код {code})"),
+                        None => "VEXORA завершился до запуска; код завершения недоступен".into(),
+                    });
+                }
                 if update_paths::safe(&ready_path, false).map_err(io_error)? {
                     let file = fs::File::open(&ready_path).map_err(io_error)?;
                     let mut data = Vec::new();

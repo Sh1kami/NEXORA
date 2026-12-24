@@ -16,6 +16,7 @@ const context = browser.contexts()[0];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let page, stage = 'find Tauri webview';
 const report = {};
+const handshake={responses:{},blocked:{},console:{}};
 
 async function until(predicate, ms, message) {
   const deadline = Date.now() + ms;
@@ -104,11 +105,15 @@ async function verifyStandaloneFixture(connection) {
 }
 
 async function verifyConnected() {
-  await page.locator('.vexora-center .module-status.online').waitFor({timeout:110_000});
+  stage = 'wait native module online';
+  await page.locator('.vexora-center .module-status.online, .vexora-center .module-status.failed').first().waitFor({timeout:110_000});
+  if (await page.locator('.vexora-center .module-status.failed').count()) throw new Error('Native sidecar reported failure');
+  stage = 'wait embedded iframe visible';
   const frameElement = page.locator('iframe[title="VEXORA"]');
   await frameElement.waitFor({state:'visible',timeout:15_000});
   // Idempotent native call retrieves session from the already authenticated
   // module, never launches a second process.
+  stage = 'read native session and readiness';
   const connection = await command('start_vexora');
   validateSession(connection);
   const ready = readyFor(connection.url);
@@ -116,6 +121,7 @@ async function verifyConnected() {
   assert.equal(await frameElement.getAttribute('src') === connection.url, true);
   assert.equal(await frameElement.getAttribute('referrerpolicy'), 'no-referrer');
   assert.equal(await frameElement.getAttribute('sandbox'), 'allow-scripts allow-same-origin allow-forms allow-downloads');
+  stage = 'verify local API auth';
   const unauth = await fetch(new URL('api/status', connection.url),
     {redirect:'error', signal:AbortSignal.timeout(5000)});
   assert.ok([401,403].includes(unauth.status), 'Unauthenticated API accepted a request');
@@ -125,6 +131,7 @@ async function verifyConnected() {
   const status = await auth.json();
   assert.equal(status.sources.live, false);
   assert.notEqual(status.sources.status, 'demo');
+  stage = 'verify standalone database fixture';
   await verifyStandaloneFixture(connection);
   // Avoid printing the session or its response if a check fails. Only
   // equality booleans are used for secret assertions.
@@ -143,11 +150,14 @@ async function verifyConnected() {
   assert.equal(leakedParent, false, 'Bearer leaked into parent DOM or storage');
   // Chromium CDP may model the cross-origin frame as a separate target.
   // frameElement.contentFrame() still exposes its own page context.
+  stage = 'attach cross-origin embedded frame';
   const child = await frameElement.elementHandle().then(handle => handle.contentFrame());
   assert.ok(child, 'No WebView child frame');
   if (fixtureId) {
+    stage = 'wait embedded preferences rendering';
     await child.locator('.app-shell[data-theme=lagoon][data-optical=minimal]:not(.simple)')
       .waitFor({state:'visible',timeout:15_000});
+    stage = 'wait embedded navigation';
     await child.getByRole('navigation',{name:'Разделы',exact:true}).waitFor({state:'visible',timeout:15_000});
     // Allow the initial authenticated data render and onboarding decision to settle.
     await delay(800);
@@ -155,6 +165,7 @@ async function verifyConnected() {
     report.standalonePreferencesApplied = true;
     report.noRepeatedOnboarding = true;
   }
+  stage = 'verify child token not persisted';
   const leakedChild = await child.evaluate(token => {
     let storage = [];
     for (const read of [()=>localStorage,()=>sessionStorage]) {
@@ -169,6 +180,7 @@ async function verifyConnected() {
 }
 
 async function openFromUi() {
+  stage = 'click native module opt-in';
   await page.getByRole('button',{name:'Открыть VEXORA',exact:true}).click();
   return verifyConnected();
 }
@@ -180,6 +192,12 @@ try {
   }, 20_000, 'Main WebView2 did not start');
   page.setDefaultTimeout(20_000);
   await page.locator('.shell').waitFor();
+  function classify(url){try{const u=new URL(url);if(u.protocol!=='http:'||u.hostname!=='127.0.0.1')return null;if(u.pathname==='/')return 'document';if(u.pathname==='/__vexora_embed')return 'config';if(u.pathname==='/api/status')return 'auth-status';if(u.pathname.startsWith('/assets/')&&/\.(?:m?js)$/.test(u.pathname))return 'script';if(u.pathname.startsWith('/assets/')&&/\.css$/.test(u.pathname))return 'css';return null;}catch{return null;}}
+  const inc=(object,key)=>object[key]=(object[key]||0)+1;
+  context.on('response',r=>{const k=classify(r.url());if(k){const mime=(r.headers()['content-type']||'').split(';')[0];const safe=/^[a-z]+\/[a-z0-9.+-]+$/i.test(mime)?mime:'missing-or-invalid';inc(handshake.responses,k+':'+r.status()+':'+safe);}});
+  context.on('requestfailed',r=>{const k=classify(r.url());if(k){const raw=r.failure()?.errorText||'';const error=raw.match(/\bERR_[A-Z_]+\b/)?.[0]||'other';inc(handshake.blocked,k+':'+error);}});
+  page.on('console',m=>{const s=m.text();for(const [k,r] of Object.entries({mime:/MIME type|module script/i,csp:/Content Security Policy|frame-ancestors|frame-src/i,mixed:/Mixed Content/i,localNetwork:/Local Network Access|private network|loopback.network/i,origin:/target origin|origin mismatch|cross-origin/i}))if(r.test(s))inc(handshake.console,k);});
+  await page.evaluate(()=>{const m={ready:0,authenticated:0,originMatched:0,windowMatched:0,iframeEverPresent:false};Object.defineProperty(window,'__qaVexoraEvents',{value:m});addEventListener('message',e=>{if(e.data?.protocol!==1||!['vexora:ready','vexora:authenticated'].includes(e.data?.type))return;const f=document.querySelector('iframe[title="VEXORA"]');if(e.data.type==='vexora:ready')m.ready++;else m.authenticated++;if(f&&e.source===f.contentWindow)m.windowMatched++;if(f&&e.origin===new URL(f.src).origin)m.originMatched++;});new MutationObserver(()=>{if(document.querySelector('iframe[title="VEXORA"]'))m.iframeEverPresent=true;}).observe(document.body,{childList:true,subtree:true});});
   stage = 'opt-in navigation and initial status';
   await navigate('VEXORA');
   const expected = mode === 'unbundled' ? 'not_installed' : 'idle';
@@ -202,7 +220,7 @@ try {
       .filter({hasText:'Не удалось подключить VEXORA'}).waitFor({timeout:110_000});
     const failure = await command('get_vexora_status');
     assert.equal(failure.state, 'error');
-    assert.ok(typeof failure.detail === 'string' && failure.detail.includes('Закройте отдельный экземпляр'));
+    assert.ok(typeof failure.detail === 'string' && failure.detail.includes('Закройте отдельный экземпляр') && failure.detail.includes('код 4'));
     assert.equal(await page.locator('iframe[title="VEXORA"]').count(),0);
     await navigate('Сегодня');
     report.concurrentWriterRejected = true;
@@ -249,6 +267,27 @@ try {
 } catch (error) {
   // Never print raw CDP responses or assertions that might contain tokens.
   console.error('VEXORA native webview: failed at ' + stage + ' (' + (error?.name ?? 'Error') + ')');
+  try {
+    const current = await Promise.race([command('get_vexora_status'),delay(2500).then(()=>null)]);
+    const known = ['idle','starting','running','stopping','error','not_installed'];
+    const detail = typeof current?.detail === 'string' ? current.detail : '';
+    const state = known.includes(current?.state) ? current.state : 'unknown';
+    const evidence = {
+      state,
+      hasNativeDetail: Boolean(detail),
+      standaloneLock: detail.includes('Закройте отдельный экземпляр'),
+      exitCode: Number(detail.match(/код (\d+)\b/u)?.[1] ?? -1),
+      readinessCount: readdirSync(temporaryRoot,{withFileTypes:true}).filter(x=>x.isDirectory() && x.name.startsWith('nexora-vexora-')).length,
+      onlineIndicator: await page.locator('.vexora-center .module-status.online').count(),
+      failedIndicator: await page.locator('.vexora-center .module-status.failed').count(),
+      iframeCount: await page.locator('iframe[title="VEXORA"]').count()
+    };
+    console.error('Redacted native failure state: ' + JSON.stringify(evidence));
+  } catch { console.error('Redacted native failure state unavailable'); }
+  try {
+    handshake.messages=await page.evaluate(()=>window.__qaVexoraEvents??{}).catch(()=>({}));
+    console.error('Redacted handshake '+JSON.stringify(handshake));
+  } catch {}
   process.exitCode = 1;
 } finally {
   // Disconnect (rather than Browser.close), leaving NEXORA to own its lifecycle.
