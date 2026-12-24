@@ -432,6 +432,7 @@ section[id]{scroll-margin-top:93px}
 .roadmap-label:hover{background:#c0a4f822;transform:translateY(-2px)}
 .eco-core,.eco-satellite{transition:translate .55s var(--ease-premium),box-shadow .5s}
 .eco-core img{object-fit:contain;padding:2px}
+.eco-satellite img{width:72%;height:72%;object-fit:contain;border-radius:25%}
 .ecosystem-shell[data-pointing=true] .eco-satellite{translate:0 -6px;box-shadow:0 16px 40px #050714b0,0 0 30px #73d7ef50}
 .ecosystem-shell[data-pointing=true] .eco-core{translate:0 3px}
 .download-section{background:radial-gradient(ellipse 590px 470px at 20% 45%,#4535692f,transparent 75%),#0d101a}

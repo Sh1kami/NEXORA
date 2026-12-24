@@ -10,20 +10,21 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parent
 PROJECT = ROOT.parent
 BRAND = PROJECT / 'assets' / 'brand'
-# An interlocked hexagonal nexus: opposing ribbons, two faceted bonds, and a
-# central aperture. An original emblem, not a stylized typeface letter.
+# NEXORA's signature N: two upright pillars joined by one continuous
+# angled ribbon. Subtle violet facets convey depth without sacrificing
+# legibility at the 16-pixel Windows icon size.
 COLORS = {
-    'tile': ('#26253c', '#101322'),
-    'upper': ('#edf3ff', '#8a78ef'),
-    'lower': ('#b8b8ff', '#5960d9'),
-    'fold_top': ('#a9b5ff', '#6761e7'),
-    'fold_bottom': ('#c8beff', '#7671eb'),
+    'tile': ('#25263a', '#11131e'),
+    'left': ('#e8eaff', '#9f9ae5'),
+    'right': ('#c6c9ff', '#7773df'),
+    'ribbon': ('#f0edff', '#9b93f1'),
+    'facet': ('#b0b1f9', '#8d82df'),
 }
 PARTS = [
-    ('upper', [(32,8),(53,20),(43,26),(32,20),(21,26.4),(21,37.4),(11,43),(11,20)]),
-    ('lower', [(32,56),(11,44),(21,38),(32,44),(43,37.6),(43,26.6),(53,21),(53,44)]),
-    ('fold_top', [(21,26.4),(32,20),(43,26),(32,32),(26.5,28.8),(26.5,34.1),(21,37.4)]),
-    ('fold_bottom', [(43,37.6),(32,44),(21,38),(32,32),(37.5,35.2),(37.5,29.9),(43,26.6)]),
+    ('left', [(13,17),(23.5,12),(23.5,49.5),(13,49.5)]),
+    ('right', [(40.5,14.5),(51,14.5),(51,47),(40.5,52)]),
+    ('ribbon', [(13,17),(23.5,12),(51,47),(40.5,52)]),
+    ('facet', [(23.5,12),(51,47),(47.8,48.5),(20.9,13.2)]),
 ]
 
 def gradient_hex(color):
@@ -47,8 +48,7 @@ def render(size):
     edge=Image.new('RGBA',(w,w));ImageDraw.Draw(edge).rounded_rectangle((1*s,1*s,63*s,63*s),17*s,outline=(172,177,255,120),width=max(1,round(.65*s)));out.alpha_composite(edge)
     for name,points in PARTS:
         mask=Image.new('L',(w,w));ImageDraw.Draw(mask).polygon([(round(x*s),round(y*s)) for x,y in points],fill=255)
-        # A local gradient follows each faceted ribbon instead of painting
-        # pure white at the same point on every segment.
+        # Shared optical gradient keeps the layered N coherent.
         layer=gradient_image(w,*COLORS[name]);layer.putalpha(mask);out.alpha_composite(layer)
     return out.resize((size,size),Image.Resampling.LANCZOS)
 
@@ -56,7 +56,7 @@ def svg():
     definitions='\n'.join(f'<linearGradient id="{name}" x1="0" y1="0" x2="30" y2="77" gradientUnits="userSpaceOnUse"><stop stop-color="{first}"/><stop offset="1" stop-color="{last}"/></linearGradient>' for name,(first,last) in COLORS.items())
     polygons='\n'.join(f'<polygon points="{" ".join(f"{x},{y}" for x,y in points)}" fill="url(#{name})"/>' for name,points in PARTS)
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
-<title>NEXORA — Nexus</title>
+<title>NEXORA — Signature N</title>
 <defs>{definitions}</defs>
 <rect x="1" y="1" width="62" height="62" rx="17" fill="url(#tile)" stroke="#a9adf7" stroke-opacity=".47" stroke-width=".65"/>
 {polygons}

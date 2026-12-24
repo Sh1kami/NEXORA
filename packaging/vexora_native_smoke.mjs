@@ -10,7 +10,7 @@ const [, , port, mode, temporaryRoot, reportPath, fixtureId = ''] = process.argv
 const fixtureName = 'Synthetic QA item: standalone handoff';
 const fixtureTarget = 7600;
 const fixturePreferences = {theme:'lagoon', interface_mode:'advanced', optical:'minimal',
-  onboarding_completed:true, ui_preferences_migrated:true, glass_opacity:65, glass_blur:80, glass_glow:false};
+  onboarding_completed:true, ui_preferences_migrated:true, glass_opacity:65, glass_blur:80, glass_glow:false, visual_fx:false};
 const browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { timeout: 20_000 });
 const context = browser.contexts()[0];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -163,7 +163,7 @@ async function verifyConnected() {
   assert.ok(child, 'No WebView child frame');
   if (fixtureId) {
     stage = 'wait embedded preferences rendering';
-    await child.locator('.app-shell[data-theme=lagoon][data-optical=minimal][data-glass-opacity="65"][data-glass-blur="80"]:not(.simple)')
+    await child.locator('.app-shell[data-theme=lagoon][data-optical=minimal][data-glass-opacity="65"][data-glass-blur="80"][data-local-fx=off][data-fx=off]:not(.simple)')
       .waitFor({state:'visible',timeout:15_000});
     stage = 'wait embedded navigation';
     await child.getByRole('navigation',{name:'Разделы',exact:true}).waitFor({state:'visible',timeout:15_000});
