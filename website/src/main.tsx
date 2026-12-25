@@ -5,7 +5,7 @@ import {
   Check, ChevronDown, Clock3, ExternalLink, Github, Heart, LayoutDashboard, LockKeyhole,
   Maximize2, Menu, Monitor, ShieldCheck, Sparkles, Target, Users, Wallet, X, Zap,
 } from 'lucide-react';
-import { asset, repo, releases, stableFile, releaseAsset, useReleases, useCloudStats, type Release } from './services';
+import { asset, repo, releaseAsset, useReleases, useCloudStats, type Release } from './services';
 import { useOpticalGlass } from './useOpticalGlass';
 import { useMotionDesign } from './useMotionDesign';
 import { useSmoothWheel } from './useSmoothWheel';
@@ -54,7 +54,7 @@ function Header({language,setLanguage,t}:{language:Language;setLanguage:(languag
 }
 function Eyebrow({children}:{children:React.ReactNode}){return <div className="eyebrow"><span className="label-mark"><Sparkles size={14}/></span>{children}</div>}
 
-function Hero({stable,downloads,cloud,releaseState,language,t}:{stable:Release|undefined;downloads:number|null;cloud:ReturnType<typeof useCloudStats>;releaseState:ReturnType<typeof useReleases>['state'];language:Language;t:SiteCopy}){
+function Hero({stable,preview,downloads,cloud,releaseState,language,t}:{stable:Release|undefined;preview:Release|undefined;downloads:number|null;cloud:ReturnType<typeof useCloudStats>;releaseState:ReturnType<typeof useReleases>['state'];language:Language;t:SiteCopy}){
   const {stats,state}=cloud;
   const number=(value:number)=>value.toLocaleString(locales[language]);
   const windowLabel=stats?stats.window_seconds%60===0?number(stats.window_seconds/60)+' '+t.minutes:number(stats.window_seconds)+' '+t.seconds:null;
@@ -68,7 +68,7 @@ function Hero({stable,downloads,cloud,releaseState,language,t}:{stable:Release|u
         <h1 id="hero-heading">{t.heroTitle}<br/><span>{t.heroAccent}</span></h1>
         <p className="hero-lead">{t.heroLead}</p>
         <div className="hero-actions"><a className="button primary" href="#download"><ArrowDownToLine size={19}/> {t.downloadWindows} <ArrowRight size={17}/></a><a className="button secondary" href="#demo">{t.viewNexora} <ChevronDown size={17}/></a></div>
-        <div className="platform-meta"><Monitor size={15}/> Windows x64 <span/> {t.free} <span/> {t.localMode} {stable&&<><span/> v{stable.tag_name.slice(1)} {t.stableBadge}</>}</div>
+        <div className="platform-meta"><Monitor size={15}/> Windows x64 <span/> {t.free} <span/> {t.localMode} {stable?<><span/> {stable.tag_name} {t.stableBadge}</>:preview?<><span/> {preview.tag_name} {t.preview}</>:null}</div>
       </div>
       <figure className="hero-display">
         <figcaption><span><i className="figure-marker"/> {t.actualInterface}</span><span>{t.previewProfile}</span></figcaption>
@@ -148,22 +148,23 @@ function Demo({t}:{t:SiteCopy}){
 function Ecosystem({t}:{t:SiteCopy}){
   return <section className="ecosystem section">
     <div className="wrap ecosystem-shell" data-reveal data-glow>
-      <div className="ecosystem-copy"><Eyebrow>{t.ecosystemEyebrow}</Eyebrow><h2>{t.ecosystemTitle}<br/><span>{t.ecosystemAccent}</span></h2><p>{t.ecosystemBody}</p><a className="roadmap-label" href={releases+'/tag/v0.6.0-rc.13'}><span/> {t.roadmap} <ArrowUpRight size={12}/></a></div>
+      <div className="ecosystem-copy"><Eyebrow>{t.ecosystemEyebrow}</Eyebrow><h2>{t.ecosystemTitle}<br/><span>{t.ecosystemAccent}</span></h2><p>{t.ecosystemBody}</p><a className="roadmap-label" href={repo+'/blob/main/CHANGELOG.md'}><span/> {t.roadmap} <ArrowUpRight size={12}/></a></div>
       <div className="ecosystem-art" aria-hidden="true">
         <div className="orbit-ring ring-a"/><div className="orbit-ring ring-b"/><div className="orbit-ring ring-c"/>
         <div className="eco-core"><img src={asset('brand.png')} width="72" height="72" alt=""/></div>
         <div className="eco-beam"/><div className="eco-satellite"><img src={asset('vexora-mark.svg')} width="44" height="44" alt=""/></div>
-        <span className="eco-nexora-label">NEXORA</span><span className="eco-vexora-label">VEXORA <small>PREVIEW · RC13</small></span>
+        <span className="eco-nexora-label">NEXORA</span><span className="eco-vexora-label">VEXORA <small>INTEGRATED</small></span>
       </div>
     </div>
   </section>
 }
 function Download({stable,preview,state,t}:{stable:Release|undefined;preview:Release|undefined;state:ReturnType<typeof useReleases>['state'];t:SiteCopy}){
-  const [channel,setChannel]=useState<'stable'|'preview'>('stable');
+  const [selected,setChannel]=useState<'stable'|'preview'|null>(null);
+  const channel=selected==='stable'&&stable?'stable':selected==='preview'&&preview?'preview':stable?'stable':'preview';
   const chosen=channel==='stable'?stable:preview;
-  const chosenPage=chosen?.html_url??(channel==='stable'?releases+'/latest':releases);
-  const setup=releaseAsset(chosen,'Nexora-Setup.exe')??(channel==='stable'&&state!=='ready'?stableFile('Nexora-Setup.exe'):undefined);
-  const portable=releaseAsset(chosen,'Nexora.exe')??(channel==='stable'&&state!=='ready'?stableFile('Nexora.exe'):undefined);
+  const chosenPage=chosen?.html_url;
+  const setup=releaseAsset(chosen,'Nexora-Setup.exe');
+  const portable=releaseAsset(chosen,'Nexora.exe');
   const zip=chosen?.assets.find(file=>/^NEXORA-Portable-.*\.zip$/i.test(file.name))?.browser_download_url;
   const hashes=releaseAsset(chosen,'SHA256SUMS.txt');
   const signature=releaseAsset(chosen,'SHA256SUMS.sig');
@@ -178,23 +179,23 @@ function Download({stable,preview,state,t}:{stable:Release|undefined;preview:Rel
       </div>
       <div className="download-card surface" data-reveal data-glow>
         <div className="download-card-top"><div className="card-label"><span className="status-light" data-active={!!chosen&&'true'}/><span>{channel==='stable'?t.stableChannel:t.previewChannel}</span></div><span className="version-pill">{chosen?chosen.tag_name:state==='loading'?t.checking:'GitHub'}</span></div>
-        <div className="segmented release-switch" role="group" aria-label={t.channelsLabel}><button type="button" aria-pressed={channel==='stable'} className={channel==='stable'?'selected':''} onClick={()=>setChannel('stable')}><Check size={16}/> {t.stable} {stable&&<small>{stable.tag_name.slice(1)}</small>}</button><button type="button" aria-pressed={channel==='preview'} className={channel==='preview'?'selected':''} onClick={()=>setChannel('preview')}><Sparkles size={16}/> {t.preview} {preview&&<small>{preview.tag_name.slice(1)}</small>}</button></div>
+        <div className="segmented release-switch" role="group" aria-label={t.channelsLabel}>{stable&&<button type="button" aria-pressed={channel==='stable'} className={channel==='stable'?'selected':''} onClick={()=>setChannel('stable')}><Check size={16}/> {t.stable} {<small>{stable.tag_name.slice(1)}</small>}</button>}{(preview||!stable)&&<button type="button" aria-pressed={channel==='preview'} className={channel==='preview'?'selected':''} onClick={()=>setChannel('preview')}><Sparkles size={16}/> {t.preview} {preview&&<small>{preview.tag_name.slice(1)}</small>}</button>}</div>
         {channel==='preview'&&<p className="release-warning">{t.previewWarning}</p>}
-        {setup?<a className="download-row recommended" href={setup}><span className="download-icon"><ArrowDownToLine size={23}/></span><span><span className="recommend-label">{t.recommend}</span><strong>{t.installer}</strong><small>Nexora-Setup.exe · Windows x64</small></span><ArrowDownToLine size={21}/></a>:<a className="download-row" href={chosenPage}><span className="download-icon"><Github size={23}/></span><span><strong>{t.officialRelease}</strong><small>{t.releaseFiles}</small></span><ExternalLink size={18}/></a>}
+        {setup?<a className="download-row recommended" href={setup}><span className="download-icon"><ArrowDownToLine size={23}/></span><span><span className="recommend-label">{t.recommend}</span><strong>{t.installer}</strong><small>Nexora-Setup.exe · Windows x64</small></span><ArrowDownToLine size={21}/></a>:chosenPage?<a className="download-row" href={chosenPage}><span className="download-icon"><Github size={23}/></span><span><strong>{t.officialRelease}</strong><small>{t.releaseFiles}</small></span><ExternalLink size={18}/></a>:<p className="release-warning" role="status">{state==='loading'?t.checking:t.dataUnavailable}</p>}
         {portable&&<a className="download-row" href={portable}><span className="download-icon"><Box size={23}/></span><span><strong>{t.portable}</strong><small>{t.noInstall}</small></span><ArrowDownToLine size={20}/></a>}
         {zip&&<a className="download-row" href={zip}><span className="download-icon"><Box size={22}/></span><span><strong>{t.portableZip}</strong><small>{t.zipDesc}</small></span><ArrowDownToLine size={20}/></a>}
         <div className="verification">
           <span className="verification-icon"><ShieldCheck size={22}/></span><div><strong>{t.verification}</strong><p>{t.verificationBody}</p>
           <div className="verification-links">{hashes&&<a href={hashes}>SHA-256</a>}{signature&&<a href={signature}>{t.signature}</a>}{manifest&&<a href={manifest}>{t.manifest}</a>}<a href={repo+'/blob/main/UPDATER.md'}>{t.howVerify} <ArrowUpRight size={13}/></a></div></div>
         </div>
-        <div className="download-bottom"><a href={chosenPage}>{t.releaseDetails} <ArrowUpRight size={14}/></a><a href={releases}>{t.allReleases} <ArrowRight size={15}/></a></div>
+        <div className="download-bottom">{chosenPage&&<a href={chosenPage}>{t.releaseDetails} <ArrowUpRight size={14}/></a>}</div>
       </div>
     </div>
   </section>
 }
 function FAQ({t}:{t:SiteCopy}){return <section id="faq" className="section faq-section">{!donationUiEnabled&&<span id="supporters" className="legacy-help-anchor" aria-hidden="true"/>}<div className="wrap faq-layout"><div className="faq-heading" data-reveal><Eyebrow>{t.faqEyebrow}</Eyebrow><h2>{t.faqTitle}<br/><span>{t.faqAccent}</span></h2><p>{t.faqBody}</p><a className="text-link" href={repo+'/issues'}><Github size={18}/> {t.githubIssues} <ArrowUpRight size={16}/></a></div><div className="faq-list" data-reveal>{t.faq.map(({q,a},index)=><details key={index}><summary>{q}<ChevronDown size={20}/></summary><p>{a}</p></details>)}</div></div></section>}
 
-function Footer({t}:{t:SiteCopy}){return <footer className="site-footer"><div className="wrap"><div className="footer-main"><div><Brand t={t}/><p>{t.footerTagline}</p></div><div className="footer-group"><b>{t.application}</b><a href="#demo">{t.navDemo}</a><a href="#download">{t.navDownload}</a>{donationUiEnabled?<a href="#supporters">{t.community}</a>:<a href={repo+'/issues'}>{t.githubIssues} <ArrowUpRight size={14}/></a>}</div><div className="footer-group"><b>{t.resources}</b><a href={repo}><Github size={16}/> {t.sourceCode}</a><a href={releases}>{t.allReleases} <ArrowUpRight size={14}/></a><a href={asset('privacy.html')}><LockKeyhole size={15}/> {t.privacy}</a></div></div><div className="footer-bottom"><span>© Shikami · NEXORA</span><span>{t.disclaimer}</span><a href="#top">{t.backTop} <ArrowUpRight size={14}/></a></div></div></footer>}
+function Footer({t}:{t:SiteCopy}){return <footer className="site-footer"><div className="wrap"><div className="footer-main"><div><Brand t={t}/><p>{t.footerTagline}</p></div><div className="footer-group"><b>{t.application}</b><a href="#demo">{t.navDemo}</a><a href="#download">{t.navDownload}</a>{donationUiEnabled?<a href="#supporters">{t.community}</a>:<a href={repo+'/issues'}>{t.githubIssues} <ArrowUpRight size={14}/></a>}</div><div className="footer-group"><b>{t.resources}</b><a href={repo}><Github size={16}/> {t.sourceCode}</a><a href={asset('privacy.html')}><LockKeyhole size={15}/> {t.privacy}</a></div></div><div className="footer-bottom"><span>© Shikami · NEXORA</span><span>{t.disclaimer}</span><a href="#top">{t.backTop} <ArrowUpRight size={14}/></a></div></div></footer>}
 
 function App(){
   const [language,setLanguage]=useState<Language>(initialLanguage);
@@ -217,7 +218,7 @@ function App(){
     <a className="skip" href="#main">{t.skip}</a>
     <Header t={t} language={language} setLanguage={setLanguage}/>
     <main id="main">
-      <Hero stable={releaseInfo.stable} downloads={releaseInfo.downloads} cloud={cloud} releaseState={releaseInfo.state} language={language} t={t}/>
+      <Hero stable={releaseInfo.stable} preview={releaseInfo.preview} downloads={releaseInfo.downloads} cloud={cloud} releaseState={releaseInfo.state} language={language} t={t}/>
       <Demo t={t}/>
       <Ecosystem t={t}/>
       <Download stable={releaseInfo.stable} preview={releaseInfo.preview} state={releaseInfo.state} t={t}/>

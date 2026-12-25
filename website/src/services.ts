@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react';
 export const repo = 'https://github.com/Sh1kami/NEXORA';
 export const releases = repo + '/releases';
 export const asset = (name: string) => import.meta.env.BASE_URL + name;
-export const stableFile = (name: string) => releases + '/latest/download/' + name;
 export const githubReleaseApi = 'https://api.github.com/repos/Sh1kami/NEXORA/releases?per_page=100';
 export const cloudStatsUrl = 'https://script.google.com/macros/s/AKfycbwraQO7qSZgKQ3mALYxuSogJxFd8di7mVswyZKH_e9MuaGAmmrALc_19LkA6EcJNvas-Q/exec?stats=1';
 export const supportApi = 'https://nexora-ai.nexora-shikami.workers.dev/supporters';
@@ -70,7 +69,12 @@ export function useReleases() {
   },[]);
   const counted = data.flatMap(r=>r.assets).filter(file=>['Nexora.exe','Nexora-Setup.exe'].includes(file.name)||/^NEXORA-Portable-.*\.zip$/i.test(file.name));
   const downloads=counted.length && counted.every(file=>isCount(file.download_count))?counted.reduce((sum,file)=>sum+file.download_count!,0):null;
-  return {state,stable:data.find(r=>!r.prerelease),preview:data.find(r=>r.prerelease),downloads};
+  // Historical pre-1.0 builds are not supported public download channels.
+  // They remain in total download metrics, but never expose old binary links.
+  const supported=data.filter(r=>versionNumbers(r.tag_name)[0]>=1);
+  const stable=supported.find(r=>!r.prerelease);
+  const preview=supported.find(r=>r.prerelease&&(!stable||newestFirst(r,stable)<0));
+  return {state,stable,preview,downloads};
 }
 
 function parseCloud(value: unknown): CloudStats|null {
