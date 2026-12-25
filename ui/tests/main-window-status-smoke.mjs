@@ -149,6 +149,27 @@ try{
   await page.getByLabel('Прозрачность фона окна').fill('35');await corners('translucent');
   if(!baseline){
     assert.equal(await page.evaluate(()=>document.documentElement.style.getPropertyValue('--window-alpha')),'0.65');
+    // Verify actual transparent Chromium pixels, not just a CSS variable. The
+    // sidebar must stay near the same native window alpha in all FX modes.
+    const sidebarPixels=async(mode)=>{
+      await page.evaluate(mode=>{document.documentElement.dataset.effects=mode},mode);
+      const hide=await page.addStyleTag({content:'.sidebar>*{visibility:hidden!important}'});
+      try{
+        const box=await page.locator('.sidebar').boundingBox();
+        const png=await page.screenshot({path:join(out,'sidebar-alpha-'+mode+'.png'),omitBackground:true,animations:'disabled'});
+        const result=await page.evaluate(async({box,bytes})=>{
+          const image=new Image();image.src='data:image/png;base64,'+bytes;await image.decode();
+          const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;
+          const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);
+          const sample=(x,y)=>ctx.getImageData(Math.round(x*devicePixelRatio),Math.round(y*devicePixelRatio),1,1).data[3];
+          return {sidebar:sample(box.x+box.width/2,box.y+box.height/2),canvas:sample(box.x+box.width+5,box.y+box.height/2),filter:getComputedStyle(document.querySelector('.sidebar')).backdropFilter};
+        },{box,bytes:png.toString('base64')});
+        assert.ok(result.canvas>=158&&result.canvas<=180&&result.sidebar>=155&&result.sidebar<=195&&Math.abs(result.sidebar-result.canvas)<=26&&result.filter==='none',JSON.stringify({mode,...result}));
+      }finally{await hide.evaluate(node=>node.remove())}
+    };
+    const originalEffects=await page.evaluate(()=>document.documentElement.dataset.effects);
+    for(const mode of ['balanced','minimal','high'])await sidebarPixels(mode);
+    await page.evaluate(mode=>document.documentElement.dataset.effects=mode,originalEffects);
     assert.equal(await page.locator('.main-glass-frame .lg-view,.main-glass-frame.lg-host').count(),0,'No second tinted viewport-wide optical plane');
     const blurToggle=page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'});
     assert.equal(await blurToggle.isChecked(),false);
