@@ -122,7 +122,9 @@ try {
  if ($LASTEXITCODE) { exit $LASTEXITCODE }
  python packaging/stable_native_user_smoke.py (Join-Path $dist 'Nexora.exe') $native
  if ($LASTEXITCODE) { exit $LASTEXITCODE }
- python packaging/smoke_windows.py --dist $dist > $installer
+ Confirm-ExactHarnesses
+ $installerDiagnostics=Join-Path $evidence.FullName 'installer-desktop-diagnostics.json'
+ python (Join-Path $controller 'packaging/rc2_run_installer_smoke.py') $candidate $dist $installer $installerDiagnostics
  if ($LASTEXITCODE) { exit $LASTEXITCODE }
 } finally {
  $env:GITHUB_SHA=$originalSha

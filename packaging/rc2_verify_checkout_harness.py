@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 REQUIRED = {
+    "packaging/smoke_windows.py",
     "packaging/vexora_native_smoke.py",
     "packaging/vexora_native_smoke.mjs",
     "packaging/stable_native_user_smoke.py",

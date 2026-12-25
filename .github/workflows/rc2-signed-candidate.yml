@@ -235,6 +235,14 @@ jobs:
           ./packaging/rc2-reviewed-test-stage.ps1 -CandidateSource $plan.source -BuildRun $plan.build.run -SourceRun $plan.qa.run -PackageRoot build-transfer -CandidateRoot candidate-src -Output frozen-transfer
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (-not (Test-Path -LiteralPath frozen-transfer/unsigned-proof.json -PathType Leaf)) { throw 'Required frozen source-bound proof missing' }
+      - name: Preserve failed installer's bounded redacted diagnostics only
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nexora-rc2-installer-failure-diagnostics-not-a-release
+          path: frozen-transfer/evidence/installer-desktop-diagnostics.json
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: nexora-rc2-verified-unsigned-not-a-release

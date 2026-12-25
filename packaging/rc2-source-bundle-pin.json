@@ -34,6 +34,10 @@
     "mjs_sha256": "ca875d34bb319332e9ad4702f9d4a9991343976b41456a21aec1800fb2ff1b00",
     "stable_sha256": "6144708b01a27f93bdf59f764622a1bdb01376725aabee140f4b901d6ef4830e",
     "files": {
+      "packaging/smoke_windows.py": {
+        "blob": "1299648a49c3cda2be46c831a1a105c5fd7f895a",
+        "sha256": "59a8a498212666fd47fe502e96aee2c4e9b40622192bb1d6849cb1d0d62756c5"
+      },
       "packaging/vexora_native_smoke.py": {
         "blob": "19b1de4da072262df5d29e70b4a968fc57ae1e84",
         "sha256": "bea12a32dab24da89102433e6de6d8d17de60599d49331dd69f31624678f73d9"
