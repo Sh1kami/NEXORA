@@ -32,7 +32,25 @@
   "native_harness": {
     "py_sha256": "bea12a32dab24da89102433e6de6d8d17de60599d49331dd69f31624678f73d9",
     "mjs_sha256": "ca875d34bb319332e9ad4702f9d4a9991343976b41456a21aec1800fb2ff1b00",
-    "stable_sha256": "6144708b01a27f93bdf59f764622a1bdb01376725aabee140f4b901d6ef4830e"
+    "stable_sha256": "6144708b01a27f93bdf59f764622a1bdb01376725aabee140f4b901d6ef4830e",
+    "files": {
+      "packaging/vexora_native_smoke.py": {
+        "blob": "19b1de4da072262df5d29e70b4a968fc57ae1e84",
+        "sha256": "bea12a32dab24da89102433e6de6d8d17de60599d49331dd69f31624678f73d9"
+      },
+      "packaging/vexora_native_smoke.mjs": {
+        "blob": "477cd0c87786405bd0cfbf24ea106fa4eaff150a",
+        "sha256": "ca875d34bb319332e9ad4702f9d4a9991343976b41456a21aec1800fb2ff1b00"
+      },
+      "packaging/stable_native_user_smoke.py": {
+        "blob": "db5b2bce81bcee1220bfeab686fc3637a40b0d8f",
+        "sha256": "6144708b01a27f93bdf59f764622a1bdb01376725aabee140f4b901d6ef4830e"
+      },
+      "ui/tests/main-window-status-smoke.mjs": {
+        "blob": "5f00bcdb1332ba901ff8a017ddcec5dd218d0b8e",
+        "sha256": "dcbb6096cc3ce48b7b0a09b9727aef8d9f285928a520c8f4c5de4fa2e4bb2efe"
+      }
+    }
   },
   "physical_acceptance": false,
   "production_oauth_configured": false,

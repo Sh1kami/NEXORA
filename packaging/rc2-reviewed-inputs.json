@@ -4,5 +4,16 @@
   "candidate_tree": "8697a609935aee88164162c59b1fe5186796246f",
   "candidate_branch": "preview/1.0.0-rc.2-updater-candidate",
   "source_qa_sha": "595f272bbced8b30e4cf7046819112831e5b2815",
-  "reason": "Proposed exact reviewed RC2-only activation. Requires verified main-only protected rc2-oauth-build and rc2-signing owner approval; final release requires successful exact dual rehearsal and explicit separate publish dispatch."
+  "reason": "Proposed exact reviewed RC2-only activation. Requires verified main-only protected rc2-oauth-build and rc2-signing owner approval; final release requires successful exact dual rehearsal and explicit separate publish dispatch.",
+  "approved_build": {
+    "controller_sha": "2de086a05f58a4d28b3a34a4351578b94b2a4c4b",
+    "run": 51842344430,
+    "attempt": 1,
+    "artifact": {
+      "id": 17871615100,
+      "sha256": "e80954f82625162498e918e017d1186badd41d820247ceb222c181609edd010f"
+    },
+    "attestation_sha256": "2670d946ba3035caf97f3c024662d1eddd276492d7f620db49b111dc0c932128",
+    "sidecar_proof_sha256": "b31f09ad481aa1a8c529fbc504c6a4c5873ba9147bbb205c136a747d6eff8692"
+  }
 }

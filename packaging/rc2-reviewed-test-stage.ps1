@@ -52,8 +52,14 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $env:RUSTUP_TOOLCHAIN='1.101.0'
 # Exact candidate native denial/browser fixtures, no patched legacy harness.
 $pin=Get-Content (Join-Path $controller 'packaging/rc2-source-bundle-pin.json') -Raw | ConvertFrom-Json
-$expectedHarness=@{'packaging/vexora_native_smoke.py'=$pin.native_harness.py_sha256;'packaging/vexora_native_smoke.mjs'=$pin.native_harness.mjs_sha256;'packaging/stable_native_user_smoke.py'=$pin.native_harness.stable_sha256}
-foreach($file in $expectedHarness.Keys){if((Get-FileHash -LiteralPath (Join-Path $candidate $file) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expectedHarness[$file]){throw "Exact native harness differs: $file"}}
+$harnessVerifier=Join-Path $controller 'packaging/rc2_verify_checkout_harness.py'
+$harnessPins=Join-Path $controller 'packaging/rc2-source-bundle-pin.json'
+$reviewPath=Join-Path $controller 'packaging/rc2-reviewed-inputs.json'
+function Confirm-ExactHarnesses {
+ python $harnessVerifier $candidate $harnessPins $reviewPath
+ if ($LASTEXITCODE) { exit $LASTEXITCODE }
+}
+Confirm-ExactHarnesses
 $env:NEXORA_VEXORA_PATH=$sidecarExe
 $env:NEXORA_VEXORA_SHA256=$sidecar.sha256
 $native=Join-Path $evidence.FullName 'stable-user-native-report.json'
@@ -86,6 +92,7 @@ try {
  $env:NEXORA_CHROMIUM_EXECUTABLE=$chrome
  $env:NEXORA_TEST_CHROMIUM=$chrome
  $env:NEXORA_EXPECT_FRIENDLY_NAV='1'
+ Confirm-ExactHarnesses
  foreach($script in @('ui/tests/vexora-entitlement-smoke.mjs','ui/tests/friendly-workspace-smoke.mjs','ui/tests/main-window-status-smoke.mjs','packaging/vexora_embed_test.mjs')) {
    node $script
    if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -109,6 +116,7 @@ try {
  }
  # Native harness binds source SHA explicitly. Restore controller identity
  # before invoking trusted controller health/freeze logic.
+ Confirm-ExactHarnesses
  $env:GITHUB_SHA=$CandidateSource
  python packaging/vexora_native_smoke.py (Join-Path $dist 'Nexora.exe') $lifecycle --entitlement-denial-only
  if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -125,7 +133,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 foreach($name in $names){
  if ((Get-FileHash -LiteralPath (Join-Path $dist $name) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $before[$name]) { throw "Test execution changed exact distribution file: $name" }
 }
-[ordered]@{source_sha=$CandidateSource; binary_sha256=$before['Nexora.exe']; installer_sha256=$before['Nexora-Setup.exe']; ui_and_rust=$true; packaged_native_local_denial=$true; native_test_only_accepted_lease_and_revocation=$true; browser_regressions=$true; real_google_authorized_packaged_lifecycle=$false; auth_server_deployed=$false; cloud_desktop_oauth_configured=$receipt.cloud_desktop_oauth_configured} | ConvertTo-Json | Set-Content -Encoding utf8 $attestation
+[ordered]@{source_sha=$CandidateSource; approved_build_controller_sha=$approved.approved_build.controller_sha; approved_build_artifact_id=$approved.approved_build.artifact.id; approved_build_artifact_sha256=$approved.approved_build.artifact.sha256; approved_build_attestation_sha256=$approved.approved_build.attestation_sha256; binary_sha256=$before['Nexora.exe']; installer_sha256=$before['Nexora-Setup.exe']; ui_and_rust=$true; packaged_native_local_denial=$true; native_test_only_accepted_lease_and_revocation=$true; browser_regressions=$true; real_google_authorized_packaged_lifecycle=$false; auth_server_deployed=$false; cloud_desktop_oauth_configured=$receipt.cloud_desktop_oauth_configured} | ConvertTo-Json | Set-Content -Encoding utf8 $attestation
 Copy-Item -LiteralPath $sidecarPath -Destination $evidence.FullName
 python packaging/rc2_build_proof.py freeze --source $CandidateSource --build-run $BuildRun --source-run $SourceRun --dist $dist --sidecar $sidecarPath --native $native --lifecycle $lifecycle --lease-log $lease --installer $installer --health $health --test-attestation $attestation --output (Join-Path $evidenceRoot.FullName 'unsigned') --proof-output (Join-Path $evidenceRoot.FullName 'unsigned-proof.json')
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
