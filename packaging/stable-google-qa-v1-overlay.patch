@@ -1,0 +1,569 @@
+diff --git a/build.rs b/build.rs
+index 8a92bd6..09a12a0 100644
+--- a/build.rs
++++ b/build.rs
+@@ -1,4 +1,16 @@
+ fn main() {
++    // QA OVERLAY ONLY: never compile these source changes into production.
++    assert_eq!(env!("CARGO_PKG_VERSION"), "1.0.0", "Only the reviewed 1.0 QA target is allowed");
++    let qa = "https://script.google.com/macros/s/AKfycbxN_ZeLTHGdt-h2FRD83TUOjBMWIQpobBvooEQdwl0xPLR8IDbEzmZKTMmSOVCX3NnVPA/exec";
++    println!("cargo:rerun-if-env-changed=NEXORA_GOOGLE_QA_ISOLATED");
++    assert_eq!(std::env::var("NEXORA_GOOGLE_QA_ISOLATED").as_deref(), Ok("1"), "QA isolation flag required");
++    assert_eq!(std::env::var("NEXORA_CLOUD_ENDPOINT").as_deref(), Ok(qa), "Only the pinned QA Apps Script endpoint is allowed");
++    assert_eq!(std::env::var("NEXORA_AI_ENDPOINT").as_deref(), Ok("https://qa-disabled.invalid/"), "AI must be disabled in QA");
++    for key in ["NEXORA_ALLOW_QA_ENDPOINT_OVERRIDE","NEXORA_UPDATE_PUBLIC_KEY","NEXORA_UPDATE_SIGNING_KEY","NEXORA_VEXORA_PATH","NEXORA_VEXORA_SHA256"] {
++        assert!(std::env::var(key).map_or(true, |value| value.trim().is_empty()), "A forbidden QA build setting is present");
++    }
++    assert!(std::env::var("NEXORA_GOOGLE_CLIENT_ID").is_ok_and(|value| value.trim().ends_with(".apps.googleusercontent.com")), "Google installed-client ID not configured");
++    assert!(std::env::var("NEXORA_GOOGLE_DESKTOP_SECRET").is_ok_and(|value| !value.trim().is_empty()), "Google installed-client configuration missing");
+     println!("cargo:rerun-if-env-changed=NEXORA_UPDATE_PUBLIC_KEY");
+     println!("cargo:rerun-if-env-changed=NEXORA_BUILT_AT");
+     println!("cargo:rerun-if-env-changed=NEXORA_BUILD_REVISION");
+diff --git a/src/cloud.rs b/src/cloud.rs
+index 30128d9..55a3191 100644
+--- a/src/cloud.rs
++++ b/src/cloud.rs
+@@ -7,6 +7,7 @@ use uuid::Uuid;
+ use zeroize::Zeroizing;
+ 
+ const MAX_REPLY: u64 = 2_000_000;
++pub const GOOGLE_QA_ENDPOINT: &str = "https://script.google.com/macros/s/AKfycbxN_ZeLTHGdt-h2FRD83TUOjBMWIQpobBvooEQdwl0xPLR8IDbEzmZKTMmSOVCX3NnVPA/exec";
+ 
+ #[derive(Debug, thiserror::Error)]
+ pub enum CloudError {
+@@ -472,9 +473,28 @@ pub fn parse_endpoint(text: &str) -> Result<Url> {
+     {
+         return Err(CloudError::InvalidEndpoint);
+     }
++    if url.as_str()!=GOOGLE_QA_ENDPOINT {
++        return Err(CloudError::InvalidEndpoint);
++    }
+     Ok(url)
+ }
+ 
++#[cfg(test)]
++#[test]
++fn google_qa_isolation_endpoint_guard() {
++    assert!(Api::new(GOOGLE_QA_ENDPOINT).is_ok());
++    for endpoint in [
++        include_str!("../cloud/endpoint.txt").trim(),
++        "https://script.google.com/macros/s/other-deployment/exec",
++        "https://script.google.com/macros/s/other-deployment/exec?qa=1",
++        "https://script.googleusercontent.com/macros/s/other-deployment/exec",
++        "https://example.invalid/exec",
++    ] {
++        assert!(matches!(Api::new(endpoint),Err(CloudError::InvalidEndpoint)));
++    }
++}
++
++
+ fn decode(response: Response) -> Result<serde_json::Value> {
+     if response.status().is_redirection()
+         || response.status().as_u16() == 401
+diff --git a/src/cloud_profile.rs b/src/cloud_profile.rs
+index 87fa50c..19647ad 100644
+--- a/src/cloud_profile.rs
++++ b/src/cloud_profile.rs
+@@ -195,6 +195,7 @@ impl Ledger {
+     pub fn stage_cloud_profile(&self, endpoint: &str, nickname: &str, server: &str) -> Result<()> {
+         let endpoint = parse_endpoint(endpoint)?;
+         let nickname = nickname.trim();
++        if !nickname.starts_with("NEXORA_QA_"){return Err(CloudError::Rejected);}
+         if !(3..=32).contains(&nickname.chars().count())
+             || !nickname
+                 .chars()
+diff --git a/src/desktop/assistant.rs b/src/desktop/assistant.rs
+index 7cc9a0a..f15939c 100644
+--- a/src/desktop/assistant.rs
++++ b/src/desktop/assistant.rs
+@@ -493,6 +493,7 @@ pub(super) fn disk_free_gib(folder:&std::path::Path) -> Option<u64> {
+ }
+ 
+ fn cloud() -> Option<Url> {
++    if option_env!("NEXORA_GOOGLE_QA_ISOLATED")==Some("1"){return None;}
+     let mut url = Url::parse(option_env!("NEXORA_AI_ENDPOINT")?.trim()).ok()?;
+     if url.scheme() != "https"
+         || !url.host_str()?.ends_with(".workers.dev")
+diff --git a/src/desktop/google_drive.rs b/src/desktop/google_drive.rs
+index 94d3bb8..cca3fb6 100644
+--- a/src/desktop/google_drive.rs
++++ b/src/desktop/google_drive.rs
+@@ -18,7 +18,8 @@ use zeroize::{Zeroize, Zeroizing};
+ use chacha20poly1305::{aead::{Aead, KeyInit, Payload}, XChaCha20Poly1305, XNonce};
+ 
+ const CREDENTIAL: &str = "google_drive_refresh";
+-const FILE: &str = "nexora-cloud-profile-v1.json";
++const FILE: &str = "nexora-google-qa-stable-060-profile-v1.json";
++const FINANCE_PREFIX: &str = "nexora-google-qa-stable-060-finances-v1-";
+ const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+ const REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
+ const DRIVE: &str = "https://www.googleapis.com/drive/v3/files";
+@@ -34,7 +35,7 @@ fn check_login(request:Option<Uuid>)->Result<()> {
+ 
+ fn finance_prefix(owner: Uuid, key: &[u8; 32]) -> String {
+     let tag = URL_SAFE_NO_PAD.encode(&Sha256::digest(key)[..12]);
+-    format!("nexora-finances-v1-{owner}-{tag}-")
++    format!("{FINANCE_PREFIX}{owner}-{tag}-")
+ }
+ 
+ fn finance_box(key: &[u8; 32], name: &str, archive: &[u8]) -> Result<Vec<u8>> {
+@@ -490,7 +491,7 @@ struct Drive<'a> {
+ impl Drive<'_> {
+     fn delete_profile_files(&self, owner: Uuid) -> Result<()> {
+         let owner = owner.to_string();
+-        let prefix = format!("nexora-finances-v1-{owner}-");
++        let prefix = format!("{FINANCE_PREFIX}{owner}-");
+         let filter = format!("(name = '{FILE}' or name contains '{prefix}') and trashed = false");
+         let mut page = String::new();
+         let mut ids = Vec::new();
+@@ -668,6 +669,10 @@ fn run_profile_recovery<T>(mode:ProfileRecovery, context:&mut T,
+ 
+ #[tauri::command]
+ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, name: String,request_id:Option<String>,confirmed:Option<bool>) -> Result<Value> {
++    // This QA build uses the same approved OAuth client and potentially the
++    // same real account. Revoking the Google grant can affect production.
++    // Local disconnect remains available.
++    if name=="revoke" {return Err("Google QA: отзыв разрешения Google отключён; используйте локальное отключение".into());}
+     let recovery=profile_recovery_mode(&name,confirmed)?;
+     let request=request_id.as_deref().map(Uuid::parse_str).transpose().map_err(err)?;
+     if name=="cancel"{
+@@ -840,6 +845,17 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
+     }).await
+ }
+ 
++#[cfg(test)]
++#[test]
++fn google_qa_isolation_drive_namespace() {
++    let owner=Uuid::new_v4();
++    let prefix=finance_prefix(owner,&[7;32]);
++    assert_eq!(FILE,"nexora-google-qa-stable-060-profile-v1.json");
++    assert_ne!(FILE,"nexora-cloud-profile-v1.json");
++    assert!(prefix.starts_with(&format!("{FINANCE_PREFIX}{owner}-")));
++    assert!(!prefix.starts_with("nexora-finances-v1-"));
++}
++
+ #[cfg(test)]
+ #[test]
+ fn finance_archive_rejects_tampering_cross_profile_and_revision_changes() {
+diff --git a/src/desktop/legal.rs b/src/desktop/legal.rs
+index 69441d2..54ef9f8 100644
+--- a/src/desktop/legal.rs
++++ b/src/desktop/legal.rs
+@@ -917,6 +917,7 @@ pub(super) fn document(db: &Connection, server: &str, id: i64) -> Result<Match>
+ 
+ #[tauri::command]
+ pub async fn legal(state: tauri::State<'_, State>, name: String, data: Value) -> Result<Value> {
++    if matches!(name.as_str(),"watch"|"refresh"){return Err("Google QA: обновление внешнего каталога отключено".into());}
+     let path = state.path.clone();
+     blocking(move || {
+         let mut db = connect(&path)?;
+diff --git a/src/desktop/media.rs b/src/desktop/media.rs
+index 5605a20..c9dcc57 100644
+--- a/src/desktop/media.rs
++++ b/src/desktop/media.rs
+@@ -103,6 +103,12 @@ pub async fn cloud(
+     name: String,
+     data: Value,
+ ) -> Result<Value> {
++    if name=="admin-panel-status" || name=="admin-panel-launch"{
++        return Ok(json!({"authorized":false,"installed":false,"launched":false}));
++    }
++    if name=="restore" || name=="endpoint"{
++        return Err("Google QA: импорт чужого профиля и изменение адреса отключены".into());
++    }
+     let state = state.inner().clone();
+     blocking(move || {
+         if name=="sync" {
+@@ -139,6 +145,7 @@ pub async fn cloud(
+                     let url=endpoint(&ledger)?.ok_or("Облачный сервис не настроен")?;
+                     ledger.ensure_new_google_profile(&url).map_err(err)?;
+                     let nick=setting(&ledger,"profile_nickname")?.ok_or("Укажите игровой никнейм")?;
++                    if !nick.starts_with("NEXORA_QA_"){return Err("Google QA: используйте новый ник NEXORA_QA_…".into());}
+                     let server=ledger.active_server().map_err(err)?.ok_or("Выберите сервер")?;
+                     let static_status=ledger.static_status(&server).map_err(err)?;
+                     if static_status.id.is_none()||matches!(static_status.state,nexora::cloud_static::StaticState::Conflict|nexora::cloud_static::StaticState::Unconfirmed){
+@@ -276,6 +283,9 @@ fn pick(_: bool, _: &str, _: &str) -> Result<PathBuf> {
+ 
+ #[tauri::command]
+ pub async fn storage(app: AppHandle, state: tauri::State<'_, State>, name: String, data: Value) -> Result<Value> {
++    if matches!(name.as_str(),"restore"|"backup"|"csv"|"delete-account"){
++        return Err("Google QA: импорт, экспорт и удаление аккаунта отключены".into());
++    }
+     let state = state.inner().clone();
+     blocking(move || {
+         let path = &state.path;
+diff --git a/src/desktop/mod.rs b/src/desktop/mod.rs
+index e7de2e8..2ebb747 100644
+--- a/src/desktop/mod.rs
++++ b/src/desktop/mod.rs
+@@ -42,11 +42,13 @@ pub fn app_details() -> Result<Value> {
+         "builtAt": option_env!("NEXORA_BUILT_AT"),
+         "architecture": std::env::consts::ARCH,
+         "installed": installed,
++        "googleQaIsolation": true,
+     }))
+ }
+ 
+ #[tauri::command]
+ pub fn project_link(page: &str, job: Option<String>) -> Result<()> {
++    if option_env!("NEXORA_GOOGLE_QA_ISOLATED")==Some("1"){return Err("Google QA: внешние ссылки проекта отключены".into());}
+     if page=="farm-suggestion" {
+         let job=job.as_deref().map(str::trim).filter(|value|!value.is_empty()&&value.chars().count()<=128).ok_or("Проверьте название работы")?;
+         let mut url=reqwest::Url::parse("https://github.com/Sh1kami/NEXORA/issues/new").map_err(err)?;
+@@ -72,35 +74,95 @@ pub fn now() -> i64 {
+         .map_or(0, |duration| duration.as_secs() as i64)
+ }
+ 
++const QA_MARKER: &str = "NEXORA-STABLE-GOOGLE-QA-100-V1";
++const QA_DIRECTORY: &str = "NEXORA-Stable-Google-QA-100";
++const QA_DATA: &str = "nexora-google-qa-data";
++
++fn qa_refused() -> std::io::Error {
++    std::io::Error::new(std::io::ErrorKind::PermissionDenied,
++        "Google QA requires its isolated launcher and a separate QA session")
++}
++
++fn qa_validate_root(directory:&Path, launched:&Path, local:&Path, roaming:&Path, webview:&Path)
++    -> std::io::Result<PathBuf> {
++    use std::fs;
++    let safe=&crate::update_paths::safe;
++    if !safe(directory,true)? || !safe(launched,true)? {return Err(qa_refused());}
++    let root=directory.canonicalize()?;
++    if !safe(root.parent().ok_or_else(qa_refused)?,true)?{return Err(qa_refused());}
++    safe(&root.join(".nexora-update"),true)?;
++    if launched.canonicalize()?!=root ||
++        root.parent().and_then(Path::file_name).and_then(|name|name.to_str())!=Some(QA_DIRECTORY) ||
++        !root.file_name().and_then(|name|name.to_str()).and_then(|name|name.strip_prefix("session-"))
++            .and_then(|suffix|uuid::Uuid::parse_str(suffix).ok()).is_some() {
++        return Err(qa_refused());
++    }
++    let marker=root.join(".nexora-google-qa");
++    if !safe(&marker,false)? || fs::metadata(&marker)?.len()>80 ||
++        fs::read_to_string(&marker)?.trim_end()!=QA_MARKER {return Err(qa_refused());}
++    for (actual,name) in [(local,"appdata"),(roaming,"roaming"),(webview,"webview")] {
++        let expected=root.join(name);
++        if !safe(actual,true)? || !safe(&expected,true)? ||
++            actual.canonicalize()?!=expected.canonicalize()? {return Err(qa_refused());}
++    }
++    // Never open a production portable/install tree or execute its updater.
++    for name in ["nexora-installed","nexora-data","update.exe","update-recovery.exe",".nexora-update/transaction.json"] {
++        match fs::symlink_metadata(root.join(name)) {
++            Ok(_)=>return Err(qa_refused()),
++            Err(error) if error.kind()==std::io::ErrorKind::NotFound=>(),
++            Err(error)=>return Err(error),
++        }
++    }
++    Ok(root)
++}
++
++pub fn qa_launch_root() -> std::io::Result<PathBuf> {
++    let exe=std::env::current_exe()?;
++    let directory=exe.parent().ok_or_else(qa_refused)?;
++    let env_path=|name|std::env::var_os(name).map(PathBuf::from).ok_or_else(qa_refused);
++    qa_validate_root(directory,&env_path("NEXORA_GOOGLE_QA_SESSION_ROOT")?,&env_path("LOCALAPPDATA")?,
++        &env_path("APPDATA")?,&env_path("WEBVIEW2_USER_DATA_FOLDER")?)
++}
++
+ pub fn data_path() -> std::io::Result<PathBuf> {
+-    let executable = std::env::current_exe()?;
+-    let directory = executable.parent().unwrap_or(Path::new("."));
+-    let portable = directory.join("nexora-data");
+-    if !directory.join("nexora-installed").is_file() {
+-        let probe = portable.join(format!(".write-test-{}", uuid::Uuid::new_v4()));
+-        let result = std::fs::create_dir_all(&portable).and_then(|()| {
+-            let file = std::fs::OpenOptions::new()
+-                .write(true)
+-                .create_new(true)
+-                .open(&probe)?;
+-            drop(file);
+-            std::fs::remove_file(probe)
+-        });
+-        match result {
+-            Ok(()) => return Ok(portable.join("ledger.sqlite3")),
+-            Err(error)
+-                if error.kind() == std::io::ErrorKind::PermissionDenied && !portable.exists() =>
+-            {
+-                ()
+-            }
+-            Err(error) => return Err(error),
++    let root=qa_launch_root()?.join(QA_DATA);
++    crate::update_paths::directory(&root)?;
++    let path=root.join("ledger.sqlite3");
++    for name in ["ledger.sqlite3","ledger.sqlite3-wal","ledger.sqlite3-shm","ledger.sqlite3-journal"] {
++        crate::update_paths::safe(&root.join(name),false)?;
++    }
++    if path.exists() {
++        // Resume only this QA session. A copied foreign profile never reaches
++        // the stable application's normal writable ledger initialization.
++        use rusqlite::{Connection,OpenFlags,OptionalExtension};
++        let db=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(std::io::Error::other)?;
++        let have_table:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='cloud_identity')",[],|row|row.get(0)).map_err(std::io::Error::other)?;
++        if have_table {
++            let endpoint:Option<String>=db.query_row("SELECT endpoint FROM cloud_identity WHERE singleton=1",[],|row|row.get(0)).optional().map_err(std::io::Error::other)?;
++            if endpoint.as_deref().is_some_and(|value|value!=nexora::cloud::GOOGLE_QA_ENDPOINT){return Err(qa_refused());}
+         }
+     }
+-    let root = std::env::var_os("LOCALAPPDATA")
+-        .map_or_else(std::env::temp_dir, PathBuf::from)
+-        .join("Nexora");
+-    std::fs::create_dir_all(&root)?;
+-    Ok(root.join("ledger.sqlite3"))
++    Ok(path)
++}
++
++#[cfg(test)]
++#[test]
++fn google_qa_isolation_paths_require_launcher_and_reject_existing_prod_data() -> std::io::Result<()> {
++    let parent=std::env::temp_dir().join(format!("nexora-qa-test-{}",uuid::Uuid::new_v4()));
++    let directory=parent.join(QA_DIRECTORY).join(format!("session-{}",uuid::Uuid::new_v4().simple()));
++    std::fs::create_dir_all(&directory)?;
++    let local=directory.join("appdata");let roaming=directory.join("roaming");let webview=directory.join("webview");
++    for path in [&local,&roaming,&webview]{std::fs::create_dir(path)?;}
++    assert!(qa_validate_root(&directory,&directory,&local,&roaming,&webview).is_err());
++    // Earlier 0.6 QA marker cannot authorize this 1.0 launcher.
++    std::fs::write(directory.join(".nexora-google-qa"),"NEXORA-STABLE-GOOGLE-QA-V1")?;
++    assert!(qa_validate_root(&directory,&directory,&local,&roaming,&webview).is_err());
++    std::fs::write(directory.join(".nexora-google-qa"),QA_MARKER)?;
++    assert_eq!(qa_validate_root(&directory,&directory,&local,&roaming,&webview)?,directory.canonicalize()?);
++    assert!(qa_validate_root(&directory,&directory,&parent,&roaming,&webview).is_err());
++    std::fs::create_dir(directory.join("nexora-data"))?;
++    assert!(qa_validate_root(&directory,&directory,&local,&roaming,&webview).is_err());
++    std::fs::remove_dir_all(parent)
+ }
+ 
+ pub async fn blocking<T: Send + 'static>(
+diff --git a/src/desktop/native.rs b/src/desktop/native.rs
+index cbf3a11..7d72294 100644
+--- a/src/desktop/native.rs
++++ b/src/desktop/native.rs
+@@ -344,6 +344,7 @@ pub async fn native(
+     name: String,
+     data: Value,
+ ) -> Result<Value> {
++    if matches!(name.as_str(),"start-menu"|"autostart"){return Err("Google QA: интеграция с Windows отключена".into());}
+     match name.as_str() {
+         "show" => window.show().map_err(err)?,
+         "minimize" => window.minimize().map_err(err)?,
+@@ -448,7 +449,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+         menu::{Menu, MenuItem},
+         tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+     };
+-    let show = MenuItem::with_id(app, "show", "Открыть NEXORA", true, None::<&str>)?;
++    let show = MenuItem::with_id(app, "show", "Открыть NEXORA GOOGLE QA 1.0", true, None::<&str>)?;
+     let quick = MenuItem::with_id(app, "quick", "Быстрое меню", true, None::<&str>)?;
+     let widgets = MenuItem::with_id(app, "widgets", "Показать виджеты", true, None::<&str>)?;
+     let sync = MenuItem::with_id(app, "sync", "Синхронизировать", true, None::<&str>)?;
+@@ -456,7 +457,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+     let menu = Menu::with_items(app, &[&show, &quick, &widgets, &sync, &exit])?;
+     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
+         .menu(&menu)
+-        .tooltip("NEXORA")
++        .tooltip("NEXORA GOOGLE QA 1.0")
+         .show_menu_on_left_click(false)
+         .on_menu_event(|app, event| match event.id().as_ref() {
+             "show" => main_window(app),
+diff --git a/src/main.rs b/src/main.rs
+index 80a08ac..075d184 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -14,7 +14,24 @@ mod updates;
+ use std::sync::{atomic::AtomicBool, Arc, Mutex};
+ use tauri::Manager;
+ 
+-fn main() -> Result<(), Box<dyn std::error::Error>> {
++// Fixed startup stage codes only; no account details, paths, or tokens.
++static QA_STAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(41);
++fn qa_stage(stage:u8){QA_STAGE.store(stage,std::sync::atomic::Ordering::Relaxed);}
++fn main() -> std::process::ExitCode {
++    std::panic::set_hook(Box::new(|_| {
++        eprintln!("NEXORA GOOGLE QA panic stage {}",QA_STAGE.load(std::sync::atomic::Ordering::Relaxed));
++    }));
++    match qa_run() {
++        Ok(())=>std::process::ExitCode::SUCCESS,
++        Err(_)=>std::process::ExitCode::from(QA_STAGE.load(std::sync::atomic::Ordering::Relaxed)),
++    }
++}
++fn qa_run() -> Result<(), Box<dyn std::error::Error>> {
++    // QA launch gate before any updater lock, recovery or database access.
++    desktop::qa_launch_root()?;
++    if std::env::args_os().any(|value| value=="--update-probe" || value=="--tray") {
++        return Err("Google QA: update probe and tray autostart are disabled".into());
++    }
+     update_paths::initialize_transparent_webview();
+     let probe = std::env::args_os().any(|value| value == "--update-probe");
+     let tray_start = std::env::args_os().any(|value| value == "--tray");
+@@ -22,6 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+     if !probe {
+         start_menu::identify();
+     }
++    qa_stage(42); // exclusive per-session lock
+     let _install_lock = if probe {
+         None
+     } else {
+@@ -36,6 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+             }
+         }
+     };
++    qa_stage(43); // isolated path and stored endpoint check
+     let state = desktop::State {
+         path: if probe {
+             updates::probe_path()?
+@@ -46,9 +65,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+         cloud: Arc::new(Mutex::new(())),
+         game: Arc::new(AtomicBool::new(false)),
+     };
++    qa_stage(44); // local startup marker
+     if !probe {
+         desktop::media::finish_local_reset(&state.path)?;
+     }
++    qa_stage(45); // native app initialization
+     tauri::Builder::default()
+         .manage(state)
+         .on_window_event(|window, event| {
+@@ -57,24 +78,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+                 desktop::backdrop::remove(window.label());
+             }
+             if window.label() == "main" {
+-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
++                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                     let state = window.state::<desktop::State>();
+-                    let hidden = desktop::native::tray_available(window.app_handle())
+-                        && desktop::open(&state.path).ok().is_some_and(|db| {
+-                            db.active_server().ok().flatten().is_some()
+-                                && desktop::setting(&db, "close_to_tray")
+-                                    .ok()
+-                                    .flatten()
+-                                    .as_deref()
+-                                    != Some("0")
+-                        });
++                    // QA must actually exit to test persistence; do not change
++                    // the user's stored close-to-tray preference.
+                     desktop::native::remember_widgets(window.app_handle(), &state, None);
+-                    if hidden {
+-                        api.prevent_close();
+-                        let _ = window.hide();
+-                    } else {
+-                        window.app_handle().exit(0);
+-                    }
++                    window.app_handle().exit(0);
+                 }
+             }
+             if window.label().starts_with("widget-")
+@@ -92,6 +101,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+             }
+         })
+         .setup(move |app| {
++            qa_stage(46); // WebView window creation/show
+             let state = app.state::<desktop::State>();
+             let window =
+                 tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+@@ -108,15 +118,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+             if probe {
+                 return Ok(());
+             }
++            qa_stage(47); // native services
+             let has_tray = desktop::native::setup(app.handle(), &state, tray_start)?;
+             if tray_start && !has_tray {
+                 // Autostart cannot leave NEXORA running invisibly if the
+                 // tray could not be created.
+                 window.show()?;
+             }
+-            #[cfg(windows)]
+-            desktop::farm_capture::start(app.handle().clone(),state.inner().clone());
+-            desktop::legal::start(app.handle().clone(), state.path.clone());
++            // No game capture or external rules polling in this authentication-only QA build.
++            qa_stage(48); // fully initialized desktop
+             Ok(())
+         })
+         .invoke_handler(tauri::generate_handler![
+diff --git a/src/start_menu.rs b/src/start_menu.rs
+index 3d6cc3a..e8f07e0 100644
+--- a/src/start_menu.rs
++++ b/src/start_menu.rs
+@@ -19,7 +19,7 @@ use windows::{
+     },
+ };
+ 
+-const APP_ID: &str = "com.nexora.desktop";
++const APP_ID: &str = "com.nexora.googleqa.stable100";
+ const ACTIVATE: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 31;
+ 
+ pub fn identify() {
+@@ -82,10 +82,10 @@ pub fn activate_existing() -> bool {
+     }
+     unsafe extern "system" fn find(window: HWND, context: LPARAM) -> i32 {
+         let candidate = &mut *(context as *mut Match);
+-        let mut title = [0u16; 32];
+-        if GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32) != 6
+-            || title[..6] != [78, 69, 88, 79, 82, 65]
+-        {
++        // Match the longer QA title AND the existing exact executable-path guard.
++        let mut title = [0u16; 128];
++        let len=GetWindowTextW(window,title.as_mut_ptr(),title.len() as i32);
++        if len<=0 || !title[..len as usize].iter().copied().eq("NEXORA · GOOGLE QA 1.0 — NOT A RELEASE".encode_utf16()) {
+             return 1;
+         }
+         let mut pid = 0;
+diff --git a/src/startup.rs b/src/startup.rs
+index 21d76ee..8f3b4e3 100644
+--- a/src/startup.rs
++++ b/src/startup.rs
+@@ -5,7 +5,7 @@ use winreg::{
+ };
+ 
+ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+-const VALUE: &str = "NEXORA.Desktop";
++const VALUE: &str = "NEXORA.GoogleQA.Stable100";
+ 
+ fn command(background: bool) -> io::Result<String> {
+     let suffix = if background { " --tray" } else { "" };
+diff --git a/src/updates.rs b/src/updates.rs
+index 67f0a75..2e1a783 100644
+--- a/src/updates.rs
++++ b/src/updates.rs
+@@ -153,6 +153,9 @@ pub async fn update_command(
+     name: String,
+     version: Option<String>,
+ ) -> Result<Value> {
++    if option_env!("NEXORA_GOOGLE_QA_ISOLATED")==Some("1") {
++        return if name=="ready"{Ok(Value::Null)}else{Err("Google QA: обновления отключены".into())};
++    }
+     let state = state.inner().clone();
+     if name == "ready" && std::env::args().any(|arg| arg == "--update-probe") {
+         let path = probe_path()?;
+diff --git a/tauri.conf.json b/tauri.conf.json
+index 0d6b70b..25337ac 100644
+--- a/tauri.conf.json
++++ b/tauri.conf.json
+@@ -1,7 +1,7 @@
+ {
+-  "productName": "NEXORA",
++  "productName": "NEXORA GOOGLE QA 1.0",
+   "version": "1.0.0",
+-  "identifier": "com.nexora.desktop",
++  "identifier": "com.nexora.googleqa.stable100",
+   "build": {
+     "frontendDist": "ui/dist",
+     "devUrl": "http://localhost:1420",
+@@ -12,7 +12,7 @@
+     "windows": [
+       {
+         "label": "main",
+-        "title": "NEXORA",
++        "title": "NEXORA · GOOGLE QA 1.0 — NOT A RELEASE",
+         "create": false,
+         "width": 1280,
+         "height": 800,
+diff --git a/ui/src/App.svelte b/ui/src/App.svelte
+index 7a757e4..4f5bc62 100644
+--- a/ui/src/App.svelte
++++ b/ui/src/App.svelte
+@@ -424,7 +424,7 @@
+       </div>
+     {/if}
+     <div class="title-drag" role="presentation" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}
+-      ondblclick={()=>api.native('maximize')}>{#if !vexoraOpen}<Logo size={21}/><span>NEXORA</span>{/if}</div>
++      ondblclick={()=>api.native('maximize')}>{#if !vexoraOpen}<Logo size={21}/><span>NEXORA · GOOGLE QA 1.0 (NOT RELEASE)</span>{/if}</div>
+     {#if w&&!boot?.recovery&&activeApp==='nexora'}
+       <div class="segment mode-switch" class:glass-toggle={page==='home'} role="group" aria-label={ui("Режим интерфейса")}>
+         <button class:active={!w.advanced} aria-pressed={!w.advanced} onclick={()=>void changeMode(false)}>{t('simple')}</button>

@@ -1,0 +1,402 @@
+name: Isolated stable 1.0.0 Google QA (not a release)
+on:
+  push:
+    branches: ['qa/google-static-stable-100']
+    paths: ['.github/workflows/stable-google-qa-v1.yml']
+permissions:
+  contents: read
+concurrency:
+  group: stable-100-google-qa
+  cancel-in-progress: false
+jobs:
+  qa:
+    if: github.repository == 'Sh1kami/NEXORA' && github.ref == 'refs/heads/qa/google-static-stable-100'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      # Preserve the committed bytes of the hashed overlay and source files
+      # on Git for Windows; never let an automatic CRLF transform break proof.
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: 'core.autocrlf'
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: 'core.eol'
+      GIT_CONFIG_VALUE_1: 'lf'
+      QA_SOURCE: 'edd9d6c69e2b3da0b4ea6eae4802e916dbd62af6'
+      QA_TREE: 'b4d9fc726ffa8cb6064782a5438477956b4e63c5'
+      QA_OVERLAY_SHA256: '41148f643c176e5ebb38b5f1cec063f742091082e61f6da65efef01a067f9458'
+      NEXORA_GOOGLE_QA_ISOLATED: '1'
+      NEXORA_CLOUD_ENDPOINT: 'https://script.google.com/macros/s/AKfycbxN_ZeLTHGdt-h2FRD83TUOjBMWIQpobBvooEQdwl0xPLR8IDbEzmZKTMmSOVCX3NnVPA/exec'
+      NEXORA_AI_ENDPOINT: 'https://qa-disabled.invalid/'
+      NEXORA_ALLOW_QA_ENDPOINT_OVERRIDE: ''
+      NEXORA_UPDATE_PUBLIC_KEY: ''
+      NEXORA_UPDATE_SIGNING_KEY: ''
+      NEXORA_VEXORA_PATH: ''
+      NEXORA_VEXORA_SHA256: ''
+    steps:
+      - name: Check out isolated workflow files only
+        uses: actions/checkout@v4
+        with:
+          path: qa-controller
+          persist-credentials: false
+      - name: Check out exact reviewed stable source
+        uses: actions/checkout@v4
+        with:
+          ref: 'edd9d6c69e2b3da0b4ea6eae4802e916dbd62af6'
+          path: stable-source
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Verify source, build configuration, and safety-only overlay
+        shell: pwsh
+        env:
+          PRODUCTION_ENDPOINT: ${{ vars.NEXORA_CLOUD_ENDPOINT }}
+          PUBLIC_GOOGLE_CLIENT: ${{ vars.NEXORA_GOOGLE_CLIENT_ID }}
+          OAUTH_CONFIGURED: ${{ vars.NEXORA_GOOGLE_CLIENT_ID != '' && secrets.NEXORA_GOOGLE_DESKTOP_SECRET != '' }}
+        run: |
+          Set-Location stable-source
+          if ((git rev-parse HEAD) -cne $env:QA_SOURCE -or (git rev-parse 'HEAD^{tree}') -cne $env:QA_TREE -or (git status --porcelain)) {
+            throw 'Stable source commit/tree is not the exact reviewed source.'
+          }
+          $defaultEndpoint = (Get-Content cloud/endpoint.txt -Raw).Trim()
+          if (-not $env:PRODUCTION_ENDPOINT -or $env:NEXORA_CLOUD_ENDPOINT -ceq $env:PRODUCTION_ENDPOINT.Trim() -or $env:NEXORA_CLOUD_ENDPOINT -ceq $defaultEndpoint) {
+            throw 'QA endpoint is not independent from the configured production endpoint.'
+          }
+          if ($env:OAUTH_CONFIGURED -cne 'true' -or $env:PUBLIC_GOOGLE_CLIENT -cnotmatch '^[A-Za-z0-9.-]+\.apps\.googleusercontent\.com$') {
+            throw 'Approved installed-client OAuth configuration missing.'
+          }
+          $expectedClient = python -c "import tomllib; print(tomllib.load(open('cloud/worker/wrangler.toml','rb'))['vars']['NEXORA_GOOGLE_CLIENT_ID'])"
+          if ($LASTEXITCODE -or $expectedClient -cne $env:PUBLIC_GOOGLE_CLIENT) {
+            throw 'Google OAuth client does not match the approved verifier audience.'
+          }
+          if ((Get-Content ui/package.json -Raw | ConvertFrom-Json).version -cne '1.0.0') { throw 'Not the stable candidate.' }
+          $overlay = (Resolve-Path ../qa-controller/packaging/stable-google-qa-v1-overlay.patch).Path
+          if ((Get-FileHash -LiteralPath $overlay).Hash.ToLowerInvariant() -cne $env:QA_OVERLAY_SHA256) { throw 'QA overlay digest mismatch.' }
+          git apply --check $overlay
+          if ($LASTEXITCODE) { throw 'Exact stable source does not accept QA safety overlay.' }
+          git apply $overlay
+          if ($LASTEXITCODE) { throw 'QA safety overlay apply failed.' }
+          $expected = @('build.rs','src/cloud.rs','src/cloud_profile.rs','src/desktop/mod.rs','src/desktop/google_drive.rs','src/desktop/media.rs','src/desktop/assistant.rs','src/desktop/native.rs','src/desktop/legal.rs','src/main.rs','src/updates.rs','src/start_menu.rs','src/startup.rs','tauri.conf.json','ui/src/App.svelte') | Sort-Object
+          $changed = @(git diff --name-only | Sort-Object)
+          if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected runtime source differences.' }
+          git diff --check
+          if ($LASTEXITCODE) { throw 'Invalid overlay diff.' }
+          $parseErrors=$null
+          $tokens=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path ../qa-controller/packaging/Start-Google-Stable-V1-QA.ps1).Path,[ref]$tokens,[ref]$parseErrors) | Out-Null
+          if ($parseErrors) { throw 'QA launcher syntax invalid.' }
+          Write-Host 'Exact stable source and safety-only overlay verified. OAuth values not logged.'
+      - run: rustup update stable --no-self-update
+      - name: Check UI and prepare verified offline catalogue (no OAuth secret)
+        shell: pwsh
+        working-directory: stable-source
+        run: |
+          npm --prefix ui ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm --prefix ui run check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --experimental-strip-types --test ui/tests/manual-sync.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm --prefix ui run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force target | Out-Null
+          $archive = Join-Path (Resolve-Path target).Path 'protocol-data.zip'
+          Invoke-WebRequest 'https://codeload.github.com/Fox-Cod/Protocol-Data/zip/5318f7dbef9119c68d93fc3151ef7c1c21121a5b' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '8E672E40929B4CEFFA6BB3EA2797AFBC90CA755D7ADE8E28CEDC6C9A80A22373') { throw 'Invalid offline rules archive.' }
+          $env:NEXORA_LEGAL_CORPUS = Join-Path (Resolve-Path target).Path 'legal-corpus-build.json'
+          python packaging/prepare-legal-corpus.py $archive $env:NEXORA_LEGAL_CORPUS
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "NEXORA_LEGAL_CORPUS=$env:NEXORA_LEGAL_CORPUS" >> $env:GITHUB_ENV
+          $builtAt = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+          "NEXORA_BUILT_AT=$builtAt" >> $env:GITHUB_ENV
+          "NEXORA_BUILD_REVISION=$($env:QA_SOURCE.Substring(0,12))-google-qa" >> $env:GITHUB_ENV
+      - name: Native isolation tests using non-authenticating fixture credentials
+        shell: pwsh
+        working-directory: stable-source
+        env:
+          NEXORA_GOOGLE_CLIENT_ID: ${{ vars.NEXORA_GOOGLE_CLIENT_ID }}
+          NEXORA_GOOGLE_DESKTOP_SECRET: 'synthetic-fixture-not-a-google-secret'
+        run: |
+          cargo test --locked --release --features custom-protocol --target x86_64-pc-windows-msvc --lib --bin nexora google_qa_isolation | Tee-Object -FilePath target/google-qa-isolation-tests.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $testLog = Get-Content target/google-qa-isolation-tests.log -Raw
+          foreach ($name in @('google_qa_isolation_endpoint_guard','google_qa_isolation_drive_namespace','google_qa_isolation_paths_require_launcher_and_reject_existing_prod_data')) {
+            if ($testLog -notmatch ([regex]::Escape($name) + ' \.\.\. ok')) { throw 'Missing actual isolation-test success.' }
+          }
+          # Exercise shared verified Drive backup/restore logic compiled with
+          # the QA filenames and synthetic OAuth configuration, no real API.
+          cargo test --locked --release --features custom-protocol --target x86_64-pc-windows-msvc --lib --bin nexora verified_drive_tests | Tee-Object -FilePath target/google-qa-drive-tests.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $testLog = Get-Content target/google-qa-drive-tests.log -Raw
+          foreach ($name in @('drive_recovery_follows_empty_pages_and_checks_all_duplicate_owners','drive_recovery_write_requires_exact_ack_readback_and_discoverability','drive_finance_pages_and_readback_reject_wrong_prefix_or_content')) {
+            if ($testLog -notmatch ([regex]::Escape($name) + ' \.\.\. ok')) { throw 'Missing actual verified Drive-test success.' }
+          }
+          cargo test --locked --release --features custom-protocol --target x86_64-pc-windows-msvc --lib --bin nexora profile_recovery_tests | Tee-Object -FilePath target/google-qa-profile-recovery-tests.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-Content target/google-qa-profile-recovery-tests.log -Raw) -notmatch 'stale_backup_failure_never_rotates_and_explicit_confirmed_recovery_bypasses_backup \.\.\. ok') {
+            throw 'Missing non-rotating recovery-test success.'
+          }
+          # The local pull cursor/marker must not claim a clean queue means
+          # remote replay complete. Exercise exact native SQLite regression.
+          cargo test --locked --release --features custom-protocol --target x86_64-pc-windows-msvc --lib --bin nexora clean_outgoing_queue_is_not_complete_while_global_pull_has_more_pages | Tee-Object -FilePath target/google-qa-sync-catchup-tests.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-Content target/google-qa-sync-catchup-tests.log -Raw) -notmatch 'clean_outgoing_queue_is_not_complete_while_global_pull_has_more_pages \.\.\. ok') {
+            throw 'Missing actual pull-completeness regression success.'
+          }
+      - name: Compile unsigned QA-only client using approved installed Google OAuth configuration
+        shell: pwsh
+        working-directory: stable-source
+        env:
+          NEXORA_GOOGLE_CLIENT_ID: ${{ vars.NEXORA_GOOGLE_CLIENT_ID }}
+          NEXORA_GOOGLE_DESKTOP_SECRET: ${{ secrets.NEXORA_GOOGLE_DESKTOP_SECRET }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:NEXORA_GOOGLE_CLIENT_ID) -or [string]::IsNullOrWhiteSpace($env:NEXORA_GOOGLE_DESKTOP_SECRET)) { throw 'Google OAuth configuration unavailable.' }
+          cargo build --locked --release --features custom-protocol --target x86_64-pc-windows-msvc --bin nexora
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify exact binary, refuse direct launch, and create redacted build proof
+        shell: pwsh
+        working-directory: stable-source
+        run: |
+          $out = (New-Item -ItemType Directory ../qa-output).FullName
+          $exe = Join-Path $out 'Nexora-Google-V1-QA.exe'
+          Copy-Item -LiteralPath target/x86_64-pc-windows-msvc/release/nexora.exe -Destination $exe
+          $size = (Get-Item -LiteralPath $exe).Length
+          if ($size -le 0 -or $size -gt 120000000) { throw 'QA binary size is invalid.' }
+          # Inspect the actual compiled PE resource, not a filename or source manifest.
+          python -c "import sys; from pathlib import Path; sys.path.insert(0,'packaging'); from verify_v1_package import resource_version; sys.exit(0 if resource_version(Path(sys.argv[1]).resolve())=='1.0.0' else 1)" $exe
+          if ($LASTEXITCODE) { throw 'QA executable PE resource version is not 1.0.0.' }
+          python packaging/verify-legal-corpus.py $env:NEXORA_LEGAL_CORPUS $exe target/x86_64-pc-windows-msvc/release/build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item Env:NEXORA_GOOGLE_QA_SESSION_ROOT -ErrorAction SilentlyContinue
+          $proc = Start-Process -FilePath $exe -WorkingDirectory $out -PassThru
+          if (-not $proc.WaitForExit(10000)) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            throw 'QA executable did not refuse unisolated launch.'
+          }
+          if ($proc.ExitCode -ne 41 -or (Test-Path (Join-Path $out 'nexora-data')) -or (Test-Path (Join-Path $out '.nexora-update'))) {
+            throw 'QA refused-launch guard did not fail closed.'
+          }
+          # Exact packaged native close/reopen proof with a disposable linked
+          # Atlanta fixture. No real identity, OAuth, Drive or cloud writes.
+          $fixtureBase = Join-Path $env:RUNNER_TEMP ('qa-resume-fixture-' + [Guid]::NewGuid().ToString('N'))
+          $session = Join-Path $fixtureBase ('NEXORA-Stable-Google-QA-100/session-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $session -Force | Out-Null
+          foreach ($dir in @('appdata','roaming','webview','nexora-google-qa-data')) {
+            New-Item -ItemType Directory -Path (Join-Path $session $dir) | Out-Null
+          }
+          [IO.File]::WriteAllText((Join-Path $session '.nexora-google-qa'),'NEXORA-STABLE-GOOGLE-QA-100-V1',[Text.Encoding]::ASCII)
+          $fixtureExe = Join-Path $session 'Nexora-Google-V1-QA.exe'
+          Copy-Item -LiteralPath $exe -Destination $fixtureExe
+          $dbPath = Join-Path $session 'nexora-google-qa-data/ledger.sqlite3'
+          $envs = @{
+            NEXORA_GOOGLE_QA_SESSION_ROOT = $session
+            LOCALAPPDATA = (Join-Path $session 'appdata')
+            APPDATA = (Join-Path $session 'roaming')
+            WEBVIEW2_USER_DATA_FOLDER = (Join-Path $session 'webview')
+            WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $null
+          }
+          $previous = @{}
+          try {
+            foreach ($key in $envs.Keys) {
+              $previous[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
+              [Environment]::SetEnvironmentVariable($key,$envs[$key],'Process')
+            }
+            @'
+          import sqlite3, sys, json, uuid
+          from pathlib import Path
+          from contextlib import closing
+          path, endpoint = sys.argv[1:]
+          owner = "8a491eec-cc2d-4cdd-bff0-00f974636065" # synthetic fixture only
+          with closing(sqlite3.connect(path)) as db:
+              for schema in [Path("src/schema.sql"), *[Path(f"src/schema_v{n}.sql") for n in range(2,22)]]:
+                  db.executescript(schema.read_text(encoding="utf-8"))
+              assert db.execute("PRAGMA user_version").fetchone() == (21,)
+              db.execute("INSERT INTO cloud_identity(singleton,endpoint,nickname,server,secret,owner) VALUES(1,?,?,?,?,?)",(endpoint,"NEXORA_QA_RESUME","Atlanta",b"fake-not-dpapi",owner))
+              settings={"active_server":"Atlanta","profile_nickname":"NEXORA_QA_RESUME","cloud_disabled":"1","cloud_prompt_dismissed":"1","close_to_tray":"1","static_identity_v1/atlanta":json.dumps({"server":"Atlanta","id":"111222333","state":"locked","legacy":None,"legacy_ambiguous":False})}
+              # Leave locale unselected so no account/service OAuth probe starts.
+              db.executemany("INSERT INTO local_settings(key,value) VALUES(?,?)",settings.items())
+              for name in ("Cash","Bank"):
+                  db.execute("INSERT INTO accounts(id,server,name,available) VALUES(?,?,?,1)",(str(uuid.uuid4()),"Atlanta",name))
+              db.commit()
+              assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+          '@ | python - $dbPath $env:NEXORA_CLOUD_ENDPOINT
+            if ($LASTEXITCODE) { throw 'Synthetic QA ledger fixture failed.' }
+            # Match the existing stable hosted native runner: verified
+            # interactive WinSta0/Default, not a separate private desktop
+            # without Explorer/WebView2 support. Capture only redacted
+            # diagnostics and still select the exact spawned QA window.
+            @'
+          import os, sys, time
+          from pathlib import Path
+          sys.path.insert(0, str(Path.cwd() / "packaging"))
+          import smoke_windows as smoke
+          from smoke_windows import (c, w, check, enum_callback,
+              enumerate_windows, pid_for_window, window_visible, window_title,
+              wait_process, exit_code, post_message)
+          from vexora_native_smoke import diagnostic_desktop, closed_listener
+
+          if (os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true"
+                  or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"):
+              raise RuntimeError("QA native fixture requires a disposable GitHub-hosted Windows runner")
+          if not closed_listener("http://127.0.0.1:1"):
+              raise RuntimeError("Offline fixture proxy port is not closed")
+
+          expected = "NEXORA \u00b7 GOOGLE QA 1.0 \u2014 NOT A RELEASE"
+
+          def scan(child):
+              handles = []
+              counts = {"enumerated": 0, "owned": 0, "visible": 0, "untitled": 0, "exact": 0}
+
+              @enum_callback
+              def collect(hwnd, _):
+                  counts["enumerated"] += 1
+                  pid = w.DWORD()
+                  pid_for_window(hwnd, c.byref(pid))
+                  if pid.value != child.pid:
+                      return True
+                  counts["owned"] += 1
+                  if not window_visible(hwnd):
+                      return True
+                  counts["visible"] += 1
+                  title = c.create_unicode_buffer(256)
+                  window_title(hwnd, title, len(title))
+                  if not title.value:
+                      counts["untitled"] += 1
+                  if title.value == expected:
+                      counts["exact"] += 1
+                      handles.append(hwnd)
+                  return True
+
+              # A newly created private desktop may have no windows yet.
+              # Win32 can return zero with no last error in that case.
+              # Never accept partial enumeration or a real native error.
+              c.set_last_error(0)
+              if not enumerate_windows(child.desktop, collect, 0):
+                  error = c.get_last_error()
+                  if error != 0 or counts["enumerated"] != 0:
+                      raise RuntimeError(f"QA native window enumeration failed (WinError {error}); counts={counts}")
+                  # Empty, no-error scan: caller retries until its deadline.
+              return handles, counts
+
+          def require_alive(child, cycle):
+              state = wait_process(child.process, 0)
+              if state == 0:
+                  code = w.DWORD()
+                  check(exit_code(child.process, c.byref(code)))
+                  raise RuntimeError(f"QA cycle {cycle}: exited before expected window (startup code {code.value})")
+              if state != 258:
+                  raise RuntimeError(f"QA cycle {cycle}: unexpected native process wait state {state}")
+
+          exe = Path(sys.argv[1]).resolve(strict=True)
+          session = exe.parent
+          work = session.parent.parent.resolve(strict=True)
+          assert exe.name == "Nexora-Google-V1-QA.exe" and session.parent.name == "NEXORA-Stable-Google-QA-100"
+          assert Path(os.environ["NEXORA_GOOGLE_QA_SESSION_ROOT"]).resolve(strict=True) == session
+          assert (session / ".nexora-google-qa").read_text(encoding="ascii") == "NEXORA-STABLE-GOOGLE-QA-100-V1"
+          for variable, folder in (("LOCALAPPDATA","appdata"),("APPDATA","roaming"),("WEBVIEW2_USER_DATA_FOLDER","webview")):
+              assert Path(os.environ[variable]).resolve(strict=True) == (session / folder).resolve(strict=True)
+          for folder in ("temp","profile"):
+              (work / folder).mkdir()
+          environment = {"NEXORA_GOOGLE_QA_SESSION_ROOT":str(session),
+              "LOCALAPPDATA":str(session/"appdata"),"APPDATA":str(session/"roaming"),
+              "WEBVIEW2_USER_DATA_FOLDER":str(session/"webview"),
+              "TEMP":str(work/"temp"),"TMP":str(work/"temp"),
+              "USERPROFILE":str(work/"profile"),"HOME":str(work/"profile"),
+              "HTTP_PROXY":"http://127.0.0.1:1","HTTPS_PROXY":"http://127.0.0.1:1",
+              "ALL_PROXY":"http://127.0.0.1:1","NO_PROXY":"localhost,127.0.0.1",
+              "NEXORA_GOOGLE_CLIENT_ID":None,"NEXORA_GOOGLE_DESKTOP_SECRET":None,
+              "NEXORA_UPDATE_SIGNING_KEY":None,"GH_TOKEN":None,"GITHUB_TOKEN":None,
+              "ACTIONS_RUNTIME_TOKEN":None,"ACTIONS_ID_TOKEN_REQUEST_TOKEN":None,
+              "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS":None}
+          result = {}
+          report = work / "qa-native-diagnostic.json"
+          # Reuse the exact stable helper with explicit inherited stdio
+          # and bounded/redacted stderr, including the QA Rust panic stage.
+          # Logs stay in this temporary fixture and are not release artifacts.
+          with diagnostic_desktop(smoke, work, result, report, private=False) as desktop:
+              for cycle in (1, 2):
+                  desktop.phase = f"qa-close-reopen-{cycle}"
+                  with desktop.start(exe, environment=environment) as child:
+                      deadline = time.monotonic() + 60
+                      counts = {}
+                      while True:
+                          require_alive(child, cycle)
+                          handles, counts = scan(child)
+                          if len(handles) > 1:
+                              raise RuntimeError(f"QA cycle {cycle}: ambiguous exact windows; counts={counts}")
+                          if len(handles) == 1:
+                              hwnd = handles[0]
+                              break
+                          if time.monotonic() >= deadline:
+                              raise RuntimeError(f"QA cycle {cycle}: exact visible window not found; counts={counts}")
+                          time.sleep(.25)
+                      time.sleep(2)
+                      require_alive(child, cycle)
+                      handles, counts = scan(child)
+                      if handles != [hwnd]:
+                          raise RuntimeError(f"QA cycle {cycle}: exact window changed before close; counts={counts}")
+                      # WM_CLOSE must exit when close_to_tray=1. A hidden live
+                      # process is a real failure; Child cleans only this fixture.
+                      check(post_message(hwnd, 0x0010, 0, 0))
+                      child.wait(20000)
+                      print(f"QA cycle {cycle}: exact native window found and closed normally")
+          '@ | python - $fixtureExe
+            if ($LASTEXITCODE) { throw 'Native QA close/reopen cycle failed.' }
+            @'
+          import json, sqlite3, sys
+          from contextlib import closing
+          with closing(sqlite3.connect(sys.argv[1])) as db:
+              assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+              assert db.execute("SELECT endpoint,nickname,server,owner FROM cloud_identity WHERE singleton=1").fetchone() == (sys.argv[2],"NEXORA_QA_RESUME","Atlanta","8a491eec-cc2d-4cdd-bff0-00f974636065")
+              value = json.loads(db.execute("SELECT value FROM local_settings WHERE key='static_identity_v1/atlanta'").fetchone()[0])
+              assert value["id"] == "111222333" and value["state"] == "locked"
+              assert db.execute("SELECT COUNT(*) FROM accounts WHERE server='Atlanta'").fetchone() == (2,)
+              assert db.execute("SELECT value FROM local_settings WHERE key='cloud_disabled'").fetchone() == ("1",)
+              assert db.execute("SELECT value FROM local_settings WHERE key='close_to_tray'").fetchone() == ("1",)
+          '@ | python - $dbPath $env:NEXORA_CLOUD_ENDPOINT
+            if ($LASTEXITCODE) { throw 'QA close/reopen did not preserve the fixture.' }
+            Write-Host 'Exact packaged QA closed and reopened twice with linked profile/static fixture retained.'
+          } finally {
+            foreach ($key in $previous.Keys) {
+              [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process')
+            }
+            # Only a new isolated hosted runner fixture, never any user session.
+            Remove-Item -LiteralPath $fixtureBase -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          Copy-Item -LiteralPath ../qa-controller/packaging/Start-Google-Stable-V1-QA.ps1 -Destination $out
+          Copy-Item -LiteralPath ../qa-controller/docs/STABLE_V1_GOOGLE_QA.md -Destination $out
+          $proof = [ordered]@{
+            kind='isolated-google-qa-not-a-release'
+            qa_schema=2
+            version='1.0.0'
+            pe_resource_version='1.0.0'
+            qa_generation='stable-100'
+            source_sha=$env:QA_SOURCE
+            source_tree=$env:QA_TREE
+            overlay_sha256=$env:QA_OVERLAY_SHA256
+            exe_sha256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
+            exe_size=$size
+            qa_endpoint_sha256=([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($env:NEXORA_CLOUD_ENDPOINT)))).ToLowerInvariant()
+            code_sha256=(Get-FileHash -LiteralPath cloud/Code.gs).Hash.ToLowerInvariant()
+            manifest_sha256=(Get-FileHash -LiteralPath cloud/appsscript.json).Hash.ToLowerInvariant()
+            run_id=$env:GITHUB_RUN_ID
+            run_attempt=$env:GITHUB_RUN_ATTEMPT
+            oauth_configured=$true
+            isolation_unit_tests=$true
+            drive_readback_mock_tests=$true
+            sync_catchup_tests=$true
+            refused_direct_launch=$true
+            native_close_reopen_fixture=$true
+            real_google_signin_verified=$false
+            signed_release=$false
+          }
+          $proof | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'qa-build-proof.json') -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NEXORA-1.0.0-Google-QA-NOT-A-RELEASE
+          path: qa-output/
+          if-no-files-found: error
+          retention-days: 3
