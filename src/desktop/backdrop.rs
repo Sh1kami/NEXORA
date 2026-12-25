@@ -185,25 +185,39 @@ impl MainFrame {
     }
 }
 
-// The WebView owns the title and controls. A shell/theme may try to add a
-// native caption, dialog-help button or raised/static edge back to an HWND.
-// Reject just those paint styles; keep WS_THICKFRAME and min/max/system-menu
-// capability so resizing, snapping and system commands remain available.
+// The WebView owns title and controls. Reject unintended non-client paint
+// styles but retain WS_THICKFRAME and the native system/min/max capability.
+// USER32 derives WS_EX_WINDOWEDGE from WS_THICKFRAME when no STATICEDGE is
+// present. Removing that metadata via SetWindowLongPtr cannot work while
+// the window remains resizable; doing so on every focus could trigger a
+// needless SWP_FRAMECHANGED and repaint the glass edge.
+// The actual client geometry, WM_NCPAINT and DWM policy below suppress the
+// frame itself. WS_EX_WINDOWEDGE is only tolerated with WS_THICKFRAME.
 const MAIN_CAPTION_STYLE:u32=windows_sys::Win32::UI::WindowsAndMessaging::WS_CAPTION;
-const MAIN_EDGE_EX_STYLE:u32={
+const MAIN_FORBIDDEN_EDGE_EX_STYLE:u32={
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    WS_EX_CONTEXTHELP|WS_EX_WINDOWEDGE|WS_EX_CLIENTEDGE|WS_EX_STATICEDGE|WS_EX_DLGMODALFRAME
+    WS_EX_CONTEXTHELP|WS_EX_CLIENTEDGE|WS_EX_STATICEDGE|WS_EX_DLGMODALFRAME
 };
+
+fn main_edge_ex_mask(style:u32)->u32{
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WS_THICKFRAME,WS_EX_WINDOWEDGE};
+    MAIN_FORBIDDEN_EDGE_EX_STYLE|if style&WS_THICKFRAME==0{WS_EX_WINDOWEDGE}else{0}
+}
 
 fn strip_main_caption_styles(hwnd:windows_sys::Win32::Foundation::HWND)->bool{
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     unsafe{
         let mut changed=false;
-        for (index,mask) in [(GWL_STYLE,MAIN_CAPTION_STYLE),(GWL_EXSTYLE,MAIN_EDGE_EX_STYLE)]{
-            let style=GetWindowLongPtrW(hwnd,index);
-            if style&mask as isize!=0{
-                SetWindowLongPtrW(hwnd,index,style&!(mask as isize));
-                changed=true;
+        for index in [GWL_STYLE,GWL_EXSTYLE]{
+            let mask=if index==GWL_STYLE{MAIN_CAPTION_STYLE}else{
+                main_edge_ex_mask(GetWindowLongPtrW(hwnd,GWL_STYLE) as u32)
+            };
+            let before=GetWindowLongPtrW(hwnd,index);
+            if before&mask as isize!=0{
+                SetWindowLongPtrW(hwnd,index,before&!(mask as isize));
+                // SetWindowLongPtr returns the prior value, not the effective
+                // style. Re-read; a failed/no-op change must not recalc frame.
+                changed|=GetWindowLongPtrW(hwnd,index)!=before;
             }
         }
         changed
@@ -221,7 +235,11 @@ unsafe extern "system" fn main_frame_subclass(
             HiDpi::{GetDpiForWindow,GetSystemMetricsForDpi},
             WindowsAndMessaging::*}};
     if msg==WM_STYLECHANGING&&lparam!=0{
-        let mask=match wparam as i32{GWL_STYLE=>MAIN_CAPTION_STYLE,GWL_EXSTYLE=>MAIN_EDGE_EX_STYLE,_=>0};
+        let mask=match wparam as i32{
+            GWL_STYLE=>MAIN_CAPTION_STYLE,
+            GWL_EXSTYLE=>main_edge_ex_mask(GetWindowLongPtrW(hwnd,GWL_STYLE) as u32),
+            _=>0
+        };
         if mask!=0{
             (*(lparam as *mut STYLESTRUCT)).styleNew&=!mask;
             let result=DefSubclassProc(hwnd,msg,wparam,lparam);
@@ -328,13 +346,15 @@ fn align_main_webview(window:&tauri::WebviewWindow){
 
 pub fn sync_main_frame(window:&tauri::WebviewWindow,notify:bool) {
     use tauri::Emitter;
-    if notify{
-        if let Ok(hwnd)=window.hwnd(){
-            use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos,SWP_FRAMECHANGED,SWP_NOMOVE,SWP_NOSIZE,SWP_NOACTIVATE,SWP_NOZORDER};
-            let raw=hwnd.0.cast();
-            if strip_main_caption_styles(raw){unsafe{let _=SetWindowPos(raw,std::ptr::null_mut(),0,0,0,0,SWP_FRAMECHANGED|SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);}}
-        }
-    }
+    if window.label()!="main"{return;}
+    let chrome_changed=if let Ok(hwnd)=window.hwnd(){
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos,SWP_FRAMECHANGED,SWP_NOMOVE,SWP_NOSIZE,SWP_NOACTIVATE,SWP_NOZORDER};
+        let raw=hwnd.0.cast();
+        let changed=strip_main_caption_styles(raw);
+        // Only a real forbidden style change forces a frame recalculation.
+        if changed{unsafe{let _=SetWindowPos(raw,std::ptr::null_mut(),0,0,0,0,SWP_FRAMECHANGED|SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);}}
+        changed
+    }else{false};
     let Some(frame)=MainFrame::read(window) else{return;};
     // Set the cache before SetWindowRgn, which can synchronously deliver
     // another window-position notification for the same size.
@@ -355,7 +375,7 @@ pub fn sync_main_frame(window:&tauri::WebviewWindow,notify:bool) {
             }
         });
     }
-    if changed||notify{
+    if changed||notify||chrome_changed{
         align_main_webview(window);
         // SetWindowRgn/child bounds updates can repopulate the thin system
         // border on customized shells; always finish by suppressing it.
@@ -659,4 +679,16 @@ pub fn remove(label: &str) {
     WINDOWS.with(|slot| {
         slot.borrow_mut().remove(label);
     });
+}
+
+
+#[cfg(test)]
+mod main_frame_style_tests {
+    #[test]
+    fn resizable_main_accepts_only_the_derived_windowedge_bit(){
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        assert_eq!(super::main_edge_ex_mask(WS_THICKFRAME),WS_EX_CONTEXTHELP|WS_EX_CLIENTEDGE|WS_EX_STATICEDGE|WS_EX_DLGMODALFRAME);
+        assert_eq!(super::main_edge_ex_mask(0),WS_EX_CONTEXTHELP|WS_EX_CLIENTEDGE|WS_EX_STATICEDGE|WS_EX_DLGMODALFRAME|WS_EX_WINDOWEDGE);
+        assert_eq!(super::main_edge_ex_mask(WS_THICKFRAME)&(WS_EX_APPWINDOW|WS_EX_ACCEPTFILES|WS_EX_WINDOWEDGE),0);
+    }
 }

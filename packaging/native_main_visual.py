@@ -82,6 +82,34 @@ def composition_proof_valid(report):
             <=.7*report["clearFineContrast"]*report["blurredEdgeContrast"])
 
 
+def titlebar_ghost_delta(frames,pad,width,height,scale):
+    """Detect local glyph/edge contrast in the otherwise hidden native title.
+
+    The existing perimeter average samples the central straight edges; a
+    small ghost '?' or close glyph in either top corner could evade it.
+    Compare nearby pixels inside the unobstructed titlebar, keeping away
+    from the rounded arc. A uniform/slowly varying glass tint has no sharp
+    local contrast; a ghost glyph does. The caller uses the same <=6 bound.
+    """
+    from PIL import ImageChops
+    offset=max(2,round(3*scale))
+    inset=max(offset+1,round(8*scale))
+    extent=min(width//3,round(220*scale))
+    top=round(14*scale)
+    bottom=min(height//6,round(38*scale))
+    assert extent>inset+offset and bottom>top+offset
+    zones=((pad+inset,pad+top,pad+extent,pad+bottom),
+           (pad+width-extent,pad+top,pad+width-inset,pad+bottom))
+    peaks=[]
+    for frame in frames:
+        for x0,y0,x1,y1 in zones:
+            for dx,dy in ((offset,0),(0,offset)):
+                a=frame.crop((x0,y0,x1-dx,y1-dy))
+                b=frame.crop((x0+dx,y0+dy,x1,y1))
+                peaks.extend(high for _,high in ImageChops.difference(a,b).getextrema())
+    return max(peaks)
+
+
 def host_evidence(smoke):
     c,w=smoke.c,smoke.w
     product=int(sys.getwindowsversion().product_type)
@@ -208,9 +236,11 @@ def verify_main_surface(smoke, hwnd, port, node_env, output, work):
                         (x0,pad+d,x1,pad+d+1),
                         (x0,pad+actual_h-d-1,x1,pad+actual_h-d))
             references=strips(14)
-            return round(max(max(ImageStat.Stat(ImageChops.difference(image.crop(near),image.crop(ref))).mean)
-                             for image in frames for depth in (1,2,4,6,8)
-                             for near,ref in zip(strips(depth),references)),3)
+            straight=max(max(ImageStat.Stat(ImageChops.difference(image.crop(near),image.crop(ref))).mean)
+                         for image in frames for depth in (1,2,4,6,8)
+                         for near,ref in zip(strips(depth),references))
+            ghost=titlebar_ghost_delta(frames,pad,actual_w,actual_h,scale)
+            return round(max(straight,ghost),3)
         def contrasts(diff,regions):
             return [ImageStat.Stat(diff.crop(region)).mean[0] for region in regions]
         def mean(values):
@@ -237,6 +267,18 @@ def verify_main_surface(smoke, hwnd, port, node_env, output, work):
             finally:
                 if child.poll() is None:
                     child.kill();child.communicate()
+        # Check that the localized metric actually rejects a tiny synthetic
+        # ghost before measuring the real app. These generated images are
+        # not part of the production pixel result.
+        from PIL import Image, ImageDraw
+        clean=Image.new("RGB",(actual_w+2*pad,actual_h+2*pad),(32,32,32))
+        assert titlebar_ghost_delta([clean],pad,actual_w,actual_h,scale)==0
+        marked=clean.copy()
+        center_x=pad+actual_w-round(40*scale)
+        center_y=pad+round(24*scale)
+        d=max(1,round(scale))
+        ImageDraw.Draw(marked).rectangle((center_x,center_y,center_x+d,center_y+d),fill=(80,80,80))
+        assert titlebar_ghost_delta([marked],pad,actual_w,actual_h,scale)>6
         attempted=True
         probe("opaque")
         smoke.assert_main_rounded(hwnd)

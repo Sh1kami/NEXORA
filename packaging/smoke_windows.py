@@ -193,15 +193,30 @@ def assert_auxiliary(hwnd):
 
 
 MAIN_NATIVE_CAPTION = 0x00C00000 # WS_CAPTION (WS_BORDER | WS_DLGFRAME)
-MAIN_NATIVE_EDGE_EX = 0x00000400 | 0x00000100 | 0x00000200 | 0x00020000 | 0x00000001
-# WS_EX_CONTEXTHELP, WS_EX_WINDOWEDGE, WS_EX_CLIENTEDGE, WS_EX_STATICEDGE, WS_EX_DLGMODALFRAME
+MAIN_NATIVE_THICKFRAME = 0x00040000
+MAIN_DERIVED_WINDOWEDGE = 0x00000100
+MAIN_NATIVE_EDGE_EX = 0x00000400 | 0x00000200 | 0x00020000 | 0x00000001
+# WS_EX_CONTEXTHELP, WS_EX_CLIENTEDGE, WS_EX_STATICEDGE, WS_EX_DLGMODALFRAME.
+# USER32 derives WINDOWEDGE from THICKFRAME (unless STATICEDGE is set);
+# the metadata bit does not prove native paint. Keep the resizable flag and
+# prove the actual window/client/DWM/visual frame instead of removing it.
 
 
 def assert_main_no_native_caption(hwnd):
     style, exstyle = window_style(hwnd, -16), window_style(hwnd, -20)
     assert not style & MAIN_NATIVE_CAPTION, ("Second native caption style", hex(style))
-    assert not exstyle & MAIN_NATIVE_EDGE_EX, ("Native help/edge styles", hex(exstyle))
-    assert style & 0x00040000, "Native resize frame style was removed"
+    assert style & MAIN_NATIVE_THICKFRAME, ("Native resize frame style was removed", hex(style))
+    assert not exstyle & MAIN_NATIVE_EDGE_EX, ("Unexpected native help/client/static/dialog edge", hex(style), hex(exstyle))
+
+
+def assert_main_nc_rendering_disabled(hwnd):
+    # DWMWA_NCRENDERING_ENABLED. Verify actual policy, not just the Win32
+    # metadata bit or successful application of a DWM setter.
+    dwm_get = bind(c.WinDLL("dwmapi"), "DwmGetWindowAttribute", c.c_long,
+                   w.HWND, w.DWORD, c.c_void_p, w.DWORD)
+    enabled = w.BOOL()
+    hr = dwm_get(hwnd, 1, c.byref(enabled), c.sizeof(enabled))
+    assert hr >= 0 and not bool(enabled.value), ("Native non-client rendering enabled/unverified", hr, enabled.value)
 
 
 def assert_main_caption_rejection(hwnd):
@@ -210,15 +225,26 @@ def assert_main_caption_rejection(hwnd):
     set_style = bind(user, "SetWindowLongPtrW", c.c_ssize_t, w.HWND, c.c_int, c.c_ssize_t)
     # The app owns the target HWND. Keep all resize, system menu and min/max
     # capabilities in the original flags; request only the unwanted paint bits.
-    for index, mask in ((-16, MAIN_NATIVE_CAPTION), (-20, MAIN_NATIVE_EDGE_EX)):
+    for index, mask in ((-16, MAIN_NATIVE_CAPTION), (-20, MAIN_NATIVE_EDGE_EX | MAIN_DERIVED_WINDOWEDGE)):
         original = window_style(hwnd, index)
         c.set_last_error(0)
         previous = set_style(hwnd, index, original | mask)
         assert previous or not c.get_last_error(), (index, c.get_last_error())
-        assert window_style(hwnd, index) == original, ("Native chrome reinsertion was not rejected", index)
+        actual = window_style(hwnd, index)
+        # Only USER32's derived resizable-edge metadata may differ. Every
+        # other original capability (including all regular style bits) must
+        # survive the attempted intervention exactly.
+        allowed_delta = MAIN_DERIVED_WINDOWEDGE if index == -20 else 0
+        assert (actual & ~allowed_delta) == (original & ~allowed_delta), (
+            "Native chrome reinsertion was not rejected", index, hex(original), hex(actual))
     # Recalculate the actual frame and prove no inset/fake caption remains.
     check(set_position(hwnd,None,0,0,0,0,0x0020|0x0001|0x0002|0x0010|0x0004))
     assert_main_no_native_caption(hwnd)
+    zoomed = bind(user, "IsZoomed", w.BOOL, w.HWND)
+    if not zoomed(hwnd):
+        # The intervention must not create real frame insets, clipped resize
+        # edges or ghost native hit targets when restored.
+        assert_main_rounded(hwnd)
 
 
 def assert_main_caption_max_restore(hwnd):
@@ -276,6 +302,7 @@ def assert_main_rounded(hwnd):
         assert (child_box.left,child_box.top,child_box.right,child_box.bottom)==(
             bounds.left,bounds.top,bounds.right,bounds.bottom), "WebView child does not fill native client"
         assert_main_no_native_caption(hwnd)
+        assert_main_nc_rendering_disabled(hwnd)
         hit_test = bind(user,"SendMessageTimeoutW",w.LPARAM,w.HWND,w.UINT,w.WPARAM,w.LPARAM,
                         w.UINT,w.UINT,c.POINTER(c.c_size_t))
         # Shadow-free Tao still exposes all four native resize edges.
@@ -287,7 +314,17 @@ def assert_main_rounded(hwnd):
             check(hit_test(hwnd,0x0084,0,point,0x0002,1000,c.byref(result)))
             assert result.value==expected, ("Broken resize hit test",expected,result.value)
         dpi_for_window = bind(user, "GetDpiForWindow", w.UINT, w.HWND)
-        radius = 26 * (dpi_for_window(hwnd) or 96) / 96
+        scale = (dpi_for_window(hwnd) or 96) / 96
+        radius = 26 * scale
+        # The visible custom title controls are WebView elements. A ghost
+        # native close/help/min/max/system-menu target must not remain behind
+        # them. Query interior points beyond the native resize margin.
+        for dx in (round(38*scale), width-round(38*scale), width-round(80*scale), width-round(122*scale)):
+            dy = round(22*scale)
+            point=((bounds.top+dy)&0xffff)<<16|((bounds.left+dx)&0xffff)
+            result=c.c_size_t()
+            check(hit_test(hwnd,0x0084,0,point,0x0002,1000,c.byref(result)))
+            assert result.value in (1,2), ("Ghost native title/control hit target", dx, dy, result.value)
         region = create_region(0,0,0,0)
         check(region)
         try:
