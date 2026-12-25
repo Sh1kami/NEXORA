@@ -444,7 +444,7 @@ impl Api {
             parameters,
         };
         let mut request=self.client.post(self.endpoint.clone()).json(&envelope);
-        if action=="ai_grant"{request=request.timeout(Duration::from_secs(15));}
+        if matches!(action,"ai_grant"|"vexora_entitlement"){request=request.timeout(Duration::from_secs(15));}
         let response = request.send()
             .map_err(|_| CloudError::Network)?;
         decode(response)
@@ -497,6 +497,42 @@ fn decode(response: Response) -> Result<serde_json::Value> {
         return Err(CloudError::InvalidResponse);
     }
     serde_json::from_slice(&body).map_err(|_| CloudError::InvalidResponse)
+}
+
+
+fn parse_vexora_access(value:serde_json::Value)->Result<Option<i64>> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reply {
+        ok:bool,
+        authorized:bool,
+        expires:Option<i64>,
+        support_required:Option<bool>,
+    }
+    let reply:Reply=serde_json::from_value(value).map_err(|_|CloudError::InvalidResponse)?;
+    match (reply.ok,reply.authorized,reply.expires,reply.support_required) {
+        (true,true,Some(expires),Some(_)) if expires>0=>Ok(Some(expires)),
+        (true,false,None,None)=>Ok(None),
+        _=>Err(CloudError::InvalidResponse),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn vexora_requires_strict_fresh_server_entitlement_contract() {
+    use serde_json::json;
+    for required in [false,true] {
+        assert_eq!(parse_vexora_access(json!({"ok":true,"authorized":true,"expires":132,"support_required":required})).unwrap(),Some(132));
+    }
+    assert_eq!(parse_vexora_access(json!({"ok":true,"authorized":false})).unwrap(),None);
+    for value in [
+        json!({"ok":true,"authorized":true}),
+        json!({"ok":true,"authorized":"true","expires":132,"support_required":false}),
+        json!({"ok":true,"authorized":true,"expires":132,"support_required":"false"}),
+        json!({"ok":true,"authorized":true,"expires":132,"support_required":false,"payment":"secret"}),
+        json!({"ok":false,"authorized":true,"expires":132,"support_required":false}),
+        json!({"ok":true,"authorized":false,"expires":132,"support_required":false}),
+    ] { assert!(parse_vexora_access(value).is_err()); }
 }
 
 fn parse_admin_panel_authorization(value:serde_json::Value)->Result<bool>{
@@ -850,6 +886,34 @@ impl crate::Ledger {
         if api.google_token.is_none(){return Err(CloudError::GoogleRequired);}
         parse_admin_panel_authorization(api.post("admin_panel_status",&auth.profile.nickname,&auth.secret,
             serde_json::json!({"owner":owner}))?)
+    }
+
+
+    /// Read-only eligibility check. The local check permits a server request,
+    /// never a VEXORA session. Ignore badges, nicknames and local settings
+    /// claiming donations or authority.
+    pub fn vexora_local_owner(&self) -> Result<Option<Uuid>> {
+        if self.local_setting("cloud_disabled")?.as_deref()==Some("1")
+            || self.local_setting("google_drive_refresh")?.is_none_or(|v|v.is_empty())
+            || self.cloud_key_change_pending()? { return Ok(None); }
+        let Some(profile)=self.cloud_profile()? else { return Ok(None); };
+        let configured=option_env!("NEXORA_CLOUD_ENDPOINT")
+            .and_then(|v|parse_endpoint(v).ok()).ok_or(CloudError::InvalidEndpoint)?;
+        if parse_endpoint(&profile.endpoint)?!=configured { return Ok(None); }
+        Ok(profile.owner)
+    }
+
+    /// Only a fresh authenticated server decision for this Google-linked
+    /// profile can issue a bounded VEXORA lease. No local paywall inference.
+    pub fn vexora_access_until(&self) -> Result<Option<i64>> {
+        let owner=self.vexora_local_owner()?.ok_or(CloudError::Unauthorized)?;
+        let auth=self.cloud_credentials()?.ok_or(CloudError::Unauthorized)?;
+        if auth.profile.owner!=Some(owner) { return Err(CloudError::Unauthorized); }
+        let api=self.cloud_api(&auth.profile.endpoint)?;
+        if api.google_token.is_none() { return Err(CloudError::GoogleRequired); }
+        let result=api.post("vexora_entitlement",&auth.profile.nickname,&auth.secret,
+            serde_json::json!({"owner":owner}))?;
+        parse_vexora_access(result)
     }
 
     pub fn public_static(&self, update: Option<Option<&str>>) -> Result<Option<String>> {

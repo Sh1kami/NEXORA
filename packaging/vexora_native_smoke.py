@@ -570,9 +570,12 @@ def main():
     parser.add_argument("nexora_exe", type=Path)
     parser.add_argument("report", type=Path)
     parser.add_argument("--unbundled", action="store_true")
+    parser.add_argument("--entitlement-denial-only", action="store_true", help="Bundled signed-out/offline profile must not start native core")
     parser.add_argument("--private-desktop", action="store_true", help="Diagnostic: reproduce startup on a private Win32 desktop")
     parser.add_argument("--standalone", type=Path, help="Exact SHA-pinned RC4+ portable VEXORA EXE")
     args = parser.parse_args()
+    if args.entitlement_denial_only and (args.unbundled or args.standalone):
+        parser.error("Denied-entitlement gate tests the bundled candidate and no standalone fixture")
     if args.unbundled and args.standalone:
         parser.error("--standalone requires a bundled NEXORA candidate")
     standalone_source = verified_standalone(args.standalone) if args.standalone else None
@@ -689,6 +692,9 @@ def main():
                 if baseline is not None and probe:
                     assert_instance_lock(vexora_database, True)
                     assert snapshot_database(vexora_database, fixture_id) == baseline
+                if mode == "entitlement-denied-local":
+                    assert not sidecar_processes(temp), "Unauthorized embedded launch left a worker"
+                    assert not any(temp.glob("nexora-vexora-*")), "Unauthorized launch materialized a sidecar"
                 if mode == "standalone-lock":
                     assert not sidecar_processes(temp), "Rejected embedded launch left a second worker"
                     assert not any(temp.glob("nexora-vexora-*/ready.json")), "Rejected embedded launch published readiness"
@@ -773,7 +779,7 @@ def main():
                     terminate_fixture_standalone(smoke, standalone_exe)
             assert not standalone_pids(standalone_exe), "Standalone fixture process leak"
 
-        for mode in (["unbundled"] if args.unbundled else ["lifecycle", "parent-loss"]):
+        for mode in (["entitlement-denied-local"] if args.entitlement_denial_only else (["unbundled"] if args.unbundled else ["lifecycle", "parent-loss"])):
             run_stage(mode)
         if baseline is not None:
             assert snapshot_database(vexora_database, fixture_id) == baseline

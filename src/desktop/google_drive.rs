@@ -785,6 +785,8 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
         if !matches!(name.as_str(),"status"|"signin"|"connect"|"disconnect"|"revoke"|"backup"|"backup-linked"|"restore"|"recover-identity"|"publish-finances"|"pull-finances") { return Err("Неизвестное действие Google Drive".into()); }
         let mut ledger = open(&state.path)?;
         if name == "status" { return Ok(json!({"available":configuration().is_some(),"connected":setting(&ledger,CREDENTIAL)?.is_some_and(|value|!value.is_empty())})); }
+        let _access_hold=matches!(name.as_str(),"disconnect"|"revoke"|"signin"|"connect")
+            .then(||super::vexora::suspend_access(&app));
         let _guard = state.cloud.lock().map_err(err)?;
         check_login(request)?;
         if recovery.is_some() { ledger.ensure_empty_cloud().map_err(err)?; }
@@ -815,6 +817,7 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
         if matches!(name.as_str(),"backup"|"publish-finances"|"pull-finances")&&stored.is_none(){return Err("Сначала подключите Google в настройках".into());}
         let (id, desktop_secret) = configuration().ok_or("В этой сборке вход Google ещё не настроен")?;
         let new_connection = matches!(name.as_str(),"signin"|"connect") || stored.is_none();
+
         let (refresh,initial_identity) = if new_connection {
             authorize(&client,id,desktop_secret,request)?
         } else {
@@ -826,6 +829,7 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
             .map_err(|_|"Не удалось подключиться к Google")?;
         if !response.status().is_success() {
             if !new_connection && oauth_error(response,"invalid_grant") {
+                super::vexora::revoke_access(&app);
                 ledger.set_local_setting(CREDENTIAL,"").map_err(err)?;
                 clear_identity(&ledger)?;
                 return Err("Разрешение Google истекло или отозвано. Войдите в Google снова.".into());

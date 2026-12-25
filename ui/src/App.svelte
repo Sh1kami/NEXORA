@@ -3,7 +3,7 @@
   import { createServiceMonitor, emptyServiceSnapshot } from './service-monitor';
   import { ArrowRight, Check, CircleAlert, CircleUserRound, Minus, PanelLeftClose, PanelLeftOpen, Square, X } from 'lucide-svelte';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-  import { api, message, type Boot, type Workspace } from './api';
+  import { api, message, type Boot, type Workspace, type VexoraAccess } from './api';
   import { entry, reconcile, startFarm, stock, type FormSpec } from './forms';
   import Onboarding from './Onboarding.svelte';
   import Logo from './Logo.svelte';
@@ -49,12 +49,46 @@
   let vexoraStatusKey=$state('vexoraChecking');
   let vexoraController=$state<{requestClose:()=>Promise<boolean>}|undefined>();
   let vexoraOpener:HTMLElement|null=null;
+  let vexoraAllowed=$state(false);
+  let vexoraDeadline=0;
+  let vexoraCheckPending=false;
+  let vexoraAccessGeneration=0;
+  function setVexoraAccess(proof:VexoraAccess){
+    const duration=proof?.remaining_ms;
+    vexoraAllowed=Boolean(navigator.onLine!==false&&w?.cloudActive&&proof?.authorized===true&&Number.isFinite(duration)&&duration>0&&duration<=60_000);
+    vexoraDeadline=vexoraAllowed?performance.now()+duration:0;
+    if(!vexoraAllowed&&vexoraOpen){
+      activeApp='nexora';vexoraOpen=false;vexoraOpener=null;
+      vexoraPhase='checking';vexoraStatusKey='vexoraChecking';
+      // Native revocation already terminates an open or starting core.
+      // Also request close on local sign-out before the next native heartbeat.
+      void api.vexoraStop().catch(()=>{});
+    }
+  }
+  async function checkVexoraAccess(){
+    if(view!=='main')return;
+    if(document.hidden&&!vexoraOpen)return;
+    if(navigator.onLine===false||!w?.cloudActive){
+      vexoraAccessGeneration++;setVexoraAccess({authorized:false,remaining_ms:0});return;
+    }
+    if(vexoraCheckPending)return;
+    vexoraCheckPending=true;
+    const generation=++vexoraAccessGeneration;
+    try{
+      const result=await api.vexoraAccess();
+      if(generation===vexoraAccessGeneration)setVexoraAccess(result);
+    }catch{
+      if(generation===vexoraAccessGeneration)setVexoraAccess({authorized:false,remaining_ms:0});
+    }finally{vexoraCheckPending=false;}
+  }
+
   function switchApplication(next:AppTab,focus=false){
-    if(next==='vexora'&&!vexoraOpen)return;
+    if(next==='vexora'&&(!vexoraOpen||!vexoraAllowed||performance.now()>=vexoraDeadline))return;
     activeApp=next;
     if(focus)void tick().then(()=>document.getElementById('app-tab-'+next)?.focus({preventScroll:true}));
   }
   function openVexora(){
+    if(!vexoraAllowed||performance.now()>=vexoraDeadline){void checkVexoraAccess();return;}
     if(document.querySelector('dialog[open]'))return;
     if(!vexoraOpen){vexoraOpener=document.activeElement instanceof HTMLElement?document.activeElement:null;vexoraOpen=true;}
     switchApplication('vexora',true);
@@ -172,6 +206,7 @@
     try{
       const next=await api.workspace();
       w={...next,advanced:selectedMode??(changingMode?w?.advanced:undefined)??next.advanced};
+      void checkVexoraAccess();
       if(failedRequest){error='';failedRequest=false}
     }catch(cause){failedRequest=true;error=message(cause)}
     finally{
@@ -257,6 +292,9 @@
     let disposed=false;
     function keep(unlisten:UnlistenFn){if(disposed)unlisten();else teardown.push(unlisten)}
     void listen('nexora-refresh',()=>void refresh()).then(keep).catch(()=>{});
+    if(view==='main')void listen<VexoraAccess>('nexora-vexora-access',event=>{
+      vexoraAccessGeneration++;setVexoraAccess(event.payload);
+    }).then(keep).catch(()=>{});
     if(view==='main')void listen<boolean>('nexora-window-state',event=>{
       if(typeof event.payload==='boolean')document.documentElement.dataset.windowMaximized=event.payload?'1':'0';
     }).then(stop=>{
@@ -275,11 +313,15 @@
         w={...w,farm:w.farm.map(item=>item.state==='Running'&&!item.needsConfirmation?{...item,active_seconds:item.active_seconds+1}:item)};
       }
     },1000);
+    const vexoraTicker=view==='main'?setInterval(()=>{
+      if(vexoraAllowed&&performance.now()>=vexoraDeadline)setVexoraAccess({authorized:false,remaining_ms:0});
+    },500):null;
+    const vexoraRefreshTicker=view==='main'?setInterval(()=>void checkVexoraAccess(),15_000):null;
     const sharedTicker=view==='main'?setInterval(()=>void pollShared(),60000):null;
     // Cheap state/expiry heartbeat: native requests stay throttled to two minutes.
     const serviceTicker=view==='main'?setInterval(()=>void checkServices(),30_000):null;
     const autoClose=view==='notice'?setTimeout(()=>api.native('close'),8500):null;
-    return()=>{disposed=true;teardown.forEach(fn=>fn());clearInterval(ticker);if(sharedTicker)clearInterval(sharedTicker);if(serviceTicker)clearInterval(serviceTicker);serviceMonitor.dispose();if(autoClose)clearTimeout(autoClose);clearTimeout(toastTimer)};
+    return()=>{disposed=true;teardown.forEach(fn=>fn());clearInterval(ticker);if(sharedTicker)clearInterval(sharedTicker);if(vexoraTicker)clearInterval(vexoraTicker);if(vexoraRefreshTicker)clearInterval(vexoraRefreshTicker);if(serviceTicker)clearInterval(serviceTicker);serviceMonitor.dispose();if(autoClose)clearTimeout(autoClose);clearTimeout(toastTimer)};
   });
   function notify(text:string){
     clearTimeout(toastTimer);toast=ui(text);toastTimer=setTimeout(()=>toast='',2800);
@@ -393,7 +435,7 @@
     catch(cause){error=message(cause)}
   }
 </script>
-<svelte:window onfocus={()=>{focused=true;if(view==='main')void checkServices()}} onblur={()=>focused=false} ononline={()=>{if(view==='main')serviceMonitor.connectionChanged()}} onoffline={()=>{if(view==='main')serviceMonitor.connectionChanged()}} onpointerdown={mouseHistory} onpointerup={mouseHistory} onkeydown={event=>{if(view==='assistant'&&event.key==='Escape'&&!document.querySelector('dialog[open]'))void api.native('close');}} onauxclick={event=>{if([3,4].includes(event.button))event.preventDefault();}}/>
+<svelte:window onfocus={()=>{focused=true;if(view==='main')void checkServices()}} onblur={()=>focused=false} ononline={()=>{if(view==='main'){serviceMonitor.connectionChanged();void checkVexoraAccess();}}} onoffline={()=>{if(view==='main'){serviceMonitor.connectionChanged();vexoraAccessGeneration++;setVexoraAccess({authorized:false,remaining_ms:0});}}} onpointerdown={mouseHistory} onpointerup={mouseHistory} onkeydown={event=>{if(view==='assistant'&&event.key==='Escape'&&!document.querySelector('dialog[open]'))void api.native('close');}} onauxclick={event=>{if([3,4].includes(event.button))event.preventDefault();}}/>
 <svelte:document onvisibilitychange={()=>{visible=!document.hidden;if(visible){void refresh();void pollShared()}if(view==='main')void checkServices()}}/>
 <LiquidOptics/>
 {#if view==='main'}<PointerGlow/><div class="main-glass-frame" aria-hidden="true"></div>{/if}
@@ -479,7 +521,7 @@
           {#each routeGroups as group (group.title)}
             <div class="nav-group" role="group" aria-label={t(group.id)}>
               <small>{t(group.id)}</small>
-              {#each group.items as route (route.id)}
+              {#each group.items.filter(item=>item.id!=='vexora'||vexoraAllowed) as route (route.id)}
                 {@const routeName=route.id==='assistant'?'NEXORA AI':t(route.id)}
                 {@const hint=friendlyRouteHint(locale,route.id)}
                 <button class:active={route.id===page} aria-current={route.id===page?'page':undefined} aria-label={routeName}
@@ -508,7 +550,7 @@
               {#each moreGroups as group (group.title)}
                 <section class="glass card" class:simple-priority-group={group.id==='simpleEssentials'}>
                   <h2>{t(group.id)}</h2>
-                  {#each group.items as route (route.id)}
+                  {#each group.items.filter(item=>item.id!=='vexora'||vexoraAllowed) as route (route.id)}
                     {@const routeName=route.id==='assistant'?'NEXORA AI':t(route.id)}
                     {@const hint=friendlyRouteHint(locale,route.id)}
                     <button class="more-link friendly-more-link" aria-label={routeName} aria-describedby={hint?'more-hint-'+route.id:undefined}

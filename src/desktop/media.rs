@@ -113,6 +113,8 @@ pub async fn cloud(
             }
             return Ok(status);
         }
+        let _access_hold=matches!(name.as_str(),"disable"|"endpoint"|"restore"|"rotate")
+            .then(||super::vexora::suspend_access(&app));
         let _guard=state.cloud.lock().map_err(err)?;
         let _file=sync_lock(&state.path)?;
         let mut ledger=open(&state.path)?;
@@ -284,6 +286,7 @@ pub async fn storage(app: AppHandle, state: tauri::State<'_, State>, name: Strin
                 if data["confirmed"].as_bool() != Some(true) {
                     return Err("Подтвердите удаление данных".into());
                 }
+                let _access_hold=super::vexora::suspend_access(&app);
                 let _guard = state.cloud.lock().map_err(err)?;
                 let _file = sync_lock(path)?;
                 if name == "delete-account" {
@@ -312,6 +315,7 @@ pub async fn storage(app: AppHandle, state: tauri::State<'_, State>, name: Strin
                 if data["confirmed"].as_bool() != Some(true) {
                     return Err("Подтвердите восстановление".into());
                 }
+                let _access_hold=super::vexora::suspend_access(&app);
                 let _guard = state.cloud.lock().map_err(err)?;
                 let _file = sync_lock(path)?;
                 let backup = if name == "restore" {

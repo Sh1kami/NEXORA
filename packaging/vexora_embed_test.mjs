@@ -72,6 +72,8 @@ try{
         return null;
       }
       if(command==='action'&&args.name==='advanced'){workspace.advanced=args.data.enabled;return null;}
+      // Explicit synthetic server entitlement; native admission tested separately.
+      if(command==='get_vexora_access')return {authorized:true,remaining_ms:59000};
       if(command==='get_vexora_status')return {state:window.fixture.state,detail:null};
       if(command==='start_vexora'){
         const id=++window.fixture.nativeSerial;
@@ -131,14 +133,14 @@ try{
   await openSettings();await page.locator('.simple-account-card').waitFor();
   await page.locator('.simple-account-card button').click();await page.getByRole('main',{name:'Мой профиль',exact:true}).waitFor();
   await openSettings();await page.locator('.simple-account-card').waitFor();
-  assert.equal(await page.getByRole('heading',{name:'Копия профиля в Google Диске'}).count(),0);
+  assert.equal(await page.getByRole('heading',{name:'Облачный профиль'}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Экспорт CSV',exact:true}).count(),0);
   assert.equal(await page.locator('details.appearance-advanced').evaluate(el=>el.open),false);
   await page.getByRole('button',{name:'Расширенный',exact:true}).click();
-  await page.getByRole('heading',{name:'Копия профиля в Google Диске'}).waitFor();
+  await page.getByRole('heading',{name:'Облачный профиль'}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Экспорт CSV',exact:true}).count(),1);
   await page.getByRole('button',{name:'Простой',exact:true}).click();await page.locator('.simple-account-card').waitFor();
-  assert.equal(await page.getByRole('heading',{name:'Копия профиля в Google Диске'}).count(),0);
+  assert.equal(await page.getByRole('heading',{name:'Облачный профиль'}).count(),0);
   await fx.click();await page.waitForFunction(()=>document.documentElement.dataset.fx==='off');
   assert.equal(await page.evaluate(()=>localStorage.getItem('qa-fx')),'0');
   await page.reload();await bottom.waitFor();await page.waitForFunction(()=>document.documentElement.dataset.fx==='off');

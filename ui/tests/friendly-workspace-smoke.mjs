@@ -113,8 +113,7 @@ try{
     const essentials=page.locator('.simple-priority-group .more-link');
     assert.deepEqual((await essentials.evaluateAll(links=>links.map(link=>link.getAttribute('aria-label')))).slice(0,2),['Баланс','История']);
     assert.equal(await page.locator('.friendly-more-link small').count(),await page.locator('.friendly-more-link').count());
-    assert.ok(await page.locator('.more-grid').getByRole('button',{name:'VEXORA',exact:true}).getAttribute('aria-describedby'));
-    await page.locator('.more-grid').getByText('Анализ рынка и виртуальные сделки',{exact:true}).waitFor();
+    assert.equal(await page.locator('.more-grid').getByRole('button',{name:'VEXORA',exact:true}).count(),0,'Local-only profile has no market access');
     await screenshot(page,'friendly-more-navigation');
     await page.locator('.bottom-nav').getByRole('button',{name:'Сегодня',exact:true}).click();await simple.waitFor();
   }
@@ -185,7 +184,7 @@ try{
   const advanced=page.locator('.finance-dashboard');await advanced.waitFor();
   if(process.env.NEXORA_EXPECT_FRIENDLY_NAV==='1'){
     const market=page.locator('.sidebar').getByRole('button',{name:'VEXORA',exact:true});
-    assert.equal(await market.getAttribute('title'),'VEXORA · Анализ рынка и виртуальные сделки');
+    assert.equal(await market.count(),0,'Local-only profile has no market access');
     assert.equal(await page.locator('.sidebar').getByRole('button',{name:'Баланс',exact:true}).getAttribute('aria-label'),'Баланс');
   }
 

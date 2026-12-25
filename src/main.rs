@@ -117,6 +117,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(windows)]
             desktop::farm_capture::start(app.handle().clone(),state.inner().clone());
             desktop::legal::start(app.handle().clone(), state.path.clone());
+            desktop::vexora::start_watchdog(app.handle().clone(),state.inner().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -135,6 +136,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             desktop::media::photo,
             desktop::media::preferences,
             desktop::native::native,
+            desktop::vexora::get_vexora_access,
             desktop::vexora::get_vexora_status,
             desktop::vexora::start_vexora,
             desktop::vexora::stop_vexora,

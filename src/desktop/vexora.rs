@@ -1,5 +1,9 @@
 //! Optional local VEXORA module. No game-client integration, external network
-//! download, arbitrary executable path, or current VIP/paywall restriction.
+//! download, arbitrary executable path, or client-decided payment restriction.
+//! Access requires a current verified server entitlement for the Google profile.
+mod entitlement;
+pub use entitlement::{Access as VexoraAccess,Suspension as AccessSuspension};
+use tauri::Manager;
 use serde::Serialize;
 
 type Result<T> = std::result::Result<T, String>;
@@ -40,35 +44,70 @@ fn trusted_origin(window: &tauri::WebviewWindow) -> Result<String> {
 }
 
 #[tauri::command]
+pub async fn get_vexora_access(window:tauri::WebviewWindow,state:tauri::State<'_,super::State>)->Result<VexoraAccess>{
+    trusted_origin(&window)?;
+    #[cfg(windows)] {
+        let app=window.app_handle().clone();let state=state.inner().clone();
+        super::blocking(move||Ok(entitlement::check(&app,&state))).await
+    }
+    #[cfg(not(windows))] {let _=state;Ok(entitlement::denied())}
+}
+
+#[tauri::command]
 pub async fn get_vexora_status(window: tauri::WebviewWindow) -> Result<Status> {
     trusted_origin(&window)?;
     #[cfg(windows)]
-    { super::blocking(platform::status).await }
+    {
+        if entitlement::current().is_none(){
+            return Ok(Status::new("unavailable",Some("Требуется подтверждённый профиль Google.")));
+        }
+        super::blocking(platform::status).await
+    }
     #[cfg(not(windows))]
     { Ok(Status::new("unavailable", Some("Встроенный VEXORA доступен в Windows"))) }
 }
 
 #[tauri::command]
-pub async fn start_vexora(window: tauri::WebviewWindow) -> Result<Connection> {
+pub async fn start_vexora(window: tauri::WebviewWindow,state:tauri::State<'_,super::State>) -> Result<Connection> {
     let origin = trusted_origin(&window)?;
     #[cfg(windows)]
-    { super::blocking(move || platform::start(origin)).await }
+    {
+        let app=window.app_handle().clone();let state=state.inner().clone();
+        super::blocking(move || {
+            // Always request fresh authority before returning a loopback
+            // capability. The UI's navigation state is not a permission.
+            let ticket=entitlement::authorize(&app,&state,true)?;
+            if !entitlement::activate(ticket){return Err("Доступ к VEXORA истёк".into());}
+            let result=platform::start(origin,ticket);
+            if result.is_err(){entitlement::close();}
+            result
+        }).await
+    }
     #[cfg(not(windows))]
-    { let _ = origin; Err("Встроенный VEXORA доступен в Windows".into()) }
+    { let _ = (origin,state); Err("Встроенный VEXORA доступен в Windows".into()) }
 }
 
 #[tauri::command]
 pub async fn stop_vexora(window: tauri::WebviewWindow) -> Result<Status> {
     trusted_origin(&window)?;
     #[cfg(windows)]
-    { super::blocking(platform::stop).await }
+    { entitlement::close();super::blocking(platform::stop).await }
     #[cfg(not(windows))]
     { Ok(Status::new("unavailable", Some("Встроенный VEXORA доступен в Windows"))) }
 }
 
+pub fn start_watchdog(app:tauri::AppHandle,state:super::State){
+    #[cfg(windows)] entitlement::start_watchdog(app,state);
+    #[cfg(not(windows))] let _=(app,state);
+}
+pub fn suspend_access(app:&tauri::AppHandle)->AccessSuspension{entitlement::suspend(app)}
+pub fn revoke_access(app:&tauri::AppHandle){
+    #[cfg(windows)] entitlement::revoke(app);
+    #[cfg(not(windows))] let _=app;
+}
 pub fn shutdown() {
     #[cfg(windows)]
-    platform::shutdown();
+    {platform::shutdown();entitlement::shutdown();}
 }
 
 /// Require a dynamically bound loopback HTTP origin. Neither a fully
@@ -92,7 +131,8 @@ fn ready_url(raw: &str) -> Result<reqwest::Url> {
 
 #[cfg(windows)]
 mod platform {
-    use super::{ready_url, Connection, Result, Status};
+    use super::{entitlement,ready_url, Connection, Result, Status};
+    use super::entitlement::Ticket;
     use crate::update_paths;
     use reqwest::blocking::Client;
     use serde::Deserialize;
@@ -446,6 +486,10 @@ mod platform {
             checked != 0 && present != 0
         }
 
+        fn abort_access(&self){
+            unsafe {TerminateJobObject(self.job.as_raw_handle(),1);WaitForSingleObject(self.process.as_raw_handle(),2_000);}
+        }
+
         fn stop(&self, stop_file: &Path) {
             let marker = fs::OpenOptions::new().write(true).create_new(true).open(stop_file);
             let wait = if marker.is_ok() || stop_file.is_file() { GRACE_MS } else { 0 };
@@ -466,16 +510,19 @@ mod platform {
         url: Option<String>,
         generation: String,
         parent_origin: String,
+        ticket:Ticket,
     }
 
     impl Session {
-        fn launch(origin: String) -> Result<Self> {
+        fn launch(origin: String,ticket:Ticket) -> Result<Self> {
+            if !entitlement::valid(ticket){return Err("Доступ к VEXORA истёк".into());}
             let directory = SessionDir(private_session()?);
             let path = materialize(&directory.0)?;
             let secret = fresh_token()?;
+            if !entitlement::valid(ticket){return Err("Доступ к VEXORA истёк".into());}
             let child = Child::launch(&path, &directory.0, secret.as_str(), &origin)?;
             let mut result = Self {
-                child, directory, secret, url: None, generation: uuid::Uuid::new_v4().to_string(), parent_origin: origin,
+                child, directory, secret, url: None, generation: uuid::Uuid::new_v4().to_string(), parent_origin: origin,ticket,
             };
             let client = Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_millis(750)).timeout(Duration::from_secs(2))
@@ -483,7 +530,7 @@ mod platform {
             let started = Instant::now();
             let ready_path = result.directory.0.join("ready.json");
             while started.elapsed() < START_TIMEOUT {
-                if stopping() {
+                if stopping()||!entitlement::valid(ticket) {
                     return Err("Запуск VEXORA остановлен".into());
                 }
                 if !result.child.running() {
@@ -516,6 +563,7 @@ mod platform {
         }
 
         fn connection(&self) -> Result<Connection> {
+            if !entitlement::valid(self.ticket){return Err("Доступ к VEXORA истёк".into());}
             Ok(Connection {
                 url: self.url.clone().ok_or("VEXORA ещё запускается")?,
                 token: self.secret.as_str().to_owned(),
@@ -526,7 +574,8 @@ mod platform {
 
     impl Drop for Session {
         fn drop(&mut self) {
-            self.child.stop(&self.directory.0.join("stop"));
+            if entitlement::valid(self.ticket){self.child.stop(&self.directory.0.join("stop"));}
+            else{self.child.abort_access();}
             // Child fields drop before SessionDir cleanup; job close kills any
             // remaining descendant even after wrapper termination.
         }
@@ -556,7 +605,8 @@ mod platform {
         }
     }
 
-    pub fn start(origin: String) -> Result<Connection> {
+    pub fn start(origin: String,ticket:Ticket) -> Result<Connection> {
+        if !entitlement::valid(ticket){return Err("Доступ к VEXORA истёк".into());}
         if BUNDLED.is_empty() {
             return Err("Требуется выпуск NEXORA с проверенным встроенным VEXORA".into());
         }
@@ -566,13 +616,13 @@ mod platform {
             return Err("Запуск VEXORA остановлен".into());
         }
         if let Some(session) = slot.as_ref() {
-            if session.child.running() && session.parent_origin == origin { return session.connection(); }
+            if session.child.running() && session.parent_origin == origin && session.ticket==ticket { return session.connection(); }
         }
         *slot = None;
         *LAST_ERROR.lock().map_err(|_| "Состояние VEXORA недоступно")? = None;
-        match Session::launch(origin) {
+        match Session::launch(origin,ticket) {
             Ok(session) => {
-                if stopping() {
+                if stopping()||!entitlement::valid(ticket) {
                     return Err("Запуск VEXORA остановлен".into());
                 }
                 let response = session.connection()?;
@@ -586,12 +636,53 @@ mod platform {
         }
     }
 
+    pub(super) fn stop_revoked(){
+        if let Ok(mut slot)=ACTIVE.lock(){
+            if slot.as_ref().is_some_and(|v|!entitlement::valid(v.ticket)){*slot=None;}
+        }
+    }
+
     pub fn stop() -> Result<Status> {
         let _stop_guard = StopGuard::new();
         let mut slot = ACTIVE.lock().map_err(|_| "Состояние VEXORA недоступно")?;
         *slot = None;
         *LAST_ERROR.lock().map_err(|_| "Состояние VEXORA недоступно")? = None;
         Ok(base_status())
+    }
+
+
+    #[cfg(test)]
+    #[test]
+    #[ignore="requires exact embedded sidecar and disposable hosted Windows runner"]
+    fn native_entitlement_revokes_test_child(){
+        // Unit-test synthetic lease only, not Google/server proof or a
+        // production bypass. The caller sets all profile roots in RUNNER_TEMP.
+        let root=PathBuf::from(std::env::var_os("RUNNER_TEMP").expect("isolated runner temp"))
+            .canonicalize().unwrap();
+        for key in ["TEMP","TMP","LOCALAPPDATA","APPDATA"]{
+            let path=PathBuf::from(std::env::var_os(key).expect("isolated fixture root")).canonicalize().unwrap();
+            assert!(path.starts_with(&root)&&path!=root,"refuse non-fixture path");
+        }
+        assert!(!BUNDLED.is_empty()&&digest_ok(BUNDLED),"exact embedded fixture required");
+        let ticket=entitlement::admit_fixture();
+        struct Cleanup;
+        impl Drop for Cleanup{fn drop(&mut self){entitlement::revoke_fixture();stop_revoked();}}
+        let _cleanup=Cleanup;
+        let result=start("http://tauri.localhost".into(),ticket);
+        let connection=match result {
+            Ok(c)=>c,
+            Err(e)=>{entitlement::revoke_fixture();stop_revoked();panic!("Synthetic accepted lease launch failed: {e}");}
+        };
+        assert_eq!(status().unwrap().state,"running");
+        // A denied/revoked authority invalidates the live process ticket
+        // and all returned ephemeral capabilities, without any renderer event.
+        entitlement::revoke_fixture();stop_revoked();
+        assert!(ACTIVE.lock().unwrap().is_none());
+        assert!(start("http://tauri.localhost".into(),ticket).is_err());
+        let client=Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(2)).build().unwrap();
+        let url=ready_url(&connection.url).unwrap().join("api/status").unwrap();
+        assert!(client.get(url).bearer_auth(connection.token).send().is_err(),"revoked core still listening");
     }
 
     pub fn shutdown() {

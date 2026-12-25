@@ -200,6 +200,23 @@ try {
   }, 20_000, 'Main WebView2 did not start');
   page.setDefaultTimeout(20_000);
   await page.locator('.shell').waitFor();
+  if (mode === 'entitlement-denied-local') {
+    stage='native denial for offline local-only profile';
+    await page.locator('.sidebar').waitFor();
+    assert.deepEqual(await command('get_vexora_access'),{authorized:false,remaining_ms:0});
+    assert.equal((await command('get_vexora_status')).state,'unavailable');
+    assert.equal(await page.locator('.sidebar').getByRole('button',{name:'VEXORA',exact:true}).count(),0);
+    // Repeated direct IPC attempts must never return a loopback capability.
+    await assert.rejects(command('start_vexora'));
+    await assert.rejects(command('start_vexora'));
+    assert.equal(await page.locator('iframe[title="VEXORA"]').count(),0);
+    assert.equal(await page.locator('.app-tabs').count(),0);
+    assert.equal(readdirSync(temporaryRoot,{withFileTypes:true}).filter(x=>x.isDirectory()&&x.name.startsWith('nexora-vexora-')).length,0);
+    report.localProfileDenied=true;report.directLaunchDenied=true;report.noSidecarMaterialized=true;
+    writeFileSync(reportPath, JSON.stringify(report), 'utf-8');
+    console.log('VEXORA native denial gate passed (no authorized-run claim)');
+    process.exit(0);
+  }
   if (mode === 'lifecycle') {
     stage = 'verify the bundled offline rules are readable in the packaged app';
     const rules = await command('legal',{name:'catalog',data:{}});

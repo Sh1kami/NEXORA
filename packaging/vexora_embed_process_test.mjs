@@ -68,6 +68,8 @@ try{
       if(command==='preferences')return {...prefs};
       if(command==='action'&&args.name==='preference'){prefs[args.data.key]=args.data.value;return null;}
       if(command==='cloud'&&args.name==='status')return {connected:false,enabled:false,status:{pending:0,conflicts:0},conflicts:[],stockRejections:[]};
+      // Explicit synthetic server entitlement; native admission tested separately.
+      if(command==='get_vexora_access')return {authorized:true,remaining_ms:59000};
       if(command==='get_vexora_status')return {state,detail:null};
       if(command==='start_vexora'){state='running';return {url,token,generation:'interop'};}
       if(command==='stop_vexora'){state='idle';return {state,detail:null};}
