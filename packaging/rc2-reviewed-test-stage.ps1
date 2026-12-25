@@ -71,6 +71,12 @@ $attestation=Join-Path $evidence.FullName 'test-attestation.json'
 $originalSha=$env:GITHUB_SHA
 Push-Location $candidate
 try {
+ # Fail fast on the immutable installer package before the expensive full QA.
+ # All subsequent native/browser/Rust checks remain required before freeze.
+ Confirm-ExactHarnesses
+ $installerDiagnostics=Join-Path $evidence.FullName 'installer-desktop-diagnostics.json'
+ python (Join-Path $controller 'packaging/rc2_run_installer_smoke.py') $candidate $dist $installer $installerDiagnostics
+ if ($LASTEXITCODE) { exit $LASTEXITCODE }
  npm --prefix ui ci --no-audit --no-fund
  if ($LASTEXITCODE) { exit $LASTEXITCODE }
  npm --prefix ui run check
@@ -121,10 +127,6 @@ try {
  python packaging/vexora_native_smoke.py (Join-Path $dist 'Nexora.exe') $lifecycle --entitlement-denial-only
  if ($LASTEXITCODE) { exit $LASTEXITCODE }
  python packaging/stable_native_user_smoke.py (Join-Path $dist 'Nexora.exe') $native
- if ($LASTEXITCODE) { exit $LASTEXITCODE }
- Confirm-ExactHarnesses
- $installerDiagnostics=Join-Path $evidence.FullName 'installer-desktop-diagnostics.json'
- python (Join-Path $controller 'packaging/rc2_run_installer_smoke.py') $candidate $dist $installer $installerDiagnostics
  if ($LASTEXITCODE) { exit $LASTEXITCODE }
 } finally {
  $env:GITHUB_SHA=$originalSha

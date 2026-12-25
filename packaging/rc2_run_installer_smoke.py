@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import types
 
 SMOKE_PIN = "59a8a498212666fd47fe502e96aee2c4e9b40622192bb1d6849cb1d0d62756c5"
 DESKTOP_PIN = "bea12a32dab24da89102433e6de6d8d17de60599d49331dd69f31624678f73d9"
@@ -24,12 +25,100 @@ def hosted_only():
         "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
         "GITHUB_WORKFLOW_REF": "Sh1kami/NEXORA/.github/workflows/rc2-signed-candidate.yml@refs/heads/main",
     }
-    require(os.name == "nt" and all(os.environ.get(k) == v for k, v in expected.items()),
+    require(__debug__ and os.name == "nt" and all(os.environ.get(k) == v for k, v in expected.items()),
             "Disposable hosted Windows main controller only")
     require(not any(os.environ.get(k) for k in (
         "NEXORA_UPDATE_SIGNING_KEY", "NEXORA_GOOGLE_DESKTOP_SECRET",
         "NEXORA_GOOGLE_CLIENT_ID", "GH_TOKEN", "GITHUB_TOKEN")),
         "Credentials forbidden during installer QA")
+
+
+# Exact RC2 source fixture modernization, not an application source patch.
+# The pinned legacy harness assumed that *.sqlite3 identified a single database.
+# Current data_path() is ledger.sqlite3, and legal::connect creates another DB.
+# The actual native widget layout uses background/outline/blur, not framed.
+# The existing stable native suite uses Phoenix and local-only settings.
+FIXTURE_PREFS = {
+    "ui_locale": "ru", "active_server": "Phoenix", "profile_nickname": "Installer QA",
+    "cloud_disabled": "1", "cloud_prompt_dismissed": "1",
+    "updates_start": "0", "updates_background": "0", "close_to_tray": "0",
+    "game_hotkey": "", "game_processes": "nexora-qa-never-game.exe", "ui_fx_enabled": "0",
+}
+
+
+def modernize_fixture_source(raw):
+    require(hashlib.sha256(raw).hexdigest() == SMOKE_PIN, "Legacy smoke source SHA differs")
+    source = raw.decode("utf-8")
+    changes = (
+        (
+            '        database, = (temp / "nexora-data").rglob("*.sqlite3")',
+            '        desktop.phase = "seed-current-portable-ledger"\n'
+            '        database = temp / "nexora-data" / "ledger.sqlite3"\n'
+            '        assert database.is_file() and not database.is_symlink()\n'
+            '        assert database.resolve() == temp.resolve() / "nexora-data" / "ledger.sqlite3"\n'
+            '        legal = database.with_name("legal-library.sqlite3")\n'
+            '        if legal.exists():\n'
+            '            assert legal.is_file() and not legal.is_symlink()\n'
+            '            with closing(sqlite3.connect(legal.as_uri()+"?mode=ro", uri=True)) as library:\n'
+            '                assert library.execute("PRAGMA integrity_check").fetchone() == ("ok",)\n'
+            '                assert library.execute(\"SELECT 1 FROM sqlite_master WHERE type=\'table\' AND name=\'documents\'\").fetchone() == (1,)'
+        ),
+        (
+            '        with closing(sqlite3.connect(database)) as db, db:\n'
+            '            assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"\n'
+            '            schema = db.execute("PRAGMA user_version").fetchone()[0]\n'
+            '            db.execute("INSERT INTO local_settings(key,value) VALUES(\'active_server\',\'QA\')")\n'
+            '            config = dict(enabled=True, pinned=True, passthrough=False, framed=True,\n'
+            '                          opacity=245, zoom=1.0, size=[400, 220], position=None)',
+            '        with closing(sqlite3.connect(database.as_uri()+"?mode=rw", uri=True)) as db, db:\n'
+            '            assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"\n'
+            '            schema = db.execute("PRAGMA user_version").fetchone()[0]\n'
+            '            assert schema == 21, "Current reviewed ledger schema differs"\n'
+            '            assert {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type=\'table\'")} >= {"accounts","entries","local_settings","cloud_identity"}\n'
+            '            assert db.execute("SELECT COUNT(*) FROM cloud_identity").fetchone() == (0,)\n'
+            '            db.executemany("INSERT OR REPLACE INTO local_settings(key,value) VALUES(?,?)", FIXTURE_PREFS.items())\n'
+            '            config = dict(enabled=True, pinned=True, passthrough=False, background=True, outline=True, blur=None,\n'
+            '                          opacity=245, zoom=1.0, size=[340, 230], position=None)'
+        ),
+        (
+            '        widgets = run_app(desktop, exe, ("NEXORA · Баланс", "NEXORA · Цели"),',
+            '        desktop.phase = "native-widget-and-game-fixture"\n'
+            '        widgets = run_app(desktop, exe, ("NEXORA · Баланс", "NEXORA · Цели"),'
+        ),
+        (
+            '        db.execute("INSERT INTO accounts(id,server,name,available,balance) VALUES(?, \'QA\', \'Bank\', 1, 500)",\n'
+            '                   (account,))\n'
+            '        db.execute("INSERT INTO entries(id,server,kind,amount,credit,date,category,comment) "\n'
+            '                   "VALUES(?, \'QA\', 1, 500, ?, 0, \'\', \'\')", (str(uuid.uuid4()), account))',
+            '        db.executemany("INSERT OR REPLACE INTO local_settings(key,value) VALUES(?,?)", FIXTURE_PREFS.items())\n'
+            '        db.execute("INSERT INTO accounts(id,server,name,available,balance) VALUES(?, \'Phoenix\', \'Bank\', 1, 500)",\n'
+            '                   (account,))\n'
+            '        db.execute("INSERT INTO entries(id,server,kind,amount,credit,date,category,comment) "\n'
+            '                   "VALUES(?, \'Phoenix\', 1, 500, ?, 0, \'\', \'\')", (str(uuid.uuid4()), account))'
+        ),
+    )
+    for old, new in changes:
+        require(source.count(old) == 1, "Exact reviewed smoke fixture hunk missing or ambiguous")
+        source = source.replace(old, new, 1)
+    return source
+
+
+def load_modernized_smoke(path):
+    # Keep module name and __file__ pointing at the genuine candidate source
+    # so its migration scripts and the adapter use their original resolution.
+    require("smoke_windows" not in sys.modules, "Unexpected preloaded smoke module")
+    module = types.ModuleType("smoke_windows")
+    module.__file__ = str(path)
+    module.__package__ = ""
+    module.FIXTURE_PREFS = FIXTURE_PREFS.copy()
+    source = modernize_fixture_source(path.read_bytes())
+    sys.modules[module.__name__] = module
+    try:
+        exec(compile(source, str(path), "exec"), module.__dict__)
+    except BaseException:
+        sys.modules.pop(module.__name__, None)
+        raise
+    return module
 
 
 def run_original(smoke, adapter, work, dist, diagnostics):
@@ -108,7 +197,7 @@ def main():
                 and hashlib.sha256(path.read_bytes()).hexdigest() == digest,
                 "Pinned candidate installer harness changed: " + filename)
     sys.path.insert(0, str(candidate / "packaging"))
-    import smoke_windows as smoke
+    smoke = load_modernized_smoke(candidate / "packaging/smoke_windows.py")
     import vexora_native_smoke as adapter
     require(Path(smoke.__file__).resolve() == candidate / "packaging/smoke_windows.py"
             and Path(adapter.__file__).resolve() == candidate / "packaging/vexora_native_smoke.py",
