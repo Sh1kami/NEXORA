@@ -754,7 +754,7 @@ def main():
             standalone_dir.mkdir()
             standalone_exe = standalone_dir / ARTIFACT_NAME
             shutil.copy2(standalone_source, standalone_exe)
-            verified_standalone(standalone_exe)
+            verified_standalone(standalone_exe, args.qa_source_proof)
             vexora_database.parent.mkdir(exist_ok=False)
             # Disposable fixture preferences only: close the GUI rather than
             # hiding in the tray. No standalone app settings on the real PC.
