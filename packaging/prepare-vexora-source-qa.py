@@ -128,7 +128,7 @@ def main():
     stage=args.stage.resolve()
     need(not stage.exists(),"Source staging directory must be fresh")
     stage.mkdir(parents=True,exist_ok=False)
-    lock=strict_json(lockpath);locksha=digest(lockpath)
+    lock=strict_json(lockpath);locksha=hashlib.sha256(lockpath.read_bytes().replace(b"\r\n",b"\n")).hexdigest()
     need(locksha==LOCK_SHA,"Dependency lock digest mismatch")
     need(lock["schema"]==1 and lock["vexora_repository"]==REPO
          and lock["vexora_source_commit"]==COMMIT and lock["vexora_source_tree"]==TREE,

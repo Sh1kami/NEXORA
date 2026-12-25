@@ -31,7 +31,12 @@ jobs:
           git diff --exit-code $base HEAD -- packaging/vexora-pin.json
           if ($LASTEXITCODE -ne 0) { throw 'Production VEXORA pin changed' }
           if ((Get-Content ui/package.json -Raw | ConvertFrom-Json).version -cne '1.0.0-rc.2') { throw 'RC2 required' }
-          if ((Get-FileHash packaging/vexora-source-lock.json -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'da963f2489762bc1c2e6eec2459409ff974e9fdb94cc0c89e114a4617e40dba8') { throw 'Source dependency lock changed' }
+          # Git on hosted Windows may check out canonical LF JSON as CRLF.
+          # Normalize only CRLF for the predeclared canonical-byte digest.
+          $raw=[IO.File]::ReadAllBytes((Resolve-Path packaging/vexora-source-lock.json).Path)
+          $text=[Text.UTF8Encoding]::new($false,$true).GetString($raw).Replace("`r`n","`n")
+          $lockHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text))).ToLowerInvariant()
+          if ($lockHash -cne 'da963f2489762bc1c2e6eec2459409ff974e9fdb94cc0c89e114a4617e40dba8') { throw 'Source dependency lock changed' }
       - name: Checkout reviewed VEXORA source at exact commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
