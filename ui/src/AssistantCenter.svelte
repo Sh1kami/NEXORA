@@ -12,6 +12,7 @@
   let {locale,game,compact=false,voiceOnOpen=false}: {locale:Locale;game:boolean;compact?:boolean;voiceOnOpen?:boolean}=$props();
   const t=(key:string)=>tr(locale,key);
   let setup=$state<Setup|null>(null);
+  let setupFailed=$state(false);
   let quota=$state<Quota|null>(null);
   let quotaFailed=$state(false);
   let localSection=$state<HTMLElement>();
@@ -21,7 +22,8 @@
   let model=$state('');
   let answer=$state<Answer|null>(null);
   let history=$state<Turn[]>([]);
-  let autoVoice=$state(localStorage.getItem('nexora-auto-voice')==='1');
+  let voiceDraft=$state(false);
+  let voiceSuggestion=$state('');
   let phase=$state('');
   let sourceArticle=$state<{title:string;section:string;text:string;source:string;server:string}|null>(null);
   let sourceEdition=$state('');
@@ -62,9 +64,17 @@
   function readable(value:string|null|undefined){
     const cleaned=value?.trim();return cleaned&&!['null','none','n/a'].includes(cleaned.toLowerCase())?cleaned:null;
   }
-  function voiceText(text:string){question=Array.from(text).slice(0,1500).join('');if(autoVoice&&canAsk&&!busy&&question.trim().length>=3)void command('ask');}
+  function voiceText(text:string,suggestion?:string|null){
+    question=Array.from(text).slice(0,1500).join('');
+    voiceSuggestion=Array.from(suggestion??'').slice(0,1500).join('');
+    voiceDraft=true; // No reliable per-word confidence is exposed by the local engine.
+  }
+  function applyVoiceSuggestion(){question=voiceSuggestion;voiceSuggestion='';}
+
   async function refresh(){
-    setup=await api.assistant<Setup>('setup');
+    setupFailed=false;
+    try{const next=await api.assistant<Setup>('setup');if(!next||!Array.isArray(next.models))throw new Error(t('aiSetupFailed'));setup=next;}
+    catch(cause){if(!setup)setupFailed=true;throw cause;}
     if(!model)model=setup.saved||setup.recommended||'';
     if(setup.cloud){
       quotaFailed=false;
@@ -76,6 +86,7 @@
     busy=true;error='';phase='';
     try{
       if(name==='ask'){
+        voiceDraft=false;voiceSuggestion='';
         answer=null;
         answer=await api.assistant<Answer>(name,{provider,consent,question,model});
         answer={...answer,answer:readable(answer.answer),guidance:readable(answer.guidance)};
@@ -119,8 +130,9 @@
 {#if compact}<div class="between"><span class="muted">{t('aiAssistantIntro')}</span><button class="text-button" onclick={()=>api.native('navigate',{mode:'assistant'})}>{t('settings')}</button></div>{:else}
 <header class="page-heading"><h1>NEXORA AI</h1><p>{t('aiAssistantIntro')}</p></header>
 <div class="more-grid legal-grid">
-  <section class="glass card" bind:this={localSection} tabindex="-1">
+  <section class="glass card ai-setup-card" bind:this={localSection} tabindex="-1" data-testid="ai-local-setup">
     <h2>{t('local')} · Ollama</h2>
+    <div class="ai-setup-body" aria-busy={!setup&&!setupFailed}>
     {#if setup}
       <p class="muted">RAM {setup.ram} GiB · VRAM {setup.vram??'—'} GiB · CPU {setup.threads}{#if setup.freeGiB!==null} · {t('freeDisk')} {setup.freeGiB} GiB{/if}</p>
       {#if !setup.running}<p class="muted">{t('runtimeSize')}</p>{/if}
@@ -167,10 +179,22 @@
           {:else}<progress aria-label={t(progress.status)}></progress>{/if}
         </div>
       {/if}
+    {:else if setupFailed}
+      <p class="muted" role="status">{t('aiSetupFailed')}</p>
+      <button class="secondary" disabled={busy} onclick={()=>command('refresh')}>{t('refresh')}</button>
+    {:else}
+      <p class="muted" role="status">{t('aiSetupLoading')}</p>
+      <div class="ai-setup-placeholder" aria-hidden="true">
+        <span class="ai-skeleton short"></span><span class="ai-skeleton field"></span>
+        <span class="ai-skeleton"></span><span class="ai-skeleton"></span>
+        <div class="ai-skeleton-buttons"><span></span><span></span><span></span><span></span></div>
+      </div>
     {/if}
+    </div>
   </section>
-  <section class="glass card">
+  <section class="glass card ai-setup-card ai-quota-card" data-testid="ai-quota-setup">
     <h2>{t('quota')}</h2>
+    <div class="ai-setup-body" aria-busy={!setup&&!setupFailed||!!setup?.cloud&&!quota&&!quotaFailed}>
     {#if quota}
       <p>{t('quotaTotal')} · {quota.limit.toLocaleString(locale)}</p>
       {#if quota.used!==undefined}<p>{t('quotaUsed')} · {quota.used.toLocaleString(locale)}</p>{/if}
@@ -180,9 +204,10 @@
       <p>{new Intl.NumberFormat(locale,{style:'percent',maximumFractionDigits:1}).format((quota.limit-quota.remaining)/quota.limit)}</p>
       <p class="muted">{t('quotaReset')} · {new Date(quota.resetsAt).toLocaleString(locale,{dateStyle:'short',timeStyle:'short'})}</p>
       <p role="status">{t(quota.available!==true?'quotaUnavailable':quota.remaining<quota.cost?'quotaExhausted':'quotaReady')}</p>
-    {:else}<p class="muted">{setup?.cloud&&!quotaFailed?t('loading'):t('quotaUnavailable')}</p>{/if}
+    {:else}<p class="muted">{(!setup&&!setupFailed||setup?.cloud&&!quotaFailed)?t('loading'):t('quotaUnavailable')}</p>{/if}
     <p class="muted">{t('freeProject')}</p>
     <button class="secondary" onclick={()=>{localSection?.scrollIntoView({block:'start'});localSection?.focus({preventScroll:true})}}>{t('downloadAssistant')}</button>
+    </div>
   </section>
 </div>
 {/if}
@@ -197,9 +222,16 @@
   {#if setup?.cloud&&!setup.cloudAuthenticated}<p class="muted">{t('aiGoogleRequired')}</p>{/if}
   {#if setup&&provider==='local'&&!selected?.installed&&!offlineLookup}<p class="muted">{t('aiModelRequired')}</p>{/if}
   {#if provider==='local'&&game&&!gameAllowsAnswer&&!offlineLookup}<div class="notice"><p>{t('aiGamePaused')}</p><button type="button" class="secondary" disabled={busy} onclick={()=>command('load_options',{allowGame:true})}>{t('aiPermitSelected')}</button></div>{/if}
-  <label>{t('ask')}<textarea bind:value={question} placeholder={t('aiQuestionExample')} minlength="3" maxlength="1500" required></textarea></label>
+  <label>{t('ask')}<textarea bind:value={question} oninput={()=>voiceSuggestion=''} placeholder={t('aiQuestionExample')} minlength="3" maxlength="1500" required></textarea></label>
   <VoiceInput {locale} {game} disabled={busy} autoStart={voiceOnOpen} onBusy={value=>voiceBusy=value} onText={voiceText}/>
-  <label class="switch-row"><span>{t('voiceAutoSend')}</span><input type="checkbox" role="switch" bind:checked={autoVoice} onchange={()=>localStorage.setItem('nexora-auto-voice',autoVoice?'1':'0')}/></label>
+  {#if voiceDraft}
+    <p class="muted" role="status">{t('voiceReview')}</p>
+    {#if voiceSuggestion}
+      <div class="notice voice-suggestion"><strong>{t('voiceSuggestion')}</strong><p>{voiceSuggestion}</p>
+        <button type="button" class="secondary" disabled={busy||voiceBusy} onclick={applyVoiceSuggestion}>{t('voiceApplySuggestion')}</button>
+      </div>
+    {/if}
+  {/if}
   {#if provider==='cloud'}<label class="switch-row ai-consent"><span>{t('consent')}</span><input type="checkbox" role="switch" bind:checked={consent}/></label>{/if}
   <button class="primary" disabled={busy||voiceBusy||!canAsk}>{busy?t('loading'):t('ask')}</button>
   {#if busy&&phase}<p class="muted" role="status">{t(phase)}</p>{/if}
@@ -237,3 +269,21 @@
   <h2>{t('aiDeleteModel')}?</h2><p>{model} · {t('aiDeleteModelConfirm')}</p>
   <div class="dialog-actions"><button class="secondary" disabled={busy} onclick={()=>deleteDialog?.close()}>{t('cancel')}</button><button class="danger" disabled={busy} onclick={()=>command('delete_model')}>{t('aiDeleteModel')}</button></div>
 </dialog>
+
+<style>
+  /* Keep the question composer anchored when the native setup and quota arrive.
+     The model controls can scroll if extra diagnostics or long translations are shown. */
+  .ai-setup-card{height:34rem;display:flex;flex-direction:column;min-width:0}
+  .ai-setup-card>h2{flex:none}
+  .ai-setup-body{min-width:0;min-height:0;flex:1;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-gutter:stable;padding:0 4px 4px 1px;overflow-wrap:anywhere}
+  .ai-setup-body :global(select){max-width:100%;min-width:0}
+  .ai-setup-body :global(button){max-width:100%;white-space:normal}
+  .voice-suggestion p{overflow-wrap:anywhere}
+  .ai-setup-placeholder{display:grid;gap:12px;margin-top:16px}
+  .ai-skeleton,.ai-skeleton-buttons span{display:block;background:var(--surface-raised);border:1px solid var(--line);height:1.35rem;border-radius:8px;width:72%}
+  .ai-skeleton.short{width:36%}
+  .ai-skeleton.field{height:2.55rem;width:100%}
+  .ai-skeleton-buttons{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .ai-skeleton-buttons span{height:2.4rem;width:100%}
+  @media(max-width:765px){.ai-setup-card{height:32rem}.ai-quota-card{height:25rem}}
+</style>

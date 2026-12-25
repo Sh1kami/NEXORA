@@ -58,7 +58,8 @@ async function fixture(page,locale='ru',activeFarm=false,advanced=false){
         if(name==='analytics')return {days:workspace.days,categories:[]};
         if(name==='entry'){
           const delta=Number(String(data.amount).replace(/\s/g,''))*(data.type==='expense'?-1:1);
-          workspace.accounts.find(a=>a.id===data.account).balance=String(Number(workspace.accounts.find(a=>a.id===data.account).balance)+delta);
+          const posting=workspace.accounts.find(a=>a.id===(data.unified?'bank':data.account));
+          posting.balance=String(Number(posting.balance)+delta);
           workspace.available=String(Number(workspace.available)+delta);workspace.capital=String(Number(workspace.capital)+delta);
           return null;
         }
@@ -110,7 +111,7 @@ try{
   if(process.env.NEXORA_EXPECT_FRIENDLY_NAV==='1'){
     await page.locator('.bottom-nav').getByRole('button',{name:'Ещё',exact:true}).click();
     const essentials=page.locator('.simple-priority-group .more-link');
-    assert.deepEqual((await essentials.evaluateAll(links=>links.map(link=>link.getAttribute('aria-label')))).slice(0,2),['Счета','История']);
+    assert.deepEqual((await essentials.evaluateAll(links=>links.map(link=>link.getAttribute('aria-label')))).slice(0,2),['Баланс','История']);
     assert.equal(await page.locator('.friendly-more-link small').count(),await page.locator('.friendly-more-link').count());
     assert.ok(await page.locator('.more-grid').getByRole('button',{name:'VEXORA',exact:true}).getAttribute('aria-describedby'));
     await page.locator('.more-grid').getByText('Анализ рынка и виртуальные сделки',{exact:true}).waitFor();
@@ -128,11 +129,12 @@ try{
   // New captions open the exact pre-existing form/payload; cancel never
   // writes a transaction, submitting writes exactly one synthetic record.
   await button(simple,'Записать доход').click();await dialog(page).getByRole('heading',{name:'Новый доход'}).waitFor();
+  assert.equal(await dialog(page).getByLabel('Счёт',{exact:true}).count(),0);
   await dialog(page).getByLabel('Сумма, $').fill('500');await dialog(page).getByRole('button',{name:'Записать',exact:true}).click();
   await dialog(page).waitFor({state:'hidden'});
   assert.equal(await page.evaluate(()=>window.fixture.actions.filter(a=>a.name==='entry').length),1);
   const recorded=await page.evaluate(()=>window.fixture.actions.find(a=>a.name==='entry').data);
-  assert.equal(recorded.type,'income');assert.equal(recorded.account,'cash');assert.equal(recorded.amount,'500');
+  assert.equal(recorded.type,'income');assert.equal(recorded.account,undefined);assert.equal(recorded.unified,true);assert.equal(recorded.amount,'500');
   await button(simple,'Записать расход').click();await dialog(page).getByRole('heading',{name:'Быстрый расход'}).waitFor();await cancel(page);
   await button(simple,'Записать покупку').click();await dialog(page).getByRole('heading',{name:'Новая покупка'}).waitFor();
   await dialog(page).getByLabel('Название товара').fill('Товар QA');
@@ -141,20 +143,20 @@ try{
   await button(simple,'Записать продажу').waitFor();
   assert.equal(await button(simple,'Записать продажу').isEnabled(),true);
   const purchase=await page.evaluate(()=>window.fixture.actions.find(a=>a.name==='stock-buy').data);
-  assert.equal(purchase.title,'Товар QA');assert.equal(purchase.amount.replace(/\s/g,''),'1000');assert.equal(purchase.units,'2');
+  assert.equal(purchase.title,'Товар QA');assert.equal(purchase.amount.replace(/\s/g,''),'1000');assert.equal(purchase.units,'2');assert.equal(purchase.account,undefined);assert.equal(purchase.unified,true);
   await button(simple,'Записать продажу').click();await dialog(page).getByRole('heading',{name:'Новая продажа'}).waitFor();await cancel(page);
-  // Direct balance navigation, transparent archive constraint and forms.
-  await button(simple,'Мои счета').click();await page.getByRole('heading',{name:'Счета',exact:true}).waitFor();
-  await button(page,'Добавить счёт').waitFor();
-  await button(page,'Записать перевод между счетами').waitFor();
-  const cash=page.locator('.account-card').filter({hasText:'Наличные'});
-  await button(cash,'Сверить баланс').click();await dialog(page).getByRole('heading',{name:'Сверить баланс'}).waitFor();await cancel(page);
-  await cash.getByRole('button',{name:/Ещё.*Действия счёта/}).click();
+  // One total, no new account/deposit or payment destination controls.
+  await button(simple,'Баланс').click();await page.getByRole('heading',{name:'Баланс',exact:true}).waitFor();
+  for(const caption of ['Добавить счёт','Записать перевод между счетами','Добавить вклад','Исторические счета'])
+    assert.equal(await button(page,caption).count(),0);
+  await button(page,'Сверить баланс').click();await dialog(page).getByRole('heading',{name:'Сверить баланс'}).waitFor();
+  assert.equal(await dialog(page).getByLabel('Счёт',{exact:true}).count(),0);
+  await dialog(page).getByLabel('Фактический баланс, $').fill('30500');
+  await dialog(page).getByRole('button',{name:'Подтвердить',exact:true}).click();
+  await dialog(page).waitFor({state:'hidden'});
+  const reconciliation=await page.evaluate(()=>window.fixture.actions.find(a=>a.name==='reconcile-total').data);
+  assert.equal(reconciliation.expected.replace(/\s/g,''),'30500');assert.equal(reconciliation.actual.replace(/\s/g,''),'30500');
   const menu=page.locator('.row-menu-popover:popover-open');
-  await button(menu,'Ввести начальный баланс').waitFor();
-  assert.equal(await button(menu,'Переместить в архив').isDisabled(),true);
-  assert.equal(await button(menu,'Переместить в архив').getAttribute('title'),'Для архивации остаток должен быть нулевым');
-  await page.keyboard.press('Escape');
   await screenshot(page,'simple-accounts');
   await page.locator('.bottom-nav').getByRole('button',{name:'Сегодня',exact:true}).click();await simple.waitFor();
   await button(simple,'Все цели').click();await page.getByRole('heading',{name:'Цели',exact:true}).waitFor();
@@ -184,13 +186,13 @@ try{
   if(process.env.NEXORA_EXPECT_FRIENDLY_NAV==='1'){
     const market=page.locator('.sidebar').getByRole('button',{name:'VEXORA',exact:true});
     assert.equal(await market.getAttribute('title'),'VEXORA · Анализ рынка и виртуальные сделки');
-    assert.equal(await page.locator('.sidebar').getByRole('button',{name:'Счета',exact:true}).getAttribute('aria-label'),'Счета');
+    assert.equal(await page.locator('.sidebar').getByRole('button',{name:'Баланс',exact:true}).getAttribute('aria-label'),'Баланс');
   }
 
   await button(advanced,'Записать доход').waitFor();await button(advanced,'Записать расход').waitFor();
-  await advanced.getByText('Все активные счета',{exact:true}).waitFor();
-  await advanced.getByText('Можно тратить',{exact:true}).waitFor();
-  for(const caption of ['К сделкам','К фарму','Все счета','Все цели','Вся история'])await button(advanced,caption).waitFor();
+  await advanced.getByText('Общий баланс',{exact:true}).waitFor();
+  assert.equal(await advanced.getByText('Все активные счета',{exact:true}).count(),0);
+  for(const caption of ['К сделкам','К фарму','Сверить баланс','Все цели','Вся история'])await button(advanced,caption).waitFor();
   await screenshot(page,'advanced-overview');
   await button(advanced,'К сделкам').click();await page.getByRole('heading',{name:'Перекуп',exact:true}).waitFor();
   await button(page,'Записать покупку').waitFor();

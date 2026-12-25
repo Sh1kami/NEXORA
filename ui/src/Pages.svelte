@@ -288,33 +288,23 @@
     </article>
   {:else}<p class="muted">{ui("Завершённые сессии появятся здесь.")}</p>{/each}
 {:else if page==='accounts'}
-  {@render heading(ui("Счета"),ui("Все деньги в одном месте."))}
-  <div class="actions page-actions"><button class="primary" onclick={()=>open(forms.createAccount())}><Plus size={17} aria-hidden="true"/> {f('addAccount')}</button>
-    <button class="secondary" onclick={()=>open(forms.entry(w,'transfer'))}><ArrowLeftRight size={17} aria-hidden="true"/> {f('transfer')}</button>
-    <button class="secondary" onclick={()=>open(forms.depositAdd())}>{f('addDeposit')}</button></div>
-  <div class="account-grid">
-    {#each w.accounts as item (item.id)}
-      <article class="glass card account-card"><p class="muted"><Wallet size={16}/> {item.name}</p><strong>{money(item.balance)}</strong>
-        <div class="actions"><button class="secondary" title={f('balanceCheckHint')} onclick={()=>open(forms.reconcile(w,item))}>{f('checkBalance')}</button>
-          <RowMenu {locale} label={ui("Действия счёта")}>
-            <button onclick={()=>open(forms.createAccount(item))}>{f('editAccount')}</button><button onclick={()=>{const operation=forms.entry(w,'opening');operation.values={...operation.values,account:item.id};open(operation)}}>{f('openingBalance')}</button>
-            <button disabled={amount(item.balance)!==0n} title={amount(item.balance)!==0n?f('archiveAccountBlocked'):f('archiveAccount')} onclick={()=>run('account-archive',{id:item.id,enabled:true})}>{f('archiveAccount')}</button>
-          </RowMenu>
-        </div></article>
-    {:else}{@render empty(Wallet,f('noAccountsTitle'),f('noAccountsHint'),f('addAccount'),()=>open(forms.createAccount()))}{/each}
-  </div>
-  <div class="actions"><button class="text-button" aria-pressed={archive} onclick={()=>archive=!archive}>{archive?ui("Скрыть архив"):ui("Архив счетов")}</button></div>
-  {#if archive}{#each w.archived as item}<article class="glass list-row"><strong class="item-body">{item.name}</strong><button class="secondary" onclick={()=>run('account-archive',{id:item.id,enabled:false})}>{ui("Восстановить")}</button></article>{:else}<p class="muted">{ui("Архив пуст.")}</p>{/each}{/if}
-  {#each w.deposits as item}
-    <article class="glass list-row tall"><div class="item-body"><h3>{item.name}</h3><p class="muted">{ui("Вклад ·")} {item.terms.rate_bps/100}{ui("% за")} {item.terms.period_days} {ui("дн.")}</p></div>
-      <strong>{money(item.balance)}</strong>
-      {#if item.account in forecast}<small class="positive">{ui("Прогноз")} {money(forecast[item.account])}</small>{/if}
-      <div class="row-actions"><button class="secondary" onclick={()=>open(forms.depositEntry(w,item.account,'in'))}>{f('depositIn')}</button><button class="secondary" onclick={()=>open(forms.depositEntry(w,item.account,'out'))}>{f('depositOut')}</button><button class="secondary" onclick={()=>open(forms.depositEntry(w,item.account,'interest'))}>{f('depositInterest')}</button>
-        <button class="secondary" onclick={()=>checkForecast(item.account,30)}>{ui("Прогноз на 30 дней")}</button></div>
-    </article>
-  {/each}
+  {@render heading(ui("Баланс"),ui("Все деньги в одном месте."))}
+  <article class="glass card account-card"><p class="muted">{ui("Общий баланс")}</p><strong>{money(w.available)}</strong>
+    <div class="actions"><button class="primary" onclick={()=>open(forms.reconcile(w))}>{f('checkBalance')}</button>
+      <button class="secondary" onclick={()=>open(forms.entry(w,'income'))}>{f('recordIncome')}</button>
+      <button class="secondary" onclick={()=>open(forms.entry(w,'expense'))}>{f('recordExpense')}</button>
+    </div>
+  </article>
+  {#if w.advanced&&(w.accounts.length||w.archived.length)}
+    <details class="glass card disclosure"><summary>{ui("Исторические счета")}</summary>
+      <p class="muted">{ui("Старые записи сохранены. Внутренние остатки больше не соответствуют отдельным кошелькам в игре.")}</p>
+      {#each [...w.accounts,...w.archived] as item (item.id)}
+        <div class="between row-detail"><span>{item.name}{#if !item.available} · {ui("В капитале")}{/if}</span><strong>{money(item.balance)}</strong></div>
+      {/each}
+    </details>
+  {/if}
 {:else if page==='history'||page==='income'||page==='expense'}
-  {@render heading(page==='history'?ui("История"):page==='income'?ui("Доходы"):ui("Расходы"),ui("Операции, счета и изменения баланса."))}
+  {@render heading(page==='history'?ui("История"):page==='income'?ui("Доходы"):ui("Расходы"),ui("Операции и изменения баланса."))}
   <div class="actions page-actions">
     {#if page==='history'}<button class="secondary" onclick={()=>open(forms.entry(w,'expense'))}>{f('recordExpense')}</button>{/if}
     <button class="primary" onclick={()=>open(forms.entry(w,page==='expense'?'expense':'income'))}><Plus size={17}/>{f(page==='expense'?'recordExpense':'recordIncome')}</button>
@@ -339,7 +329,7 @@
       <article class="glass list-row">
         <span class="entry-icon" class:positive={incoming} class:negative={outgoing}>{#if incoming}<ArrowDownLeft size={19}/>{:else if outgoing}<ArrowUpRight size={19}/>{:else}<ArrowLeftRight size={17}/>{/if}</span>
         <div class="item-body"><h3>{row.comment||row.category||ui(kinds[row.kind])||ui("Операция")}</h3>
-          <p class="muted">{ui(kinds[row.kind])}{row.debit||row.credit?' · '+[row.debit,row.credit].filter(Boolean).join(' → '):''} · {date(row.date)}</p></div>
+          <p class="muted">{ui(kinds[row.kind])}{[6,7,8].includes(row.kind)&&(row.debit||row.credit)?' · '+[row.debit,row.credit].filter(Boolean).join(' → '):''} · {date(row.date)}</p></div>
         <strong class:negative={outgoing} class:positive={incoming}>{outgoing?'−':incoming?'+':''}{money(row.amount)}</strong>
         {#if [1,2,3,6,10].includes(row.kind)}
           <RowMenu {locale} label={ui("Действия операции")}>

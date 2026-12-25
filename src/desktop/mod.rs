@@ -55,6 +55,7 @@ pub fn project_link(page: &str, job: Option<String>) -> Result<()> {
         return assistant::open_browser(url.as_str());
     }
     let link = match page {
+        "website" => "https://sh1kami.github.io/NEXORA/",
         "project" => "https://github.com/Sh1kami/NEXORA",
         "developer" => "https://github.com/Sh1kami",
         "changes" => "https://github.com/Sh1kami/NEXORA/releases",

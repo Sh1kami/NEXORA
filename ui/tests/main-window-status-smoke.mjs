@@ -37,6 +37,9 @@ try{
       farm:[],assets:[],days:[],achievements:[],game:false,advanced:false,templates:[],cloudActive:false,lastReconciliation:null,lastAccount:'cash'};
     const prefs={ui_experimental_glass:'1',ui_effects:'balanced',ui_window_opacity:'100',ui_glass_system_blur:'0',ui_glass_blur:'65',ui_fx_enabled:'1',ui_star_dismissed:'1',ui_reduced_motion:'1'};
     if(params.has('testDefaults')||startup){delete prefs.ui_window_opacity;delete prefs.ui_glass_system_blur;}
+    if(params.has('oldTheme'))Object.assign(prefs,{ui_theme:'graphite',ui_window_opacity:'65',ui_glass_system_blur:'0',ui_neon:'1',ui_neon_animation:'1'});
+    if(params.get('view')==='widget')Object.assign(prefs,{ui_theme:'ocean',ui_neon:'1',ui_neon_animation:'1',ui_reduced_motion:'0',widgets_layout:JSON.stringify([{zoom:Number(params.get('zoom')),opacity:244,background:!params.has('outline'),outline:params.has('outline'),blur:0}])});
+
     if(startup&&params.has('optout'))prefs.ui_glass_system_blur='0';
     const callbacks=new Map(),listeners=new Map();let next=1;
     const state=window.fixture={workspace,prefs,serverSelected:!startup,locale:params.has('language')?null:'ru',workspaceCalls:[],preferenceCalls:0,serviceCalls:[],nativeCalls:[],health:{storage:true,ai:true},hold:false,release:null,online:true,maximized:false};
@@ -94,7 +97,7 @@ try{
   await page.goto(origin+'/');await page.locator('.simple-dashboard').waitFor();
   await page.locator('.nexora-workspace .lg-host .lg-view').first().waitFor();
   await page.waitForFunction(()=>Array.from(document.querySelectorAll('feDisplacementMap')).some(node=>Number(node.getAttribute('scale'))!==0));
-  async function assertPerimeterPixels(target,name){
+  async function assertPerimeterPixels(target,name,opacity=85){
     // Sample the real Chromium PNG, not only computed opacity. Temporarily
     // hide inner content/title buttons; the actual client canvas, clip,
     // titlebar and appearance all remain unchanged. Native composition is
@@ -118,7 +121,7 @@ try{
         }),titleSeam:[at(Math.floor(w/2),Math.round(40*scale)),at(Math.floor(w/2),Math.round(44*scale))]};
       },png.toString('base64'));
       assert.ok(result.corners.every(alpha=>alpha<=4),JSON.stringify(result));
-      assert.ok(result.edges.every(({alpha,delta})=>delta<=4&&alpha>=214&&alpha<=224),JSON.stringify(result));
+      assert.ok(result.edges.every(({alpha,delta})=>delta<=4&&Math.abs(alpha-opacity*2.55)<=5),JSON.stringify(result));
       assert.ok(result.titleSeam[0].every((value,i)=>Math.abs(value-result.titleSeam[1][i])<=4),JSON.stringify(result));
     }finally{await hide.evaluate(node=>node.remove());}
   }
@@ -230,6 +233,57 @@ try{
     assert.equal(await page.locator('details.appearance-advanced').evaluate(node=>node.open),false);
   }
   if(!baseline){
+    // Retained visual preferences from an upgraded installation: no reset,
+    // even at a non-default opacity, theme, neon and explicit native opt-out.
+    await page.goto(origin+'/?oldTheme=1');await page.locator('.simple-dashboard').waitFor();
+    await page.waitForFunction(()=>document.documentElement.dataset.theme==='graphite'&&document.documentElement.dataset.neon==='on'&&document.documentElement.style.getPropertyValue('--window-alpha')==='0.65');
+    assert.equal(await page.locator('.title-drag .nexora-brand-mark').count(),1,'Exactly one authored DOM title logo');
+    assert.deepEqual(await page.locator('.titlebar').evaluate(el=>[getComputedStyle(el).backgroundColor,getComputedStyle(el,'::after').content]),['rgba(0, 0, 0, 0)','none']);
+    await assertPerimeterPixels(page,'persisted-graphite-perimeter',65);
+    assert.equal(await page.evaluate(()=>window.fixture.nativeCalls.some(c=>c.name==='backdrop-radius'&&c.data.strength>0)),false);
+    await page.getByRole('button',{name:'Расширенный',exact:true}).click();await page.locator('.finance-dashboard').waitFor();
+    await assertPerimeterPixels(page,'persisted-graphite-advanced-perimeter',65);
+    // Widget ring must follow a fixed 22 DIP native frame, despite zooming
+    // the widget contents. Verify raster and actual CSS geometry at multiple
+    // scales, including the old 1.6 (35.2 DIP) regression.
+    for(const zoom of [.8,1,1.3,1.6]){
+      const widgetPage=await browser.newPage({viewport:{width:Math.round(340*zoom),height:Math.round(180*zoom)},deviceScaleFactor:1,reducedMotion:'no-preference'});
+      widgetPage.on('pageerror',e=>errors.push(e.message));
+      await widgetPage.route('**/*',route=>route.request().url().startsWith(origin+'/')||route.request().url().startsWith('data:')?route.continue():route.abort());
+      await widgetPage.addInitScript(fixtureInit);
+      try{
+        for(const outline of [false,true]){
+          await widgetPage.goto(origin+'/?view=widget&widget=balance&zoom='+zoom+(outline?'&outline=1':''));
+          const panel=widgetPage.locator('.widget-overlay');await panel.waitFor();
+          await widgetPage.waitForFunction(({zoom,outline})=>{
+            const el=document.querySelector('.widget-overlay');return !!el&&Math.abs(new DOMMatrixReadOnly(getComputedStyle(el).transform).a-zoom)<.001&&el.classList.contains('widget-outline-only')===outline&&document.documentElement.dataset.neon==='on';
+          },{zoom,outline});
+          const geom=await panel.evaluate(el=>{
+            const style=getComputedStyle(el),before=getComputedStyle(el,'::before'),after=getComputedStyle(el,'::after');
+            const scale=new DOMMatrixReadOnly(style.transform).a;
+            return {outer:parseFloat(style.borderTopLeftRadius)*scale,root:parseFloat(getComputedStyle(document.querySelector('#app')).borderTopLeftRadius),inner:(parseFloat(before.borderTopLeftRadius)+parseFloat(style.borderTopWidth))*scale,outline:style.outlineStyle,ring:before.content,ringShadow:before.boxShadow,animated:after.content,animatedRadius:(parseFloat(after.borderTopLeftRadius)+parseFloat(style.borderTopWidth))*scale};
+          });
+          assert.ok(Math.abs(geom.outer-22)<.05&&Math.abs(geom.root-22)<.05&&Math.abs(geom.inner-22)<.05&&geom.outline==='none'&&geom.ring!=='none'&&geom.ringShadow!=='none',JSON.stringify(geom));
+          if(!outline)assert.ok(geom.animated!=='none'&&Math.abs(geom.animatedRadius-22)<.05,JSON.stringify(geom));
+          if(outline){
+            const hide=await widgetPage.addStyleTag({content:'.widget-overlay>*{visibility:hidden!important}'});
+            try{
+              const png=await widgetPage.screenshot({path:join(out,'widget-outline-'+zoom+'.png'),omitBackground:true,animations:'disabled'});
+              const pixels=await widgetPage.evaluate(async data=>{
+                const image=new Image();image.src='data:image/png;base64,'+data;await image.decode();
+                const c=document.createElement('canvas');c.width=image.width;c.height=image.height;
+                const g=c.getContext('2d');g.drawImage(image,0,0);const w=c.width,h=c.height;
+                const a=(x,y)=>g.getImageData(x,y,1,1).data[3];
+                const edge=[1,2,3,4,5,6].map(d=>[a(w>>1,d),a(d,h>>1),a(w-1-d,h>>1),a(w>>1,h-1-d)]);
+                const arc=[6,7,8,9,10].map(d=>[a(d,d),a(w-1-d,d),a(d,h-1-d),a(w-1-d,h-1-d)]);
+                return {outside:[a(2,2),a(w-3,2),a(2,h-3),a(w-3,h-3)],center:a(w>>1,h>>1),ring:[0,1,2,3].map(i=>Math.max(...edge.map(x=>x[i]))),curve:[0,1,2,3].map(i=>Math.max(...arc.map(x=>x[i])))};
+              },png.toString('base64'));
+              assert.ok(pixels.outside.every(a=>a<=4)&&pixels.center===0&&pixels.ring.every(a=>a>35)&&pixels.curve.every(a=>a>35),JSON.stringify({zoom,...pixels}));
+            }finally{await hide.evaluate(node=>node.remove());}
+          }else await widgetPage.screenshot({path:join(out,'widget-neon-'+zoom+'.png'),omitBackground:true,animations:'disabled'});
+        }
+      }finally{await widgetPage.close();}
+    }
     // A genuinely first-run DB has neither a locale nor an active server.
     // Visibility and backend refresh broadcasts are legal before onboarding,
     // but the server-bound workspace command would reject there in Rust.

@@ -90,6 +90,17 @@ def db_proof(db, mode, account=None):
         elif mode == "fresh":
             assert conn.execute("SELECT SUM(balance) FROM accounts WHERE server='Phoenix'").fetchone() == (243500,)
             assert conn.execute("SELECT COUNT(*) FROM entries WHERE kind IN (2,3)").fetchone() == (2,)
+            # The hosted native case creates a legacy transfer purely as a
+            # split-wallet fixture; unified posting must not re-write it.
+            wallets = dict(conn.execute("SELECT name,balance FROM accounts WHERE server='Phoenix' AND archived=0 AND available=1"))
+            assert wallets == {"Банк": -5500, "Наличные": 249000}
+            assert conn.execute("SELECT COUNT(*) FROM entries WHERE server='Phoenix' AND voided=0").fetchone() == (3,)
+            assert conn.execute("""SELECT d.name,c.name,e.amount FROM entries e
+                JOIN accounts d ON d.id=e.debit JOIN accounts c ON c.id=e.credit
+                WHERE e.kind=6 AND e.voided=0 AND e.server='Phoenix'""").fetchall() == [("Банк","Наличные",249000)]
+            assert conn.execute("""SELECT a.name,e.amount FROM entries e JOIN accounts a ON a.id=e.debit
+                WHERE e.kind=3 AND e.voided=0 AND e.server='Phoenix'""").fetchall() == [("Банк",6500)]
+            assert conn.execute("SELECT COUNT(*) FROM reconciliations WHERE server='Phoenix' AND difference='0'").fetchone() == (2,)
             # The explicit user-selected desktop opacity/blur survives the
             # real WebView2 reload and native process close.
             stored = dict(conn.execute("SELECT key,value FROM local_settings"))
@@ -234,6 +245,9 @@ def main():
                         # region at the actual monitor DPI, not just CSS or
                         # a screenshot. Restored straight resize edges must
                         # remain inside the region, all four corners outside.
+                        smoke.assert_main_rounded(hwnd)
+                        smoke.assert_main_caption_rejection(hwnd)
+                        smoke.assert_main_caption_max_restore(hwnd)
                         smoke.assert_main_rounded(hwnd)
                         desktop.phase="fresh-composition"
                         result["visualComposition"]=verify_main_surface(

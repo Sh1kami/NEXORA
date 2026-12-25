@@ -119,11 +119,11 @@
 
 <dialog bind:this={dialog} class="dialog glass" onpaste={pasteIntoForm} onclose={onClose} oncancel={(event)=>{if(busy) event.preventDefault()}}>
   <form onsubmit={submit}>
-    <header class="dialog-header"><div><h2>{t(spec.title)}</h2>{#if spec.description}<p>{spec.name==='reconcile'||(spec.fields.length===0&&['entry-edit','farm-state'].includes(spec.name))?t(spec.description):spec.description}</p>{/if}</div>
+    <header class="dialog-header"><div><h2>{t(spec.title)}</h2>{#if spec.description}<p>{['reconcile','reconcile-total'].includes(spec.name)||(spec.fields.length===0&&['entry-edit','farm-state'].includes(spec.name))?t(spec.description):spec.description}</p>{/if}</div>
       <button type="button" class="icon-button" aria-label={t('Закрыть')} disabled={busy} onclick={onClose}><X size={20}/></button>
     </header>
     {#if linkedSession}<p class="muted farm-form-hint">{farmText(locale,'linked')} · {jobLabel(locale,linkedSession.title)}</p>{/if}
-    {#if finishSession&&farmCapability(finishSession.title).mode==='manual'}<p class="muted farm-form-hint">{farmText(locale,'finishManual')}</p>{/if}
+
     {#if !savedProduct}<div class="form-grid">
       {#each spec.fields as field,index (field.key)}
         {#if field.key==='autoCapture'&&spec.name==='farm-start'}

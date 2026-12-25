@@ -16,6 +16,8 @@ const opt=(key:string,label:string,opts:Partial<Field>={}):Field=>f(key,label,{r
 const flag=(key:string,label:string):Field=>f(key,label,{type:'check'});
 const formatted=(value:Money|null|undefined)=>value==null?'':String(value);
 const options=(items:{id:string;name:string}[]):Option[]=>items.map(item=>({value:item.id,label:item.name}));
+// Existing account routing is an internal, stable ledger concern. Keep it
+// for revisions, but have new ordinary records resolve to a unified balance.
 const account=(w:Workspace,label='Счёт',key='account',chosen?:string)=>f(key,label,{
   options:w.accounts.map(a=>({value:a.id,label:a.name+' · '+money(a.balance)})),
   value:chosen??w.accounts.find(a=>a.id===w.lastAccount)?.id??w.accounts[0]?.id??''
@@ -26,23 +28,23 @@ export const confirm=(name:string,title:string,description:string,values:FormSpe
   ({name,title,description,values,fields:[],submit:'Подтвердить',danger});
 export function entry(w:Workspace,type:string,row?:Row):FormSpec {
   const title={income:'Новый доход',expense:'Быстрый расход',opening:'Начальный баланс',transfer:'Перевод между счетами'}[type]??'Изменить операцию';
-  const fields=[num('amount','Сумма, $',{placeholder:'0'}),account(w,type==='transfer'?'Со счёта':'Счёт')];
+  const fields=[num('amount','Сумма, $',{placeholder:'0'})];
+  if(type==='transfer')fields.push(account(w,'Со счёта'));
   if(type==='transfer') fields.push(account(w,'На счёт','target',w.accounts[1]?.id));
-  let values:FormSpec['values']={type};
+  let values:FormSpec['values']={type,unified:type!=='transfer'};
   const extra=[date(),comment()];
   if(row){
     fields.splice(1,fields.length-1);
-    if(row.debit_id)fields.push(account(w,'Счёт списания','debit',row.debit_id));
-    if(row.credit_id)fields.push(account(w,'Счёт зачисления','credit',row.credit_id));
-    values={id:row.id,version:String(row.version),amount:String(row.amount),date:new Date(row.date*1000).toISOString().slice(0,10),category:row.category,comment:row.comment};
+
+    values={debit:row.debit_id??'',credit:row.credit_id??'',id:row.id,version:String(row.version),amount:String(row.amount),date:new Date(row.date*1000).toISOString().slice(0,10),category:row.category,comment:row.comment};
   } else if(type==='income'||type==='expense') {
     extra.push(opt('session','Сессия фарма',{options:w.farm.filter(s=>s.state!=='Cancelled').map(s=>({value:s.id,label:s.title}))}));
   }
   return {name:row?'entry-edit':'entry',title:row?'Изменить операцию':title,fields:[...fields,opt('category','Категория',{placeholder:type==='expense'?'Заправка, еда, ремонт…':'Например, работа'})],extra,values,submit:'Записать'};
 }
-export function reconcile(w:Workspace,chosen?:Account):FormSpec {
-  return {name:'reconcile',title:'Сверить баланс',description:'Сравните сумму в игре с остатком выбранного счёта.',
-    fields:[account(w,'Счёт','account',chosen?.id),num('actual','Фактический баланс, $'),
+export function reconcile(w:Workspace):FormSpec {
+  return {name:'reconcile-total',title:'Сверить баланс',description:'Сравните общий баланс NEXORA с наличными и банком в игре.',
+    values:{expected:String(w.available)},fields:[num('actual','Фактический баланс, $'),
       opt('reason','Причина расхождения',{options:[{value:'adjustment',label:'Техническая корректировка'},{value:'unrecorded',label:'Неучтённый доход или расход'}]})],
     submit:'Подтвердить'};
 }
@@ -53,10 +55,9 @@ export function stock(w:Workspace,sale:boolean,product?:Stock):FormSpec {
       [f('title','Название товара',{value:product?.name??''})]),
     num('amount',sale?'Цена продажи за штуку, $':'Цена покупки за штуку, $',{half:true}),
     num('units','Количество',{half:true,value:'1'}),
-    account(w,sale?'Счёт зачисления':'Счёт списания'),
   ];
   return {name:sale?'stock-sell':'stock-buy',title:sale?'Новая продажа':'Новая покупка',fields,
-    values:{product:product?.id??''},extra:sale?[num('commission','Комиссия, сотые процента',{required:false,placeholder:'300 = 3%'}),opt('buyer','Покупатель')]:
+    values:{product:product?.id??'',unified:true},extra:sale?[num('commission','Комиссия, сотые процента',{required:false,placeholder:'300 = 3%'}),opt('buyer','Покупатель')]:
       [num('costs','Дополнительные расходы на партию, $',{required:false}),opt('product','Пополнить существующий товар',{options:productOptions})],
     submit:sale?'Записать продажу':'Записать покупку'};
 }
@@ -69,28 +70,25 @@ export function goal(w:Workspace,item?:Goal):FormSpec {
       opt('priority','Приоритет',{options:[{value:'0',label:'Низкий'},{value:'1',label:'Обычный'},{value:'2',label:'Высокий'}],value:'1'})]};
 }
 export const purchaseGoal=(w:Workspace,item:Goal):FormSpec=>({name:'goal-purchase',title:'Подтвердить покупку цели',
-  description:item.name,values:{id:item.id},fields:[num('amount','Фактическая цена, $',{value:String(item.price)}),account(w)]});
+  description:item.name,values:{id:item.id,unified:true},fields:[num('amount','Фактическая цена, $',{value:String(item.price)})]});
 export const createAccount=(item?:Account):FormSpec=>({name:item?'account-edit':'account-add',title:item?'Изменить счёт':'Новый счёт',
   values:item?{id:item.id,title:item.name,enabled:item.available}:{enabled:true},fields:[f('title','Название счёта'),flag('enabled','Включать в доступный баланс')]});
-export const startFarm=(w:Workspace,selected?:string):FormSpec=>({name:'farm-start',title:'Начать фарм',fields:[
+export const startFarm=(w:Workspace,selected?:string):FormSpec=>({name:'farm-start',title:'Начать фарм',values:{unified:true},fields:[
   f('title','Работа',{type:'farm-job',value:(selected??w.favoriteFarm)==='Автобусник'?'Водитель автобуса':(selected??w.favoriteFarm??'')}),
-  account(w),flag('favorite','Выбирать эту работу в следующий раз'),
+  flag('favorite','Выбирать эту работу в следующий раз'),
   f('autoCapture','Автоучёт заработка по HUD',{type:'check',value:false}),
   f('showWidget','Отобразить виджет фарма',{type:'check',value:w.farmWidget??false})],submit:'Начать сессию'});
 /** The existing posting command atomically writes and links a single entry.
  * Do not allow a backdated midnight to fall outside the session boundary. */
 export function farmEntry(w:Workspace,item:Farm,type:'income'|'expense'):FormSpec {
   const form=entry(w,type);
-  return {...form,description:item.title,values:{...form.values,session:item.id,account:item.account,category:item.title},
+  return {...form,description:item.title,values:{...form.values,session:item.id,unified:false,account:item.account,category:item.title},
     extra:form.extra?.filter(field=>field.key!=='session'&&field.key!=='date')};
 }
-export const finishFarm=(w:Workspace,item:Farm):FormSpec=>{
-  const actual=num('actual','Фактический остаток, $',{required:false});
-  const manual=farmCapability(item.title).mode==='manual';
-  return {name:'farm-state',title:'Завершить фарм',description:item.title,
-    values:{id:item.id,state:'2',expected:formatted(w.accounts.find(a=>a.id===item.account)?.balance)},
-    fields:manual?[]:[actual],extra:manual?[actual]:undefined,submit:'Завершить сессию'};
-};
+export const finishFarm=(_w:Workspace,item:Farm):FormSpec=>({
+  name:'farm-state',title:'Завершить фарм',description:item.title,
+  values:{id:item.id,state:'2'},fields:[],submit:'Завершить сессию',
+});
 export const editFarm=(item:Farm):FormSpec=>({name:'farm-edit',title:'Изменить сессию',values:{id:item.id,title:item.title,comment:item.comment,seconds:String(item.active_seconds)},
   fields:[f('title','Название'),comment(),...(item.state==='Finished'?[num('seconds','Активное время в секундах',{required:false})]:[])]});
 export const depositAdd=():FormSpec=>({name:'deposit-add',title:'Открыть вклад',
@@ -103,8 +101,8 @@ export const legacyTrade=(w:Workspace,mode:string,item?:Trade):FormSpec=>{
     values:{id:item.id,version:String(item.version),title:item.title,amount:String(item.purchase),sale:formatted(item.sale),enabled:item.removed,
       category:item.details.category,comment:item.details.note,seller:item.details.seller,sellerStatic:item.details.seller_static,buyer:item.details.buyer,buyerStatic:item.details.buyer_static},
     extra:[opt('category','Категория'),comment(),opt('seller','Продавец'),opt('sellerStatic','Static ID продавца'),opt('buyer','Покупатель'),opt('buyerStatic','Static ID покупателя')]};
-  return {name:'trade-'+mode,title:{add:'Индивидуальная покупка',sell:'Продать товар',expense:'Расход по сделке'}[mode]??'Сделка',values:{id:item?.id??''},
-    fields:[...(mode==='add'?[f('title','Название')]:[]),num('amount','Сумма, $'),account(w)],extra:[date(),opt('category','Категория'),comment(),...(mode==='add'?[opt('seller','Продавец'),opt('sellerStatic','Static ID продавца')]:[])]};
+  return {name:'trade-'+mode,title:{add:'Индивидуальная покупка',sell:'Продать товар',expense:'Расход по сделке'}[mode]??'Сделка',values:{id:item?.id??'',unified:true},
+    fields:[...(mode==='add'?[f('title','Название')]:[]),num('amount','Сумма, $')],extra:[date(),opt('category','Категория'),comment(),...(mode==='add'?[opt('seller','Продавец'),opt('sellerStatic','Static ID продавца')]:[])]};
 };
 const assetCategories=['Транспортное средство','Дом','Квартира','Гараж','Офис','Бизнес','Другое'];
 export const rentalAsset=(asset?:Workspace['assets'][number]['asset']):FormSpec=>({name:asset?'rental-asset-edit':'rental-asset',title:asset?'Изменить имущество':'Добавить имущество',
@@ -113,5 +111,5 @@ export const rentalAsset=(asset?:Workspace['assets'][number]['asset']):FormSpec=
 export const rentalStart=(id:string):FormSpec=>({name:'rental-start',title:'Новый договор',values:{id},
   fields:[f('renter','Арендатор'),opt('staticId','Static ID'),num('amount','Ставка, $'),num('period','Период, дней',{half:true,value:'7'}),num('days','Срок, дней',{half:true,value:'7'})],extra:[date()]});
 export const rentalExtend=(item:Rental):FormSpec=>({name:'rental-extend',title:'Продлить аренду',values:{id:item.id,due:String(item.due)},fields:[num('days','Дополнительные дни',{value:'7'})]});
-export const rentalEntry=(w:Workspace,item:Rental,expense:boolean):FormSpec=>({name:'rental-entry',title:expense?'Расход по аренде':'Получен платёж',values:{id:item.id,enabled:expense},
-  fields:[num('amount','Сумма, $'),account(w)],extra:[date(),comment()]});
+export const rentalEntry=(w:Workspace,item:Rental,expense:boolean):FormSpec=>({name:'rental-entry',title:expense?'Расход по аренде':'Получен платёж',values:{id:item.id,enabled:expense,unified:true},
+  fields:[num('amount','Сумма, $')],extra:[date(),comment()]});

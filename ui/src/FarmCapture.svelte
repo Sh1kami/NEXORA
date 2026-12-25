@@ -4,14 +4,15 @@
   import {api,message,money,type Workspace} from './api';
   import {tr,type Locale} from './i18n';
   import {uiText} from './ui-text';
-  import {farmJobs, isFarmJob, jobLabel, startFarm, type FormSpec} from './forms';
+  import {farmJobs, isFarmJob, jobLabel, startFarm, reconcile, type FormSpec} from './forms';
   import {farmCapability, canCapture, farmJobGuidance, farmText, type FarmCapability} from './farm-mode';
   type Region={x:number;y:number;width:number;height:number};
   type Slot={account:string;region:Region|null;track:boolean};
   type Config={slots:Slot[];interval:number;maxDelta:number;delivery:boolean;reportRegion:Region|null};
   type Observation={account:string;value?:string;stable?:boolean;review?:boolean;unreadable?:boolean;error?:string};
   type HunterPayout={id:string;session:string;amount:string;observedAt:number;format:'hunter';recorded:boolean;pending?:number};
-  type CaptureStatus={config:Config;session:string|null;activeJob:string|null;ready:boolean;capability:FarmCapability;status?:{rows?:Observation[];error?:string;trip?:{recorded?:boolean;error?:string};payout?:HunterPayout|null}};
+  type AggregateObservation={state:'partial'|'review'|'pending'|'baseline'|'recorded'|'unchanged'|'already-recorded';visible?:string};
+  type CaptureStatus={config:Config;session:string|null;activeJob:string|null;ready:boolean;capability:FarmCapability;status?:{rows?:Observation[];aggregate?:AggregateObservation|null;error?:string;trip?:{recorded?:boolean;error?:string};payout?:HunterPayout|null}};
   type Preview={region:Region;image:string};
 
   let {w,locale,open,onCaptureSession}:{w:Workspace;locale:Locale;open:(spec:FormSpec)=>void;onCaptureSession:(session:string)=>void}=$props();
@@ -29,6 +30,7 @@
   let job=$state('');
   let activeJob=$state('');
   let observations=$state<Observation[]>([]);
+  let aggregate=$state<AggregateObservation|null>(null);
   let busy=$state(false);
   let error=$state('');
   let notice=$state('');
@@ -65,6 +67,7 @@
         selectedSession=activeJob===job?active:jobSessions[0]?.id??'';dirty=false;
       }
       observations=activeJob===job?result.status?.rows??[]:[];
+      aggregate=activeJob===job?result.status?.aggregate??null:null;
       const candidate=result.status?.payout;
       payout=hunter&&activeJob===job&&candidate?.format==='hunter'&&candidate.session===active&&typeof candidate.amount==='string'?candidate:null;
       if(activeJob===job&&result.status?.error)error=message(result.status.error);
@@ -74,7 +77,7 @@
   }
   function selectJob(next:string){
     clearInterval(poll);statusRequest++;job=next;config=defaults();verified=false;loading=false;
-    active='';activeJob='';selectedSession='';observations=[];payout=null;error='';dirty=false;
+    active='';activeJob='';selectedSession='';observations=[];aggregate=null;payout=null;error='';dirty=false;
     onCaptureSession('');
     if(!canCapture(next))return;
     void status(true);
@@ -92,9 +95,9 @@
     config.delivery=false;dirty=true;payout=null;
   }
   function addSlot(){
-    const account=w.accounts.find(item=>!config.slots.some(slot=>slot.account===item.id));
+    const account=w.accounts.find(item=>item.available&&['Банк','Наличные'].includes(item.name)&&!config.slots.some(slot=>slot.account===item.id));
     if(!account||config.slots.length>=2||configLocked||!capability.balance||(hunter&&hunterMethod!=='hud'))return;
-    config.slots=[...config.slots,{account:account.id,track:config.slots.length===0,region:null}];dirty=true;
+    config.slots=[...config.slots,{account:account.id,track:true,region:null}];dirty=true;
   }
   async function chooseRegion(index:number|'report'){
     if(busy||configLocked||!verified||!canCapture(job))return;
@@ -192,15 +195,16 @@
     {/if}
     <fieldset class="capture-fields" disabled={busy||configLocked}>
     {#if !hunter||hunterMethod==='hud'}
+    <p class="muted">{t('capturePairHint')}</p>
     <div class="stack">
       {#each config.slots as slot,index}
         <div class="row-detail capture-slot">
           <div class="between">
-            <label for={'capture-account-'+index}>{t('accounts')} {index+1}</label>
+            <label for={'capture-account-'+index}>{t('captureHudLine')} {index+1}</label>
             <button class="icon-button" aria-label={t('close')} onclick={()=>{config.slots=config.slots.filter((_,i)=>i!==index);dirty=true;}}><X size={17}/></button>
           </div>
           <select id={'capture-account-'+index} bind:value={slot.account} onchange={()=>dirty=true}>
-            {#each w.accounts as account}<option value={account.id}>{account.name}</option>{/each}
+            {#each w.accounts.filter(account=>account.id===slot.account||(account.available&&['Банк','Наличные'].includes(account.name))) as account}<option value={account.id}>{account.name}</option>{/each}
           </select>
           <div class="actions"><button class="secondary" disabled={busy} onclick={()=>chooseRegion(index)}><Camera size={16}/> {t('captureSelectRegion')}</button>
             {#if slot.region}<span class="muted">{slot.region.width}×{slot.region.height}</span>{/if}</div>
@@ -208,7 +212,7 @@
         </div>
       {/each}
     </div>
-    <div class="actions"><button class="secondary" disabled={config.slots.length>=2||config.slots.length>=w.accounts.length} onclick={addSlot}>{t('captureAddAccount')}</button></div>
+    <div class="actions"><button class="secondary" disabled={config.slots.length>=2||config.slots.length>=w.accounts.filter(item=>item.available&&['Банк','Наличные'].includes(item.name)).length} onclick={addSlot}>{t('captureAddAccount')}</button></div>
     {/if}
     {#if truck||hunter&&hunterMethod==='report'}<div class="row-detail">
       <h3>{hunter?farmText(locale,'hunterReport'):t('captureTripReport')}</h3><p class="muted">{hunter?farmText(locale,'hunterReportDetail'):t('captureTripDescription')}</p>
@@ -242,6 +246,15 @@
     </div>
   {/if}
   {/if}
+  {/if}
+  {#if aggregate&&capability.balance}
+    <div class="glass row-detail" aria-live="polite">
+      {#if aggregate.visible&&aggregate.state!=='pending'}<div class="between"><span>{t('capturePairTotal')}</span><strong>{money(aggregate.visible)}</strong></div>{/if}
+      {#if aggregate.state==='partial'||aggregate.state==='review'}
+        <p class="muted">{t(aggregate.state==='partial'?'capturePairPartial':'capturePairReview')}</p>
+        <button class="secondary" onclick={()=>open(reconcile(w))}>{uiText(locale,'Сверить баланс')}</button>
+      {/if}
+    </div>
   {/if}
   {#if observations.length&&capability.mode!=='manual'}<div class="stack">
     {#each observations as row}

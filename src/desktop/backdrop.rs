@@ -185,8 +185,34 @@ impl MainFrame {
     }
 }
 
-// Tao already uses this documented frameless WM_NCCALCSIZE contract.
-// Reassert it for this window if a desktop shell alters non-client styling.
+// The WebView owns the title and controls. A shell/theme may try to add a
+// native caption, dialog-help button or raised/static edge back to an HWND.
+// Reject just those paint styles; keep WS_THICKFRAME and min/max/system-menu
+// capability so resizing, snapping and system commands remain available.
+const MAIN_CAPTION_STYLE:u32=windows_sys::Win32::UI::WindowsAndMessaging::WS_CAPTION;
+const MAIN_EDGE_EX_STYLE:u32={
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    WS_EX_CONTEXTHELP|WS_EX_WINDOWEDGE|WS_EX_CLIENTEDGE|WS_EX_STATICEDGE|WS_EX_DLGMODALFRAME
+};
+
+fn strip_main_caption_styles(hwnd:windows_sys::Win32::Foundation::HWND)->bool{
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    unsafe{
+        let mut changed=false;
+        for (index,mask) in [(GWL_STYLE,MAIN_CAPTION_STYLE),(GWL_EXSTYLE,MAIN_EDGE_EX_STYLE)]{
+            let style=GetWindowLongPtrW(hwnd,index);
+            if style&mask as isize!=0{
+                SetWindowLongPtrW(hwnd,index,style&!(mask as isize));
+                changed=true;
+            }
+        }
+        changed
+    }
+}
+
+// Tao already uses a documented frameless WM_NCCALCSIZE contract. Reassert
+// it without permitting a second native title/control layer behind the
+// transparent WebView. WM_NCACTIVATE's -1 lParam prevents frame repaint.
 unsafe extern "system" fn main_frame_subclass(
     hwnd:windows_sys::Win32::Foundation::HWND,msg:u32,wparam:usize,lparam:isize,id:usize,_:usize
 )->isize{
@@ -194,41 +220,46 @@ unsafe extern "system" fn main_frame_subclass(
         UI::{Shell::{DefSubclassProc,RemoveWindowSubclass},
             HiDpi::{GetDpiForWindow,GetSystemMetricsForDpi},
             WindowsAndMessaging::*}};
+    if msg==WM_STYLECHANGING&&lparam!=0{
+        let mask=match wparam as i32{GWL_STYLE=>MAIN_CAPTION_STYLE,GWL_EXSTYLE=>MAIN_EDGE_EX_STYLE,_=>0};
+        if mask!=0{
+            (*(lparam as *mut STYLESTRUCT)).styleNew&=!mask;
+            let result=DefSubclassProc(hwnd,msg,wparam,lparam);
+            // The remainder of the chain can normalize styles as well.
+            (*(lparam as *mut STYLESTRUCT)).styleNew&=!mask;
+            return result;
+        }
+    }
     if msg==WM_NCDESTROY{
         RemoveWindowSubclass(hwnd,Some(main_frame_subclass),id);
     }
+    if msg==WM_NCPAINT{return 0;}
+    if msg==WM_NCACTIVATE{return DefSubclassProc(hwnd,msg,wparam,-1);}
     if IsZoomed(hwnd)==0&&IsIconic(hwnd)==0{
-        // Leave maximized/snap work-area handling with Tao/Windows.
+        // Leave maximized/snap work-area calculation with Tao/Windows.
         if msg==WM_NCCALCSIZE{return 0;}
-        // The main window is entirely custom client chrome, including its
-        // resize handles. Do not let an extra restored non-client GDI frame
-        // paint through the translucent canvas.
-        if msg==WM_NCPAINT{return 0;}
         if msg==WM_NCHITTEST&&GetWindowLongPtrW(hwnd,GWL_STYLE)&WS_THICKFRAME as isize!=0{
-            let(mut outer,mut client)=(std::mem::zeroed::<RECT>(),std::mem::zeroed::<RECT>());
+            let mut client=std::mem::zeroed::<RECT>();
             let mut origin=POINT{x:0,y:0};
-            if GetWindowRect(hwnd,&mut outer)!=0&&GetClientRect(hwnd,&mut client)!=0&&ClientToScreen(hwnd,&mut origin)!=0{
+            if GetClientRect(hwnd,&mut client)!=0&&ClientToScreen(hwnd,&mut origin)!=0{
                 let right=origin.x+client.right-client.left;
                 let bottom=origin.y+client.bottom-client.top;
-                // Usually Tao owns all resize hit testing. Only if a third
-                // party actually inset the client, keep resize handles just
-                // inside the visible client that our region retains.
-                if (origin.x,origin.y,right,bottom)!=(outer.left,outer.top,outer.right,outer.bottom){
-                    let x=(lparam as u16 as i16) as i32;
-                    let y=((lparam>>16) as u16 as i16) as i32;
-                    let dpi=GetDpiForWindow(hwnd).max(96);
-                    let bx=GetSystemMetricsForDpi(SM_CXFRAME,dpi).max(4);
-                    let by=GetSystemMetricsForDpi(SM_CYFRAME,dpi).max(4);
-                    if x>=origin.x&&x<right&&y>=origin.y&&y<bottom{
-                        let (l,r,t,b)=(x-origin.x<bx,right-x<=bx,y-origin.y<by,bottom-y<=by);
-                        let hit=match(l,r,t,b){
-                            (true,_,true,_)=>HTTOPLEFT,(_,true,true,_)=>HTTOPRIGHT,
-                            (true,_,_,true)=>HTBOTTOMLEFT,(_,true,_,true)=>HTBOTTOMRIGHT,
-                            (true,_,_,_)=>HTLEFT,(_,true,_,_)=>HTRIGHT,
-                            (_,_,true,_)=>HTTOP,(_,_,_,true)=>HTBOTTOM,_=>HTCLIENT,
-                        };
-                        if hit!=HTCLIENT{return hit as isize;}
-                    }
+                // The custom aligned client owns all restored resize edges,
+                // including when a foreign shell has inset the client.
+                let x=(lparam as u16 as i16) as i32;
+                let y=((lparam>>16) as u16 as i16) as i32;
+                let dpi=GetDpiForWindow(hwnd).max(96);
+                let bx=GetSystemMetricsForDpi(SM_CXFRAME,dpi).max(4);
+                let by=GetSystemMetricsForDpi(SM_CYFRAME,dpi).max(4);
+                if x>=origin.x&&x<right&&y>=origin.y&&y<bottom{
+                    let (l,r,t,b)=(x-origin.x<bx,right-x<=bx,y-origin.y<by,bottom-y<=by);
+                    let hit=match(l,r,t,b){
+                        (true,_,true,_)=>HTTOPLEFT,(_,true,true,_)=>HTTOPRIGHT,
+                        (true,_,_,true)=>HTBOTTOMLEFT,(_,true,_,true)=>HTBOTTOMRIGHT,
+                        (true,_,_,_)=>HTLEFT,(_,true,_,_)=>HTRIGHT,
+                        (_,_,true,_)=>HTTOP,(_,_,_,true)=>HTBOTTOM,_=>HTCLIENT,
+                    };
+                    if hit!=HTCLIENT{return hit as isize;}
                 }
             }
         }
@@ -297,6 +328,13 @@ fn align_main_webview(window:&tauri::WebviewWindow){
 
 pub fn sync_main_frame(window:&tauri::WebviewWindow,notify:bool) {
     use tauri::Emitter;
+    if notify{
+        if let Ok(hwnd)=window.hwnd(){
+            use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos,SWP_FRAMECHANGED,SWP_NOMOVE,SWP_NOSIZE,SWP_NOACTIVATE,SWP_NOZORDER};
+            let raw=hwnd.0.cast();
+            if strip_main_caption_styles(raw){unsafe{let _=SetWindowPos(raw,std::ptr::null_mut(),0,0,0,0,SWP_FRAMECHANGED|SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);}}
+        }
+    }
     let Some(frame)=MainFrame::read(window) else{return;};
     // Set the cache before SetWindowRgn, which can synchronously deliver
     // another window-position notification for the same size.
@@ -338,6 +376,7 @@ pub fn install_main_frame(window:&tauri::WebviewWindow){
         let raw=hwnd.0.cast();
         unsafe{
             if SetWindowSubclass(raw,Some(main_frame_subclass),0x4e5801,0)!=0{
+                strip_main_caption_styles(raw);
                 let _=SetWindowPos(raw,std::ptr::null_mut(),0,0,0,0,
                     SWP_FRAMECHANGED|SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
             }

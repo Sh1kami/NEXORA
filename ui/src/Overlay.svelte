@@ -30,7 +30,6 @@
   let collapseTimer:ReturnType<typeof setTimeout>|undefined;
   let capturePulseSession=$state('');
   let pulseTimer:ReturnType<typeof setTimeout>|undefined;
-  let preferredAccount=$derived(w.accounts.find(account=>account.id===w.lastAccount)??w.accounts[0]);
   let farm=$derived(w.farm.find(s=>s.state==='Running')??w.farm.find(s=>s.state==='Paused'));
   let goal=$derived(w.goals.find(g=>g.id===preferredGoal&&!g.archived&&!g.completed)??w.goals.find(g=>g.main&&!g.archived&&!g.completed)??w.goals.find(g=>!g.archived&&!g.completed));
   const labels:Record<string,string>={balance:'Баланс',goals:'Цели',farm:'Фарм',trade:'Перекуп',goal:'Цель',flows:'Доходы и расходы',hourly:'Заработок в час',players:'Игроки',rankings:'Рейтинги',chart:'График капитала'};
@@ -80,10 +79,10 @@
   });
   async function submit(event:SubmitEvent){
     event.preventDefault();
-    if(!quick||!preferredAccount)return;
+    if(!quick)return;
     busy=true;error='';
     try{
-      await api.action('entry',{type:quick,account:preferredAccount.id,amount:value,category,requestId:crypto.randomUUID(),
+      await api.action('entry',{type:quick,unified:true,amount:value,category,requestId:crypto.randomUUID(),
         session:w.farm.filter(s=>s.state==='Running').length===1?farm?.id:undefined});
       await refresh();quick=null;value='';category='';
     }catch(cause){error=message(cause)}finally{busy=false}
@@ -120,8 +119,8 @@
         <label for="overlay-amount">{ui("Сумма, $")}</label><input id="overlay-amount" class="quick-amount" inputmode="numeric" bind:value required/>
         <label for="overlay-category">{ui("Категория")}</label><input id="overlay-category" bind:value={category}/>
         {#if quick==='expense'}<div class="actions">{#each ['Заправка','Еда','Ремонт'] as item}<button type="button" class={category===item?'primary':'secondary'} onclick={()=>category=item}>{ui(item)}</button>{/each}</div>{/if}
-        <p class="muted">{preferredAccount?.name??ui("Добавьте счёт")} {ui("· сегодня")}{#if farm&&w.farm.filter(s=>s.state==='Running').length===1}<br/>{farmText(locale,'linkedQuick')}: {jobLabel(locale,farm.title)}{/if}</p>
-        <button class="primary full" disabled={busy||!preferredAccount}>{ui(quick==='expense'?'Записать расход':'Записать доход')}</button>
+        <p class="muted">{ui("Общий баланс")} {ui("· сегодня")}{#if farm&&w.farm.filter(s=>s.state==='Running').length===1}<br/>{farmText(locale,'linkedQuick')}: {jobLabel(locale,farm.title)}{/if}</p>
+        <button class="primary full" disabled={busy}>{ui(quick==='expense'?'Записать расход':'Записать доход')}</button>
         <button class="secondary full" type="button" disabled={busy} onclick={()=>{quick=null;error=''}}><ArrowLeft size={16}/>{ui('В главное меню')}</button>
       </form>
     {:else}
@@ -139,8 +138,7 @@
     <div class="widget-body">
       {#if widget==='balance'}
         <strong class="overlay-money">{money(w.available)}</strong>
-        {#each w.accounts.slice(0,2) as account}<div class="between muted"><span>{account.name}</span><span>{money(account.balance)}</span></div>{/each}
-        {#if w.accounts.length>2}<p class="muted">+{w.accounts.length-2} {ui("счетов")}</p>{/if}
+
       {:else if widget==='farm'}
         {#if farm}<p class="positive farm-widget-job"><Clock3 size={14}/><span class="farm-overlay-job-name" title={jobLabel(locale,farm.title)}>{jobLabel(locale,farm.title)}</span> {#if farm.state==='Running'&&canCapture(farm.title)&&capturePulseSession===farm.id}<span class="capture-pulse reading" title={ui('Считывание экрана')} aria-hidden="true"></span>{:else if !canCapture(farm.title)}<span class="farm-overlay-manual" title={farmText(locale,'noCapture')}>{farmText(locale,'manual')}</span>{/if}</p>
           <div class="between"><strong class="overlay-money">{duration(farm.active_seconds)}</strong><strong class="positive">{signed(farm.net)}</strong></div>

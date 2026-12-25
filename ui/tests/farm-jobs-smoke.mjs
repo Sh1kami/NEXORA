@@ -64,7 +64,7 @@ try{
         if(name==='advanced'){workspace.advanced=data.enabled;return null;}
         if(name==='farm-start'){
           const id='session-'+crypto.randomUUID();
-          const item={id,title:data.title,state:'Running',active_seconds:75,account:data.account,income:'0',expense:'0',net:'0',hourly:null,comment:'',needsConfirmation:false,trips:[]};
+          const item={id,title:data.title,state:'Running',active_seconds:75,account:data.unified?'cash':data.account,income:'0',expense:'0',net:'0',hourly:null,comment:'',needsConfirmation:false,trips:[]};
           workspace.farm.unshift(item);
           if(data.autoCapture){fixture.active=id;if(data.title==='Охотник')fixture.payout={id:'actual-fixture-receipt',session:id,amount:'9475',observedAt:Date.now()/1000,format:'hunter',recorded:false};}
           persist();return id;
@@ -94,7 +94,7 @@ try{
           const current=workspace.farm.find(item=>item.id===fixture.active&&item.state==='Running');
           return {config,session:current?.id??'',activeJob:current?.title??null,
             ready:cap.mode!=='manual'&&(config.slots.some(slot=>slot.track&&slot.region)||config.delivery||!!config.reportRegion),capability:cap,
-            status:current?.title===job?{rows:[],payout:fixture.payout}:null};
+            status:current?.title===job?{rows:[],aggregate:fixture.aggregate??null,payout:fixture.payout}:null};
         }
         if(name==='save'){configs[data.job]={slots:data.slots,interval:data.interval,maxDelta:data.maxDelta,delivery:data.delivery,reportRegion:data.reportRegion};return null;}
         if(name==='activate'){fixture.active=data.session??'';return null;}
@@ -154,7 +154,7 @@ try{
   await dialog.getByRole('button',{name:'Начать сессию',exact:true}).click();
   await dialog.waitFor({state:'hidden'});
   const fishStart=await page.evaluate(()=>window.fixture.actions.find(call=>call.name==='farm-start').data);
-  assert.equal(fishStart.title,'Рыбак');assert.equal(fishStart.autoCapture,false);
+  assert.equal(fishStart.title,'Рыбак');assert.equal(fishStart.unified,true);assert.equal(fishStart.account,undefined);assert.equal(fishStart.autoCapture,false);
   await dashboard.getByRole('button',{name:'Записать доход фарма',exact:true}).waitFor();
   await page.locator('.bottom-nav').getByRole('button',{name:'Фарм',exact:true}).click();
   const fish=page.locator('.farm-card').filter({hasText:'Рыбак'});await fish.waitFor();
@@ -162,6 +162,7 @@ try{
   assert.equal(await configure.getAttribute('data-job-mode'),'manual');
   assert.equal(await configure.locator('summary').count(),0);
   await fish.getByRole('button',{name:'Записать доход фарма',exact:true}).click();
+  assert.equal(await dialog.getByLabel('Счёт',{exact:true}).count(),0);
   await dialog.getByLabel('Сумма, $',{exact:true}).fill('250');
   await dialog.getByRole('button',{name:'Записать',exact:true}).click();
   await dialog.waitFor({state:'hidden'});
@@ -225,9 +226,9 @@ try{
   await select.selectOption('Охотник');await configure.locator('details.disclosure').waitFor();
   await configure.locator('details.disclosure summary').click();
   await configure.getByText('Отчёт заказа охотника',{exact:true}).waitFor();
-  assert.equal(await configure.getByRole('button',{name:'Добавить область счёта',exact:true}).count(),0);
+  assert.equal(await configure.getByRole('button',{name:'Добавить строку HUD',exact:true}).count(),0);
   await configure.getByRole('button',{name:'Баланс HUD',exact:true}).click();
-  await configure.getByRole('button',{name:'Добавить область счёта',exact:true}).waitFor();
+  await configure.getByRole('button',{name:'Добавить строку HUD',exact:true}).waitFor();
   assert.equal(await configure.getByText('Отчёт заказа охотника',{exact:true}).count(),0);
   await configure.getByRole('button',{name:'Отмена',exact:true}).click();
   await configure.getByText('Отчёт заказа охотника',{exact:true}).waitFor();
@@ -254,6 +255,18 @@ try{
   await configure.getByText('Отчёт дальнобойщика',{exact:true}).waitFor();
   assert.equal(await configure.getByText('Отчёт заказа охотника',{exact:true}).count(),0);
   await page.screenshot({path:join(out,'truck-preserved.png')});
+  await configure.getByRole('button',{name:'Начать выбранную работу',exact:true}).click();
+  await checkbox.waitFor();await page.waitForFunction(()=>document.querySelector('.farm-form-capture input')?.checked===true);
+  await dialog.getByRole('button',{name:'Начать сессию',exact:true}).click();await dialog.waitFor({state:'hidden'});
+  await page.evaluate(()=>window.fixture.aggregate={state:'partial'});
+  await configure.getByText(/Нет одновременного чтения наличных и банка/).waitFor();
+  await page.evaluate(()=>window.fixture.aggregate={state:'review',visible:'10500'});
+  await configure.getByText(/Показания требуют сверки с журналом/).waitFor();
+  await configure.getByRole('button',{name:'Сверить баланс',exact:true}).click();
+  await dialog.getByLabel('Фактический баланс, $',{exact:true}).waitFor();
+  assert.equal(await dialog.getByLabel('Счёт',{exact:true}).count(),0);
+  await dialog.getByRole('button',{name:'Отмена',exact:true}).click();
+
   // Compact widths remain accessible without content clipping.
   for(const width of [600,900,1280]){
     await page.setViewportSize({width,height:700});

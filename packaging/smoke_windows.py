@@ -192,6 +192,55 @@ def assert_auxiliary(hwnd):
     return width, height
 
 
+MAIN_NATIVE_CAPTION = 0x00C00000 # WS_CAPTION (WS_BORDER | WS_DLGFRAME)
+MAIN_NATIVE_EDGE_EX = 0x00000400 | 0x00000100 | 0x00000200 | 0x00020000 | 0x00000001
+# WS_EX_CONTEXTHELP, WS_EX_WINDOWEDGE, WS_EX_CLIENTEDGE, WS_EX_STATICEDGE, WS_EX_DLGMODALFRAME
+
+
+def assert_main_no_native_caption(hwnd):
+    style, exstyle = window_style(hwnd, -16), window_style(hwnd, -20)
+    assert not style & MAIN_NATIVE_CAPTION, ("Second native caption style", hex(style))
+    assert not exstyle & MAIN_NATIVE_EDGE_EX, ("Native help/edge styles", hex(exstyle))
+    assert style & 0x00040000, "Native resize frame style was removed"
+
+
+def assert_main_caption_rejection(hwnd):
+    """Provoke caption/help/edge reinsertion on the disposable candidate only."""
+    assert_main_no_native_caption(hwnd)
+    set_style = bind(user, "SetWindowLongPtrW", c.c_ssize_t, w.HWND, c.c_int, c.c_ssize_t)
+    # The app owns the target HWND. Keep all resize, system menu and min/max
+    # capabilities in the original flags; request only the unwanted paint bits.
+    for index, mask in ((-16, MAIN_NATIVE_CAPTION), (-20, MAIN_NATIVE_EDGE_EX)):
+        original = window_style(hwnd, index)
+        c.set_last_error(0)
+        previous = set_style(hwnd, index, original | mask)
+        assert previous or not c.get_last_error(), (index, c.get_last_error())
+        assert window_style(hwnd, index) == original, ("Native chrome reinsertion was not rejected", index)
+    # Recalculate the actual frame and prove no inset/fake caption remains.
+    check(set_position(hwnd,None,0,0,0,0,0x0020|0x0001|0x0002|0x0010|0x0004))
+    assert_main_no_native_caption(hwnd)
+
+
+def assert_main_caption_max_restore(hwnd):
+    """Native maximize/restore retains controls and rejects decorated styles."""
+    show = bind(user, "ShowWindowAsync", w.BOOL, w.HWND, c.c_int)
+    zoomed = bind(user, "IsZoomed", w.BOOL, w.HWND)
+    def wait_zoom(expected):
+        for _ in range(100):
+            if bool(zoomed(hwnd)) == expected: return
+            time.sleep(.05)
+        raise AssertionError(("Native maximize/restore did not converge",expected))
+    try:
+        check(show(hwnd,3)) # SW_MAXIMIZE
+        wait_zoom(True)
+        assert_main_caption_rejection(hwnd)
+        assert bool(zoomed(hwnd)), "Caption rejection disturbed maximized state"
+    finally:
+        check(show(hwnd,9)) # SW_RESTORE
+        wait_zoom(False)
+    assert_main_caption_rejection(hwnd)
+
+
 def assert_main_rounded(hwnd):
     # Do not reuse assert_auxiliary's style restrictions: the resizable main
     # window deliberately retains its native resize/snap behavior.
@@ -226,7 +275,7 @@ def assert_main_rounded(hwnd):
         check(get_rect(webviews[0],c.byref(child_box)))
         assert (child_box.left,child_box.top,child_box.right,child_box.bottom)==(
             bounds.left,bounds.top,bounds.right,bounds.bottom), "WebView child does not fill native client"
-        assert window_style(hwnd,-16)&0x00040000, "Native resize frame style was removed"
+        assert_main_no_native_caption(hwnd)
         hit_test = bind(user,"SendMessageTimeoutW",w.LPARAM,w.HWND,w.UINT,w.WPARAM,w.LPARAM,
                         w.UINT,w.UINT,c.POINTER(c.c_size_t))
         # Shadow-free Tao still exposes all four native resize edges.

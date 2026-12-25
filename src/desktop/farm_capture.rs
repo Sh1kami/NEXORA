@@ -304,6 +304,39 @@ fn read_balance(engine: &OcrEngine, region: Region) -> Result<Option<i64>> {
     })
 }
 
+/// Both wallet rows must originate from one physical screenshot. Independent
+/// BitBlt calls can straddle a bank/cash transfer and are never safe to post.
+fn paired_region(game:Region,slots:&[Slot])->Option<Region>{
+    if slots.len()!=2||slots.iter().any(|slot|!slot.track||!contains(game,slot.region))
+        ||slots[0].account==slots[1].account {return None;}
+    let a=slots[0].region;let b=slots[1].region;
+    let right=|r:Region| i64::from(r.x)+i64::from(r.width);
+    let bottom=|r:Region| i64::from(r.y)+i64::from(r.height);
+    if i64::from(a.x)<right(b)&&i64::from(b.x)<right(a)&&i64::from(a.y)<bottom(b)&&i64::from(b.y)<bottom(a){
+        return None; // overlapping calibrations can read the same wallet
+    }
+    let x=a.x.min(b.x);let y=a.y.min(b.y);
+    let width=u32::try_from(right(a).max(right(b))-i64::from(x)).ok()?;
+    let height=u32::try_from(bottom(a).max(bottom(b))-i64::from(y)).ok()?;
+    if width>2048||height>2048{return None;}
+    Some(Region{x,y,width,height})
+}
+
+fn paired_balances(engine:&OcrEngine, game:Region, slots:&[Slot]) -> Result<Option<[i64;2]>> {
+    let Some(region)=paired_region(game,slots) else{return Ok(None);};
+    let Region{x,y,..}=region;
+    let frame=region_image(region)?;
+    let mut values=[0;2];
+    for (i,slot) in slots.iter().enumerate(){
+        let r=slot.region;
+        let crop=frame.crop_imm((i64::from(r.x)-i64::from(x)) as u32,(i64::from(r.y)-i64::from(y)) as u32,r.width,r.height);
+        let rows=image_rows(engine,&crop,3.0)?;
+        let Some(value)=rows.first().filter(|_|rows.len()==1).and_then(|row|parse_balance(row)) else {return Ok(None);};
+        values[i]=value;
+    }
+    Ok(Some(values))
+}
+
 fn thousandths(line: &str) -> Option<i64> {
     let start = line.find(|c: char| c.is_ascii_digit())?;
     let value: String = line[start..]
@@ -884,10 +917,12 @@ pub async fn farm_capture(
                     ||value.report_region.is_some_and(|region|!contains(virtual_screen(),region)||region.width>1920||region.height>1600){
                     return Err("Проверьте области, счета и ограничения автоучёта".into());
                 }
-                ledger.set_local_setting(&config_key(&server,job),&serde_json::to_string(&value).map_err(err)?).map_err(err)?;
+                let key=config_key(&server,job);
+                let encoded=serde_json::to_string(&value).map_err(err)?;
                 if active_job.as_deref().is_some_and(|current|current.eq_ignore_ascii_case(job)){
-                    ledger.set_local_setting("farm_capture_session","").map_err(err)?;
-                }
+                    let generation=uuid::Uuid::new_v4().to_string();
+                    ledger.set_local_settings(&[(&key,&encoded),("farm_capture_session",""),("farm_capture_generation",&generation)]).map_err(err)?;
+                } else {ledger.set_local_setting(&key,&encoded).map_err(err)?;}
                 Ok(Value::Null)
             }
             "activate"=>{
@@ -901,8 +936,8 @@ pub async fn farm_capture(
                         return Err("Способ учёта нельзя изменить в текущей сессии. Начните новую сессию.".into());
                     }
                 }
-                ledger.set_local_setting("farm_capture_session",session).map_err(err)?;
-                ledger.set_local_setting("farm_capture_generation",&uuid::Uuid::new_v4().to_string()).map_err(err)?;
+                let generation=uuid::Uuid::new_v4().to_string();
+                ledger.set_local_settings(&[("farm_capture_session",session),("farm_capture_generation",&generation)]).map_err(err)?;
                 Ok(Value::Null)
             }
             _=>Err("Неизвестное действие автоучёта".into()),
@@ -936,8 +971,6 @@ fn current_capture(state:&State,server:&str,session:&str,generation:&str,setting
 struct Reader {
     candidate: Option<i64>,
     repeats: u8,
-    initialized: bool,
-    blocked: bool,
 }
 
 pub fn start(app: AppHandle, state: State) {
@@ -949,6 +982,9 @@ pub fn start(app: AppHandle, state: State) {
         };
         let mut previous = None::<(String, String, String, Config,Capability)>;
         let mut readers: Vec<Reader> = Vec::new();
+        let mut pair_candidate=None::<([i64;2],Instant)>;
+        let mut pair_initialized=false;
+        let mut aggregate_status=None::<Value>;
         let mut engine = None;
         let mut numeric_engine = None;
         let mut refresh = Instant::now();
@@ -965,6 +1001,7 @@ pub fn start(app: AppHandle, state: State) {
             if !state.game.load(Ordering::Relaxed) {
                 previous = None;
                 readers.clear();
+                pair_candidate=None;pair_initialized=false;aggregate_status=None;
                 engine = None;
                 numeric_engine = None;
                 report=ReportLatch::default();
@@ -1015,6 +1052,7 @@ pub fn start(app: AppHandle, state: State) {
                         })
                         .unwrap_or_default();
                     previous = active;
+                    pair_candidate=None;pair_initialized=false;aggregate_status=None;
                     sample = Instant::now();
                     report=ReportLatch::default();
                     latest.clear();
@@ -1035,13 +1073,14 @@ pub fn start(app: AppHandle, state: State) {
             }
             let Some((server, session, generation, settings,cap)) = previous.as_ref() else {continue;};
             let Some(game)=foreground_game(&names) else {
-                for reader in &mut readers {reader.candidate=None;reader.repeats=0;reader.initialized=false;}
+                for reader in &mut readers {reader.candidate=None;reader.repeats=0;}
+                pair_candidate=None;pair_initialized=false;aggregate_status=None;
                 report.interrupt();
                 hunter_absent=0;
                 if let Ok(mut status)=STATUS.lock(){*status=None;}
                 continue;
             };
-            let balance_interval=if readers.iter().any(|reader|reader.repeats==1&&!reader.blocked){Duration::from_millis(600)}else{Duration::from_secs(settings.interval)};
+            let balance_interval=if pair_candidate.is_some()||readers.iter().any(|reader|reader.repeats==1){Duration::from_millis(600)}else{Duration::from_secs(settings.interval)};
             let balance_due = cap.balance && settings.slots.iter().any(|slot|slot.track) && sample.elapsed() >= balance_interval;
             let report_region = if cap.truck() {
                 settings.report_region.or_else(||settings.delivery.then(||centered_report(game.client)))
@@ -1075,62 +1114,56 @@ pub fn start(app: AppHandle, state: State) {
             if balance_due {
                 sample = Instant::now();
                 latest.clear();
-                for (slot, reader) in settings.slots.iter().zip(&mut readers) {
-                    if reader.blocked {
-                        latest.push(json!({"account":slot.account,"review":true}));
-                        continue;
-                    }
-                    if !current_capture(&state,server,session,generation,settings,cap)||!contains(game.client,slot.region)||foreground_game(&names)!=Some(game){
-                        reader.candidate=None;reader.repeats=0;reader.initialized=false;
-                        latest.push(json!({"account":slot.account,"unreadable":true}));continue;
-                    }
+                let started_read=Instant::now();
+                let captured_at=super::now();
+                let synchronized=paired_balances(numeric,game.client,&settings.slots).ok().flatten();
+                if foreground_game(&names)!=Some(game)||!current_capture(&state,server,session,generation,settings,cap){
+                    pair_candidate=None;pair_initialized=false;aggregate_status=None;
+                    continue;
+                }
+                if let Some(values)=synchronized.filter(|_|started_read.elapsed()<=Duration::from_secs(6)){
                     captured=true;
-                    let result=read_balance(numeric,slot.region);
-                    if foreground_game(&names)!=Some(game){reader.candidate=None;reader.repeats=0;reader.initialized=false;continue;}
-                    match result {
-                        Ok(Some(value)) => {
-                            if reader.candidate == Some(value) {
-                                reader.repeats = reader.repeats.saturating_add(1);
-                            } else {
-                                reader.candidate = Some(value);
-                                reader.repeats = 1;
-                            }
-                            if reader.repeats >= 2 {
-                                if slot.track {
-                                    if !current_capture(&state,server,session,generation,settings,cap){continue;}
-                                    let outcome = open(&state.path).and_then(|mut ledger| {
-                                        ledger
-                                            .observe_farm_balance(
-                                                server,
-                                                session,
-                                                &slot.account,
-                                                value,
-                                                super::now(),
-                                                !reader.initialized,
-                                                settings.max_delta,
-                                            )
-                                            .map_err(err)
-                                    });
-                                    match outcome {
-                                        Ok(nexora::ObservedBalance::NeedsReview) => {
-                                            reader.blocked = true
-                                        }
-                                        Ok(nexora::ObservedBalance::Recorded) => changed = true,
-                                        Ok(_) => (),
-                                        Err(_) => reader.blocked = true,
-                                    }
-                                }
-                                reader.initialized = true;
-                            }
-                            latest.push(json!({"account":slot.account,"value":value.to_string(),"stable":reader.repeats>=2,"review":reader.blocked}));
-                        }
-                        Ok(None) => {
-                            reader.candidate = None;
-                            reader.repeats = 0;
-                            latest.push(json!({"account":slot.account,"unreadable":true}));
-                        }
-                        Err(error) => {
-                            latest.push(json!({"account":slot.account,"error":error}));
+                    let stable=pair_candidate.is_some_and(|(old,at)|old==values&&at.elapsed()<=Duration::from_secs(10));
+                    for (i,slot) in settings.slots.iter().enumerate(){
+                        latest.push(json!({"account":slot.account,"value":values[i].to_string(),"stable":stable}));
+                    }
+                    let total:i128=values.iter().map(|v|i128::from(*v)).sum();
+                    if stable {
+                        pair_candidate=None;
+                        let outcome=open(&state.path).and_then(|mut ledger|{
+                            ledger.observe_unified_farm_balance(server,session,generation,
+                                [settings.slots[0].account.as_str(),settings.slots[1].account.as_str()],
+                                values,captured_at,!pair_initialized,settings.max_delta).map_err(err)
+                        });
+                        let state=match outcome {
+                            Ok(nexora::ObservedBalance::Recorded)=>{changed=true;pair_initialized=true;"recorded"},
+                            Ok(nexora::ObservedBalance::Baseline)=>{pair_initialized=true;"baseline"},
+                            Ok(nexora::ObservedBalance::Unchanged)=>{pair_initialized=true;"unchanged"},
+                            Ok(nexora::ObservedBalance::AlreadyRecorded)=>{pair_initialized=true;"already-recorded"},
+                            Ok(nexora::ObservedBalance::NeedsReview)|Err(_)=>{pair_initialized=false;"review"},
+                        };
+                        aggregate_status=Some(json!({"state":state,"visible":total.to_string()}));
+                    } else {
+                        pair_candidate=Some((values,Instant::now()));
+                        if !aggregate_status.as_ref().is_some_and(|status|status["state"].as_str()==Some("review")) {aggregate_status=Some(json!({"state":"pending","visible":total.to_string()}));}
+                    }
+                } else {
+                    // Partial/unreadable/independently captured rows are display
+                    // only. They cannot authorize a journal write.
+                    pair_candidate=None;pair_initialized=false;
+                    aggregate_status=Some(json!({"state":"partial"}));
+                    for (slot,reader) in settings.slots.iter().zip(&mut readers){
+                        if !contains(game.client,slot.region)||foreground_game(&names)!=Some(game)
+                            ||!current_capture(&state,server,session,generation,settings,cap){continue;}
+                        captured=true;
+                        match read_balance(numeric,slot.region){
+                            Ok(Some(value)) if foreground_game(&names)==Some(game)=>{
+                                if reader.candidate==Some(value){reader.repeats=reader.repeats.saturating_add(1);}
+                                else{reader.candidate=Some(value);reader.repeats=1;}
+                                latest.push(json!({"account":slot.account,"value":value.to_string(),"stable":reader.repeats>=2}));
+                            },
+                            Ok(_)=>{reader.candidate=None;reader.repeats=0;latest.push(json!({"account":slot.account,"unreadable":true}));},
+                            Err(error)=>{reader.candidate=None;reader.repeats=0;latest.push(json!({"account":slot.account,"error":error}));},
                         }
                     }
                 }
@@ -1204,7 +1237,7 @@ pub fn start(app: AppHandle, state: State) {
                 } else {report.interrupt();}
             }
             if let Ok(mut status) = STATUS.lock() {
-                *status = Some(json!({"session":session,"rows":latest,"trip":report_status,"payout":payout_for(server,session)}));
+                *status = Some(json!({"session":session,"rows":latest,"aggregate":aggregate_status,"trip":report_status,"payout":payout_for(server,session)}));
             }
             if captured {if let Some(window)=app.get_webview_window("widget-farm") {
                 let _=window.emit("nexora-farm-capture",json!({"session":session}));
@@ -1214,6 +1247,24 @@ pub fn start(app: AppHandle, state: State) {
             }
         }
     });
+}
+
+#[cfg(test)]
+#[test]
+fn paired_capture_rejects_partial_overlap_duplicate_and_out_of_bounds_regions() {
+    let game=Region{x:0,y:0,width:1920,height:1080};
+    let a=Slot{account:"cash".into(),track:true,region:Region{x:1400,y:50,width:200,height:30}};
+    let b=Slot{account:"bank".into(),track:true,region:Region{x:1400,y:85,width:220,height:30}};
+    assert_eq!(paired_region(game,&[a.clone(),b.clone()]),Some(Region{x:1400,y:50,width:220,height:65}));
+    assert!(paired_region(game,&[a.clone()]).is_none());
+    let mut bad=b.clone();bad.track=false;
+    assert!(paired_region(game,&[a.clone(),bad]).is_none());
+    let mut bad=b.clone();bad.account=a.account.clone();
+    assert!(paired_region(game,&[a.clone(),bad]).is_none());
+    let mut bad=b.clone();bad.region=a.region;
+    assert!(paired_region(game,&[a.clone(),bad]).is_none());
+    let mut bad=b;bad.region.x=1900;
+    assert!(paired_region(game,&[a,bad]).is_none());
 }
 
 #[cfg(test)]

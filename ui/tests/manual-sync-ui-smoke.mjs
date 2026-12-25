@@ -64,6 +64,8 @@ try {
   await button.waitFor();
   assert.equal(await panel.getByText("Облачная синхронизация",{exact:true}).isVisible(),true);
   assert.equal(await panel.getByText("Копия для восстановления профиля и финансовых записей хранится на вашем Google Диске.",{exact:true}).isVisible(),true);
+  assert.equal(await panel.getByTestId('automatic-cloud-sync').textContent(),'Автосинхронизация: каждую минуту, пока приложение запущено.');
+  assert.deepEqual(await page.evaluate(()=>window.__fixture.calls),[],'read-only UI does not start automatic Drive writes');
   const details=panel.locator("details.sync-details");
   assert.equal(await details.evaluate(el=>el.open),false);
   assert.equal(await panel.getByText(/Не заменяет полную локальную резервную копию/).isVisible(),false);

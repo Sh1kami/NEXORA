@@ -36,7 +36,7 @@ export const api={
   vexoraStart:()=>invoke<VexoraSession>('start_vexora'),
   vexoraStop:()=>invoke<VexoraStatus>('stop_vexora'),
   appDetails:()=>invoke<{version:string;revision:string|null;builtAt:string|null;architecture:string;installed:boolean}>('app_details'),
-  projectLink:(page:'project'|'developer'|'changes'|'issues'|'suggestion'|'support')=>invoke<void>('project_link',{page}),
+  projectLink:(page:'website'|'project'|'developer'|'changes'|'issues'|'suggestion'|'support')=>invoke<void>('project_link',{page}),
   farmSuggestion:(job:string)=>invoke<void>('project_link',{page:'farm-suggestion',job}),
   workspace:()=>invoke<Workspace>('workspace'),
   history:(kind=0,query='',offset=0,sort='newest')=>invoke<Row[]>('history',{kind,query,offset,sort}),

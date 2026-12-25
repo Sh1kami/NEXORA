@@ -2,6 +2,12 @@ import { trLabel, type Locale } from './i18n';
 
 // These are fixed interface labels. Stored player names, comments, and amounts are never translated.
 const translations: Record<string, readonly [string,string,string]> = {
+  'Общий баланс':['Загальний баланс','Combined balance','Жиынтық баланс'],
+  'Исторические счета':['Історичні рахунки','Historical accounts','Бұрынғы шоттар'],
+  'Старые записи сохранены. Внутренние остатки больше не соответствуют отдельным кошелькам в игре.':['Старі записи збережено. Внутрішні залишки більше не відповідають окремим гаманцям у грі.','Past records are preserved. Internal balances no longer match individual in-game wallets.','Бұрынғы жазбалар сақталған. Ішкі қалдықтар ойындағы жеке әмияндарға енді сәйкес келмейді.'],
+  'Сравните общий баланс NEXORA с наличными и банком в игре.':['Порівняйте загальний баланс NEXORA з готівкою та банком у грі.','Compare the combined NEXORA balance with cash and bank in the game.','NEXORA жиынтық балансын ойындағы қолма-қол ақша мен банк сомасымен салыстырыңыз.'],
+  'Операции и изменения баланса.':['Операції та зміни балансу.','Transactions and balance changes.','Операциялар және баланс өзгерістері.'],
+
   'Отчёт по профессиям':['Звіт за професіями','Earnings by job','Мамандықтар бойынша есеп'],
   'Сессий':['Сесій','Sessions','Сессиялар'],
   'Автоучёт заработка по HUD':['Автооблік заробітку за HUD','Automatically track earnings from HUD','HUD арқылы табысты автоматты есептеу'],

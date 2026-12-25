@@ -2,7 +2,7 @@ name: NEXORA VEXORA integration QA
 
 on:
   push:
-    branches: ['preview/vexora-integration', 'preview/stable-0.6.0', 'preview/1.0.0-rc.1']
+    branches: ['preview/vexora-integration', 'preview/stable-0.6.0', 'preview/1.0.0-rc.1', 'preview/1.0.0-rc.2']
   workflow_dispatch:
 
 permissions:
@@ -15,7 +15,7 @@ concurrency:
 jobs:
   windows:
     # The integration branch produces unsigned test candidates, never a release.
-    if: github.ref == 'refs/heads/preview/vexora-integration' || github.ref == 'refs/heads/preview/stable-0.6.0' || github.ref == 'refs/heads/preview/1.0.0-rc.1'
+    if: github.ref == 'refs/heads/preview/vexora-integration' || github.ref == 'refs/heads/preview/stable-0.6.0' || github.ref == 'refs/heads/preview/1.0.0-rc.1' || github.ref == 'refs/heads/preview/1.0.0-rc.2'
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -136,7 +136,8 @@ jobs:
         run: |
           $version=(Get-Content ui/package.json -Raw | ConvertFrom-Json).version
           if ($env:GITHUB_REF_NAME -ceq 'preview/1.0.0-rc.1' -and $version -cne '1.0.0-rc.1') { throw 'Exact RC1 branch version required.' }
-          if ($version -ceq '0.6.0' -or ($env:GITHUB_REF_NAME -ceq 'preview/1.0.0-rc.1' -and $version -ceq '1.0.0-rc.1')) { 'stable=true' | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 }
+          if ($env:GITHUB_REF_NAME -ceq 'preview/1.0.0-rc.2' -and $version -cne '1.0.0-rc.2') { throw 'Exact RC2 branch version required.' }
+          if ($version -ceq '0.6.0' -or ($env:GITHUB_REF_NAME -ceq 'preview/1.0.0-rc.1' -and $version -ceq '1.0.0-rc.1') -or ($env:GITHUB_REF_NAME -ceq 'preview/1.0.0-rc.2' -and $version -ceq '1.0.0-rc.2')) { 'stable=true' | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 }
           elseif ($version -match '^\d+\.\d+\.\d+-rc\.\d+$') { 'stable=false' | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 }
           else { throw 'Unexpected integration release version.' }
 

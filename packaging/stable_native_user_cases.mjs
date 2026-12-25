@@ -34,6 +34,7 @@ const wait=async predicate=>{
 const form=async(title,submit,fields)=>{
   const dialog=page.getByRole('dialog').filter({hasText:title});
   await dialog.waitFor();
+  assert.equal(await dialog.locator('#form-account,#form-target,#form-debit,#form-credit').count(),0,'Ordinary financial forms use one combined balance');
   for(const [label,value] of Object.entries(fields))await dialog.getByLabel(label,{exact:true}).fill(value);
   await dialog.getByRole('button',{name:submit,exact:true}).click();
   await dialog.waitFor({state:'hidden'});
@@ -143,9 +144,47 @@ try{
     await onboard('NEXORA_QA_Stable_Fresh',true);
     await income(250000);
     await wait(async()=>BigInt((await command('workspace')).capital)===250000n);
+    const funded=await command('workspace');
+    const bank=funded.accounts.find(a=>a.name==='Банк');
+    const cash=funded.accounts.find(a=>a.name==='Наличные');
+    assert.equal(BigInt(bank.balance),250000n);assert.equal(BigInt(cash.balance),0n);
+    // Legacy routing remains supported only as a compatibility fixture. Move
+    // funds to the other wallet so the ordinary combined expense must work
+    // even though its internal posting wallet has only $1,000.
+    await action('entry',{type:'transfer',account:bank.id,target:cash.id,amount:249000,requestId:randomUUID()});
+    await wait(async()=>BigInt((await command('workspace')).accounts.find(a=>a.id===cash.id).balance)===249000n);
     await page.getByRole('button',{name:'Записать расход',exact:true}).first().click();
     await form('Быстрый расход','Записать',{'Сумма, $':'6500','Категория':'Заправка'});
     await wait(async()=>BigInt((await command('workspace')).capital)===243500n);
+    const combined=await command('workspace');
+    assert.equal(BigInt(combined.available),243500n);
+    assert.equal(BigInt(combined.accounts.find(a=>a.id===bank.id).balance),-5500n);
+    assert.equal(BigInt(combined.accounts.find(a=>a.id===cash.id).balance),249000n);
+    await navigate('Баланс');
+    const balancePage=page.getByRole('main',{name:'Баланс',exact:true});
+    for(const caption of ['Добавить счёт','Записать перевод между счетами','Добавить вклад'])
+      assert.equal(await balancePage.getByRole('button',{name:caption,exact:true}).count(),0);
+    assert.equal(await balancePage.getByText('Исторические счета',{exact:true}).count(),0);
+    await balancePage.getByRole('button',{name:'Сверить баланс',exact:true}).click();
+    await form('Сверить баланс','Подтвердить',{'Фактический баланс, $':'243500'});
+    await wait(async()=>Boolean((await command('workspace')).lastReconciliation));
+    assert.equal(BigInt((await command('workspace')).available),243500n);
+    await page.getByRole('button',{name:'Расширенный',exact:true}).click();
+    await navigate('Сегодня');
+    const metrics=page.locator('.finance-metrics');
+    await metrics.waitFor();
+    assert.equal(await metrics.locator('dt').count(),4);
+    assert.equal(await metrics.locator('dt').first().innerText(),'Общий баланс');
+    assert.equal(await metrics.locator('dd').first().innerText(),'$243 500');
+    await navigate('Баланс');
+    await balancePage.getByText('Исторические счета',{exact:true}).click();
+    await balancePage.getByText('Наличные',{exact:true}).waitFor();
+    for(const caption of ['Добавить счёт','Изменить счёт','Записать перевод между счетами','Добавить вклад','Переместить в архив'])
+      assert.equal(await balancePage.getByRole('button',{name:caption,exact:true}).count(),0);
+    await page.getByRole('button',{name:'Простой',exact:true}).click();
+    await wait(async()=>!(await command('workspace')).advanced);
+    await page.locator('.bottom-nav').waitFor();
+    await navigate('Сегодня');
     checks.financeForms=true;
     if(!(await command('workspace')).advanced)await navigate('Ещё');
     assert.equal(await page.getByRole('button',{name:'Поддержка проекта',exact:true}).count(),0);
@@ -211,12 +250,41 @@ try{
     assert.equal(await strength.isDisabled(),true);
     await waitRadii('26px');
     assert.equal(await page.evaluate(()=>document.documentElement.dataset.fx),'off');
+    // Persisted theme/alpha/blur must survive an upgrade. Test authored chrome
+    // and the actual native WebView2 widget at non-default 1.3 zoom, without a
+    // real game/account or changing native desktop preferences.
+    assert.equal(await page.locator('.title-drag .nexora-brand-mark').count(),1);
+    assert.deepEqual(await page.locator('.titlebar').evaluate(el=>[getComputedStyle(el).backgroundColor,getComputedStyle(el,'::after').content]),['rgba(0, 0, 0, 0)','none']);
+    await navigate('Виджеты');
+    const widgetEvent=context.waitForEvent('page');
+    const widgetEnabled=page.getByRole('switch').first();
+    await widgetEnabled.check();
+    const widgetPage=await widgetEvent;
+    const pane=widgetPage.locator('.widget-overlay');await pane.waitFor();
+    await page.getByLabel('Размер виджета').selectOption('1.3');
+    await widgetPage.waitForFunction(()=>Math.abs(new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.widget-overlay')).transform).a-1.3)<.001);
+    await page.getByRole('checkbox',{name:'Фон виджета'}).uncheck();
+    await page.getByRole('checkbox',{name:'Обводка без фона'}).check();
+    await widgetPage.locator('.widget-outline-only').waitFor();
+    const ring=await pane.evaluate(el=>{
+      const css=getComputedStyle(el),before=getComputedStyle(el,'::before'),scale=new DOMMatrixReadOnly(css.transform).a;
+      return {radius:parseFloat(css.borderTopLeftRadius)*scale,root:parseFloat(getComputedStyle(document.querySelector('#app')).borderTopLeftRadius),inner:(parseFloat(before.borderTopLeftRadius)+parseFloat(css.borderTopWidth))*scale,ring:before.content,shadow:before.boxShadow,background:css.backgroundColor};
+    });
+    assert.ok(Math.abs(ring.radius-22)<.05&&Math.abs(ring.root-22)<.05&&Math.abs(ring.inner-22)<.05&&ring.ring!=='none'&&ring.shadow!=='none'&&ring.background==='rgba(0, 0, 0, 0)',JSON.stringify(ring));
+    await widgetEnabled.uncheck();
+    await wait(async()=>widgetPage.isClosed());
     checks.appearancePersisted=true;
   }else if(mode==='upgrade'){
     await page.locator('.shell').waitFor();
     const w=await command('workspace');
     assert.equal(w.nickname,'Upgrade QA');assert.equal(w.server,'Phoenix');
-    assert.equal(BigInt(w.capital),500n);assert.equal(w.advanced,true);
+    assert.equal(BigInt(w.capital),500n);assert.equal(BigInt(w.available),500n);assert.equal(w.advanced,true);
+    await navigate('Баланс');
+    const legacyBalance=page.getByRole('main',{name:'Баланс',exact:true});
+    await legacyBalance.getByText('$500',{exact:true}).first().waitFor();
+    await legacyBalance.getByText('Исторические счета',{exact:true}).click();
+    await legacyBalance.getByText('Банк',{exact:true}).waitFor();
+    assert.equal(await legacyBalance.getByRole('button',{name:'Добавить счёт',exact:true}).count(),0);
     assert.equal(w.staticIdentity.id,null);assert.equal(w.staticIdentity.state,'unconfirmed');
     // Actual native profile refreshes must not remount the static input or
     // write an immutable identity. Only the explicit second-step button may
@@ -253,9 +321,8 @@ try{
     assert.equal(await cloud('sync'),null);
     await assert.rejects(cloud('enable')); // no Google token or user profile
     checks.offlineSyncQueue=true;
-    const account=(await command('workspace')).accounts[0].id;
     const goal=await action('goal-add',{title:'QA локальная цель',amount:1500,enabled:true});
-    const trade=await action('stock-buy',{title:'QA локальный товар',account,amount:50,units:1});
+    const trade=await action('stock-buy',{title:'QA локальный товар',unified:true,amount:50,units:1});
     await action('rental-asset',{title:'QA локальное имущество',category:'Гараж',amount:500});
     const rental=(await command('workspace')).assets[0].asset.id;
     const first=await testImage('#a361ba'),replacement=await testImage('#3074ab');
@@ -271,12 +338,16 @@ try{
   }else if(mode==='farm-rules'){
     await onboard('NEXORA_QA_Stable_Farm');
     await action('preference',{key:'game_processes',value:'nexora-qa-never-game.exe'});
-    const account=(await command('workspace')).accounts[0].id;
-    const settings={slots:[{account,region:{x:0,y:0,width:40,height:20},track:true}],interval:3,maxDelta:1000000,delivery:true,reportRegion:null};
+    const accounts=(await command('workspace')).accounts;
+    const bank=accounts.find(a=>a.name==='Банк').id;
+    const cash=accounts.find(a=>a.name==='Наличные').id;
+    const settings={slots:[{account:bank,region:{x:0,y:0,width:40,height:20},track:true},{account:cash,region:{x:0,y:25,width:40,height:20},track:true}],interval:3,maxDelta:1000000,delivery:true,reportRegion:null};
     await farm('save',{...settings,job:'Дальнобойщик'});
-    await farm('save',{...settings,job:'Таксист',interval:7});
+    await assert.rejects(farm('save',{...settings,slots:[settings.slots[0],settings.slots[0]],job:'Дальнобойщик'}));
+    await farm('save',{...settings,slots:[settings.slots[0]],job:'Таксист',interval:7});
     const truck=await farm('status',{job:'Дальнобойщик'}),taxi=await farm('status',{job:'Таксист'});
     assert.equal(truck.config.delivery,true);assert.equal(taxi.config.delivery,false);
+    assert.deepEqual(truck.config.slots.map(s=>s.account),[bank,cash]);assert.equal(taxi.config.slots.length,1);
     assert.equal(taxi.config.interval,7);assert.equal(truck.config.interval,3);
     assert.equal(truck.capability.report,'truck');assert.equal(taxi.capability.mode,'balance_only');
     const manual=await farm('status',{job:'Рыбак'});
@@ -342,6 +413,7 @@ try{
     await page.getByRole('button',{name:'Начать сессию',exact:true}).click();
     const dialog=page.getByRole('dialog').filter({hasText:'Начать фарм'});
     await dialog.getByLabel('Работа',{exact:true}).selectOption('Рыбак');
+    assert.equal(await dialog.locator('#form-account').count(),0);
     await dialog.getByLabel('Отобразить виджет фарма',{exact:true}).uncheck();
     await dialog.getByRole('button',{name:'Начать сессию',exact:true}).click();
     await dialog.waitFor({state:'hidden'});

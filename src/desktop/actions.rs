@@ -123,7 +123,6 @@ pub async fn action(
 }
 
 fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Result<Value> {
-    let account = optional(data, "account");
     let item = text(data, "id");
     let title = text(data, "title");
     let enabled = data["enabled"].as_bool().unwrap_or_default();
@@ -212,6 +211,14 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
         .map_err(err)?
         .ok_or("Сначала выберите сервер")?;
     let server = server.as_str();
+    // Old IPC commands remain compatible, but unified operations route on
+    // the active server; never trust account IDs supplied for unified mode.
+    let posting_account = if data["unified"].as_bool() == Some(true)
+        && matches!(name, "entry" | "goal-purchase" | "stock-buy" | "stock-sell" | "stock-quote" |
+            "trade-add" | "trade-sell" | "trade-expense" | "farm-start" | "rental-entry") {
+        Some(ledger.unified_posting_account(server).map_err(err)?)
+    } else { None };
+    let account = posting_account.as_deref().or_else(|| optional(data, "account"));
     match name {
         "server" => {
             let target=text_at("server");
@@ -366,6 +373,20 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
             ledger
                 .revise_routed_entry(server, id(data, "id")?, num("version")?, revision, routing)
                 .map_err(err)?;
+        }
+        "reconcile-total" => {
+            let parse_total = |key: &str| -> Result<i128> {
+                let raw = data[key].as_str().map(str::to_owned).unwrap_or_else(||data[key].to_string());
+                raw.replace([' ', '\u{202f}', '\u{a0}'], "").parse().map_err(err)
+            };
+            let threshold = setting(ledger, "reconciliation_threshold")?
+                .and_then(|s| s.parse().ok()).unwrap_or(200);
+            let reason = match text_at("reason") {
+                "adjustment" => Some(false),
+                "unrecorded" => Some(true),
+                _ => None,
+            };
+            ledger.reconcile_total(server,parse_total("expected")?,parse_total("actual")?,reason,threshold,now()).map_err(err)?;
         }
         "reconcile" => {
             let report = ReportedBalance {

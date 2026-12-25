@@ -112,8 +112,7 @@
   </header>
 
   <dl class="glass finance-metrics" aria-label={t("Финансовые показатели")}>
-    <div title={t("Остатки по всем активным счетам")}><dt>{t("Общий капитал")}</dt><dd>{money(w.capital)}</dd><small class="muted metric-context">{f('capitalContext')}</small></div>
-    <div title={t("Остатки по счетам, доступным для покупок")}><dt>{t("Доступно")}</dt><dd>{money(w.available)}</dd><small class="muted metric-context">{f('availableContext')}</small></div>
+    <div><dt>{t("Общий баланс")}</dt><dd>{money(w.available)}</dd><small class="muted metric-context">{f('balanceSource')}</small></div>
     <div title={t("Проводки дохода за выбранный период")}><dt>{t("Доходы за период")}</dt><dd class="positive">{money(totals.income)}</dd>{@render delta(totals.income,previous?.income)}</div>
     <div title={t("Обычные расходы и покупки целей. Расходы сделок учтены в их результате.")}><dt>{t("Расходы за период")}</dt><dd>{money(totals.expense)}</dd>{@render delta(totals.expense,previous?.expense,true)}</div>
     <div title={t("Доходы минус расходы, плюс проценты и чистый результат перекупа")}><dt>{t("Чистая прибыль")}</dt><dd class:positive={totals.profit > 0n} class:negative={totals.profit < 0n}>{signed(totals.profit)}</dd>{@render delta(totals.profit,previous?.profit)}</div>
@@ -172,13 +171,9 @@
 
   <div class="finance-overview">
     <section class="glass finance-panel">
-      <div class="between"><h2><Wallet size={17}/> {t("Счета")}</h2><button class="text-button destination-link" title={t("Все счета")} onclick={() => go('accounts')}>{f('openAccounts')} <ArrowRight size={15} aria-hidden="true"/></button></div>
-      <ul class="finance-list">
-        {#each w.accounts.slice(0, 4) as account (account.id)}
-          {@const Icon=accountIcon(account.id,account.name,account.available)}
-          <li><span class="finance-row-label"><Icon size={15}/><span>{account.name}<small>{t(account.available ? 'Доступно' : 'В капитале')}</small></span></span><strong>{money(account.balance)}</strong></li>
-        {:else}<li class="muted">{t("Счетов пока нет.")}</li>{/each}
-      </ul>
+      <div class="between"><h2><Wallet size={17}/> {t("Баланс")}</h2><button class="text-button destination-link" onclick={() => go('accounts')}>{f('checkBalance')} <ArrowRight size={15} aria-hidden="true"/></button></div>
+      <strong>{money(w.available)}</strong><p class="muted">{f('balanceSource')}</p>
+      {#if amount(w.capital)!==amount(w.available)}<small class="muted">{t("Общий капитал")} {money(w.capital)}</small>{/if}
     </section>
     <section class="glass finance-panel">
       <div class="between"><h2><Target size={17}/> {t("Приоритетные цели")}</h2><button class="text-button destination-link" title={t("Все цели")} onclick={() => go('goals')}>{f('openGoals')} <ArrowRight size={15} aria-hidden="true"/></button></div>
@@ -201,7 +196,7 @@
           {#each rows as row (row.id)}
             {@const Icon=movementIcon(row)}
             <li><button class="finance-entry" onclick={()=>{operation=row;operationDialog?.showModal();}}>
-              <span class="finance-row-label"><Icon size={15}/><span>{row.category || t(kinds[row.kind])}<small>{row.credit??row.debit??t(kinds[row.kind])} · {rowDate.format(row.date*1000)}</small></span></span>
+              <span class="finance-row-label"><Icon size={15}/><span>{row.category || t(kinds[row.kind])}<small>{[6,7,8].includes(row.kind)?[row.debit,row.credit].filter(Boolean).join(' → '):t(kinds[row.kind])} · {rowDate.format(row.date*1000)}</small></span></span>
               <strong class:positive={direction(row)>0} class:negative={direction(row)<0}>{movement(row)}</strong>
             </button></li>
           {:else}<li class="muted">{t("Операций пока нет.")}</li>{/each}
@@ -218,8 +213,8 @@
     <dl class="finance-pairs">
       <div><dt>{t(kinds[operation.kind])}</dt><dd>{movement(operation)}</dd></div>
       <div><dt>{t("Дата и время")}</dt><dd>{rowDate.format(operation.date*1000)}</dd></div>
-      {#if operation.debit}<div><dt>{t("Списание")}</dt><dd>{operation.debit}</dd></div>{/if}
-      {#if operation.credit}<div><dt>{t("Зачисление")}</dt><dd>{operation.credit}</dd></div>{/if}
+      {#if [6,7,8].includes(operation.kind)&&operation.debit}<div><dt>{t("Списание")}</dt><dd>{operation.debit}</dd></div>{/if}
+      {#if [6,7,8].includes(operation.kind)&&operation.credit}<div><dt>{t("Зачисление")}</dt><dd>{operation.credit}</dd></div>{/if}
     </dl>
     {#if operation.comment}<p class="muted row-detail">{operation.comment}</p>{/if}
     <footer class="dialog-actions"><button class="secondary" onclick={()=>{operationDialog?.close();go('history');}}>{t("Открыть журнал")}</button></footer>
@@ -238,4 +233,11 @@
   .metric-context{display:block;font-size:.74rem;line-height:1.35;margin-top:4px;overflow-wrap:anywhere}
   .finance-panel .between:has(>.destination-link){flex-wrap:wrap;gap:5px 8px}
   .destination-link{white-space:normal;overflow-wrap:anywhere;gap:4px;font-size:.79rem;padding:3px 5px;min-height:27px}
+
+  .finance-metrics {grid-template-columns:minmax(0,1.4fr) repeat(3,minmax(0,1fr))}
+  @media(max-width:960px) {
+    .finance-metrics {grid-template-columns:repeat(2,minmax(0,1fr))}
+    .finance-metrics div:nth-child(n) {grid-column:auto}
+    .finance-metrics div:nth-child(odd) {border-left:0}
+  }
 </style>

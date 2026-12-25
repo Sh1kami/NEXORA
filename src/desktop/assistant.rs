@@ -52,8 +52,21 @@ fn chat_history(ledger:&nexora::Ledger,key:&str)->Result<Vec<Value>>{
     Ok(history)
 }
 
+// A voice transcript can mangle both the officer noun and УК. This is
+// a routing signal, NOT a correction of the user's facts or a charge.
+fn ambiguous_rp_charge(question:&str)->bool {
+    let lower=question.to_lowercase();
+    let words=lower.split(|c:char|!c.is_alphanumeric()).collect::<Vec<_>>();
+    let noisy_officer=words.iter().any(|word|word.starts_with("госняк")||word.starts_with("гойсник"));
+    let officer=noisy_officer||words.iter().any(|word|word.starts_with("госник"));
+    let noisy_code=words.iter().any(|word|matches!(*word,"ука"|"уко"));
+    let criminal_code=noisy_code||words.contains(&"ук");
+    let charge_cue=words.iter().any(|word|word.bytes().next().is_some_and(|b|b.is_ascii_digit())||word.starts_with("стать")||*word=="по");
+    officer&&criminal_code&&charge_cue&&(noisy_officer||noisy_code||legal::article_reference(question).is_none())
+}
+
 fn requires_rules(question:&str)->bool {
-    if legal::article_reference(question).is_some()||external_law(question){return true;}
+    if legal::article_reference(question).is_some()||external_law(question)||ambiguous_rp_charge(question){return true;}
     let lower_question=question.to_lowercase();
     if game_topic(question)&&["можно ли","правомер","разреш","запрещ","наруш","наказ","allowed","prohibited","violation"].iter().any(|term|lower_question.contains(term)){return true;}
     let lower=legal::normalize_query(question);
@@ -216,6 +229,36 @@ fn case_fallback(question:&str,language:&str,matches:&[legal::Match],docs:&[lega
     };
     let relevant=matches.iter().filter(|item|Some(item.id)==exact.map(|doc|doc.id)||Some(item.id)==drive.map(|doc|doc.id)||docs.iter().any(|doc|doc.id==item.id&&is_procedure_document(doc))).collect::<Vec<_>>();
     Some(json!({"answer":assessment,"sources":relevant,"verdict":"uncertain","evidenceQuote":evidence_quote,"guidance":guidance,"definition":definition}))
+}
+
+fn needs_detention_clarification(question:&str,language:&str,reference:Option<&(&'static str,String)>)->bool{
+    ambiguous_rp_charge(question)||(detention_guidance(question,language).is_some()&&reference.is_none()&&!legal::is_nrd(question))
+}
+
+/// No guessed article, action, verdict or model invocation on an unresolved
+/// possible RP detention. Only cite the selected server's retrieved procedure.
+fn clarify_detention(question:&str,language:&str,matches:&[legal::Match],docs:&[legal::Match])->Value {
+    let noisy=ambiguous_rp_charge(question)&&detention_guidance(question,language).is_none();
+    let answer=match (language,noisy){
+        ("uk",true)=>"Чи правильно я зрозумів, що правоохоронець затримує твого персонажа? Уточни, що саме він зробив, яку дію тобі ставить у вину і точний номер статті КК з підпунктом. Поки цього не знаємо, оцінити правомірність затримання не можна.",
+        ("en",true)=>"Did you mean an officer is detaining your character? Please confirm what happened, the alleged conduct and the exact criminal-code article including its subsection. I cannot assess the detention before we know that.",
+        ("kk",true)=>"Қызметкер кейіпкеріңізді ұстады ма? Не болғанын, қандай әрекет үшін және қылмыстық кодекстің нақты бабы мен тармағын анықтаңыз. Әзірше ұстаудың негізін бағалау мүмкін емес.",
+        (_,true)=>"Правильно ли я понял, что сотрудник задерживает твоего персонажа? Уточни, что именно он делает, какое действие тебе вменяет и точный номер статьи УК с подпунктом. Пока этого не знаем, правомерность задержания оценить нельзя.",
+        ("uk",false)=>"Уточни точний номер статті та підпункт, а також яку дію тобі ставлять у вину. Без цього не можна встановити підставу затримання чи зробити висновок про порушення.",
+        ("en",false)=>"Please confirm the exact article, subsection and what conduct is alleged. Without that, I cannot assess the grounds for detention or make a finding about a violation.",
+        ("kk",false)=>"Нақты бапты, тармақты және қандай әрекет үшін айыпталғаныңызды анықтаңыз. Онсыз ұстаудың негізін бағалау мүмкін емес.",
+        _=>"Уточни точный номер статьи и подпункт, а также какое действие тебе вменяют. Без точной нормы и обстоятельств нельзя судить о правомерности задержания.",
+    };
+    let procedures=docs.iter().filter(|doc|is_procedure_document(doc)).collect::<Vec<_>>();
+    let sources=matches.iter().filter(|item|procedures.iter().any(|doc|doc.id==item.id)).collect::<Vec<_>>();
+    let evidence_quote=procedures.first().map(|doc|excerpt(&doc.text,550));
+    let guidance=match language{
+        "uk"=>"Якщо йдеться про затримання, спокійно попроси пояснити його підставу, назвати точну норму й докази. Поясни факти, не чини опору та не вигадуй алібі.",
+        "en"=>"If you are being detained, calmly ask for the grounds, exact rule and evidence. Explain the facts, avoid resisting and do not invent an alibi.",
+        "kk"=>"Егер ұсталсаңыз, себебін, нақты бапты және дәлелді сабырмен сұраңыз. Нақты фактілерді түсіндіріңіз, қарсылық көрсетпеңіз.",
+        _=>"Если тебя задерживают, спокойно попроси назвать основание, точную статью и доказательства. Объясни, что именно делал, не сопротивляйся и не выдумывай алиби.",
+    };
+    json!({"answer":answer,"sources":sources,"verdict":"uncertain","evidenceQuote":evidence_quote,"guidance":guidance,"general":false})
 }
 
 fn game_term(question:&str,language:&str)->Option<&'static str>{
@@ -812,8 +855,20 @@ pub async fn assistant(
                 let direct_reference=legal::article_reference(question);
                 let reference=direct_reference.clone().or_else(||if followup{legal::article_reference(&search_query)}else{None});
                 let detention=detention_guidance(&search_query,&language).is_some();
+                let possible_detention=ambiguous_rp_charge(&search_query)||detention;
+                if rules_required {
+                    if let Some(other)=legal::conflicting_server(&search_query,&server){
+                        let answer=match language.as_str(){
+                            "uk"=>format!("Обрано сервер {server}, але запит містить {other}. Уточни сервер або зміни активного персонажа перед пошуком норм."),
+                            "en"=>format!("The selected server is {server}, but your question names {other}. Confirm which server you mean or switch the active profile before looking up rules."),
+                            "kk"=>format!("Таңдалған сервер — {server}, бірақ сұрағыңызда {other} аталған. Серверді нақтылаңыз немесе белсенді профильді ауыстырыңыз."),
+                            _=>format!("Выбран сервер {server}, а в вопросе указан {other}. Уточни сервер или переключи активный профиль перед поиском правил."),
+                        };
+                        return Ok(json!({"answer":answer,"sources":[],"verdict":"uncertain","general":false}));
+                    }
+                }
                 let source_query=if direct_reference.is_some(){question}else{&search_query};
-                let matches=if rules_required{legal::assistant_sources(&db,&server,source_query,detention,5)?}else{Vec::new()};
+                let matches=if rules_required{legal::assistant_sources(&db,&server,source_query,possible_detention,5)?}else{Vec::new()};
                 if matches.iter().any(|item|item.source=="https://forum.majestic-rp.ru/"){
                     archive_freshness=legal::archive_freshness(&db).ok();
                 }
@@ -827,6 +882,12 @@ pub async fn assistant(
                             json!({"answer":article.text,"sources":matches.iter().filter(|item|item.id==article.id).collect::<Vec<_>>(),"reference":true})
                         }else{json!({"answer":null,"sources":[],"missingReference":format!("{title} {number}")})});
                     }
+                }
+                // There is no reliable exact accusation in a garbled or abbreviated
+                // detention question. Avoid the slow general model and do not
+                // allow related search hits to stand in for the missing article.
+                if needs_detention_clarification(&search_query,&language,reference.as_ref()){
+                    return Ok(clarify_detention(&search_query,&language,&matches,&docs));
                 }
                 let mut fallback=case_fallback(&search_query,&language,&matches,&docs,reference.as_ref());
                 if let Some((title,number))=&reference{
@@ -850,10 +911,15 @@ pub async fn assistant(
                 let evidence:Vec<_>=docs.iter().take(if compact{3}else{5}).map(|doc|source_evidence(doc,&search_query,if compact{380}else{550})).collect();
                 if rules_required&&evidence.is_empty(){return Ok(fallback.unwrap_or_else(||json!({"answer":null,"sources":[],"verdict":"uncertain","guidance":guidance})));}
                 let normalized=legal::normalize_query(source_query);
-                let model_context=if compact{context.iter().rev().take(1).map(|turn|json!({
+                let mut model_context:Vec<Value>=if compact{context.iter().rev().take(1).map(|turn|json!({
                     "question":turn["question"].as_str().unwrap_or("").chars().take(180).collect::<String>(),
                     "answer":turn["answer"].as_str().unwrap_or("").chars().take(260).collect::<String>(),
                 })).collect()}else{context.clone()};
+                if rules_required{
+                    // Earlier model assertions (including a pre-upgrade NPC
+                    // hallucination) are not legal evidence. Keep user facts only.
+                    for turn in &mut model_context{turn["answer"]=Value::Null;}
+                }
                 let input=json!({"question":question,"language":language,"server":server,"history":model_context,"sources":evidence,"rules_required":rules_required});
                 let output_result=(|| -> Result<Value> {
                 Ok(if provider=="cloud" {
@@ -1064,6 +1130,42 @@ mod tests {
         let earlier=[json!({"question":"Меня кафают за НРД, хотя я рубил деревья","answer":"Проверь основание."})];
         assert!(situational_query("А если он не отпускает?",&earlier).contains("НРД"));
         assert!(!situational_query("Ты любишь пиццу?",&earlier).contains("НРД"));
+    }
+
+    #[test]
+    fn noisy_and_abbreviated_voice_charge_cannot_reach_general_inference(){
+        let noisy="Что делать если мне госняка фэйт по 12-й ука? Хотя я просто рубил деревья.";
+        let corrected="Что делать, если меня госник кафает по двенадцатой УК? Хотя я просто рубил деревья.";
+        let docs=[
+            rule(1,"Phoenix","Процессуальный кодекс","ПК · 3.1","Основания задержания\n\nТестовая процедура."),
+            rule(2,"Phoenix","Уголовный кодекс","УК · 12.1","Условная статья, не указанная в вопросе."),
+            rule(3,"Phoenix","Основные правила проекта","ОПП · 2.2","Тестовый текст об NPC."),
+        ];
+        for question in [noisy,corrected]{
+            let reference=legal::article_reference(question);
+            assert!(requires_rules(question));
+            assert!(reference.is_none());
+            assert!(needs_detention_clarification(question,"ru",reference.as_ref()));
+            let result=clarify_detention(question,"ru",&docs,&docs);
+            assert_eq!(result["verdict"],"uncertain");
+            assert_eq!(result["general"],false);
+            assert!(result["answer"].as_str().unwrap().contains("точный номер статьи"));
+            assert!(result["guidance"].as_str().unwrap().contains("доказательства"));
+            assert_eq!(result["sources"].as_array().unwrap().len(),1);
+            assert_eq!(result["sources"][0]["id"],1);
+            assert_eq!(result["evidenceQuote"],docs[0].text);
+            assert!(!result["answer"].as_str().unwrap().contains("NPC"));
+        }
+        assert!(clarify_detention(noisy,"ru",&docs,&docs)["answer"].as_str().unwrap().starts_with("Правильно ли"));
+        let exact="Меня госник кафает по УК 12.1, хотя я рубил деревья";
+        assert!(requires_rules(exact));
+        assert!(!needs_detention_clarification(exact,"ru",legal::article_reference(exact).as_ref()));
+        let truncated_noise="Мне госняка фэйт по УК 12.1";
+        assert!(needs_detention_clarification(truncated_noise,"ru",legal::article_reference(truncated_noise).as_ref()));
+        assert!(!requires_rules("Как приготовить пиццу с грибами?"));
+        assert!(!needs_detention_clarification("Как приготовить пиццу с грибами?","ru",None));
+        assert_eq!(legal::conflicting_server("Меня задержали на Denver по УК 12.1","Phoenix"),Some("Denver"));
+        assert_eq!(legal::conflicting_server("Меня задержали на Phoenix по УК 12.1","Phoenix"),None);
     }
 
     #[test]

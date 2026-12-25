@@ -22,7 +22,7 @@ const labels={
   quickMenu:['Меню в игре','Меню у грі','In-game menu','Ойын мәзірі'],
   balanceSource:['По записанным операциям NEXORA','За записаними операціями NEXORA','From your NEXORA records','NEXORA жазбалары бойынша'],
   balanceCheckHint:['Сравнить с фактическим балансом в игре','Порівняти з фактичним балансом у грі','Compare with the actual in-game balance','Ойындағы нақты баланспен салыстыру'],
-  accountsLink:['Мои счета','Мої рахунки','My accounts','Менің шоттарым'],
+  accountsLink:['Баланс','Баланс','Balance','Баланс'],
   goalEmptyHint:['Укажи, на что хочешь накопить и сколько это стоит.','Вкажи, на що хочеш накопичити та скільки це коштує.','Set what you want to save for and its price.','Не үшін жинайтыныңды және оның бағасын көрсет.'],
   goalExistingHint:['Главную цель можно выбрать при редактировании существующей цели.','Головну ціль можна вибрати під час редагування наявної цілі.','Set an existing goal as your main goal when editing it.','Бар мақсатты өңдеу кезінде басты мақсат ретінде таңдауға болады.'],
   goalPurchase:['Учесть покупку','Облікувати купівлю','Record goal purchase','Мақсат сатып алуды есепке алу'],
@@ -38,7 +38,7 @@ const labels={
   cancelSession:['Отменить сессию','Скасувати сесію','Cancel session','Сессияны болдырмау'],
   openTrade:['К сделкам','До угод','View trades','Мәмілелерге'],
   openFarm:['К фарму','До фарму','View farming','Фармға'],
-  openAccounts:['Все счета','Усі рахунки','All accounts','Барлық шоттар'],
+  openAccounts:['Баланс','Баланс','Balance','Баланс'],
   openGoals:['Все цели','Усі цілі','All goals','Барлық мақсаттар'],
   openHistory:['Вся история','Уся історія','All transactions','Барлық операциялар'],
   capitalContext:['Все активные счета','Усі активні рахунки','All active accounts','Барлық белсенді шоттар'],
@@ -88,7 +88,7 @@ export function friendly(locale:Locale,key:FriendlyAction):string {
  * and the More directory. They do not rename or remove any stable route. */
 const routeHints={
   home:['Баланс и быстрые записи','Баланс і швидкі записи','Balance and quick records','Баланс және жылдам жазбалар'],
-  accounts:['Наличные, банк и вклады','Готівка, банк і вклади','Cash, bank and deposits','Қолма-қол ақша, банк және салымдар'],
+  accounts:['Общий баланс и сверка','Загальний баланс і звірка','Combined balance and reconciliation','Жиынтық баланс және салыстыру'],
   history:['Журнал всех записанных операций','Журнал усіх записаних операцій','All recorded transactions','Барлық жазылған операциялар'],
   income:['Полученные деньги','Отримані гроші','Money received','Алынған ақша'],
   expense:['Потраченные деньги','Витрачені гроші','Money spent','Жұмсалған ақша'],

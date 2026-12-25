@@ -1,6 +1,6 @@
 .liquid-definitions{position:absolute;pointer-events:none}
 html.child-window,html.child-window body,html.child-window #app{background:transparent!important}
-.child-window #app{overflow:hidden;border-radius:22px;isolation:isolate}
+.child-window #app{--aux-window-radius:22px;overflow:hidden;border-radius:var(--aux-window-radius);isolation:isolate}
 .updater-window{border-radius:22px;width:100%;height:100%;min-width:0;min-height:0;max-width:100%;max-height:100%;overflow:hidden;display:flex;flex-direction:column;padding:15px 19px 16px}
 .updater-title,.updater-title>div,.update-summary{display:flex;align-items:center;gap:9px}
 .updater-title>div{flex:1;height:36px;font-weight:620;user-select:none}
@@ -92,13 +92,28 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
 :root.child-window .overlay{--widget-opacity:var(--window-alpha,.73)}
 :root.child-window[data-liquid=on] .overlay.glass:not(.lg-host):not(.widget-content-only),
 :root.child-window[data-liquid=on] .updater-window:not(.lg-host){background:linear-gradient(145deg,rgb(var(--material) / var(--widget-opacity)),rgb(var(--canvas) / var(--widget-opacity)))}
-:root.child-window .widget-overlay{overflow:hidden}
-:root.child-window .widget-overlay{width:calc(100% / var(--widget-scale,1));height:calc(100% / var(--widget-scale,1));font-size:1rem;transform:scale(var(--widget-scale,1));transform-origin:top left}
+/* Native auxiliary regions are 22 DIP at every widget zoom. Compensate
+   the inner transform so the visible optical pane and its ring agree with
+   the actual fixed-radius window clip, rather than scaling to 35.2 DIP. */
+:root.child-window .widget-overlay{overflow:hidden;position:relative;
+  width:calc(100% / var(--widget-scale,1));height:calc(100% / var(--widget-scale,1));font-size:1rem;
+  --widget-edge-radius:calc(var(--aux-window-radius,22px) / var(--widget-scale,1));
+  --widget-ring-radius:max(0px,calc(var(--widget-edge-radius) - 1px));
+  border-radius:var(--widget-edge-radius);
+  transform:scale(var(--widget-scale,1));transform-origin:top left
+}
 .widget-overlay.widget-low-opacity{--text:#f4f5fa;--muted:#e0e3ef;--positive:#9be6cc;--negative:#ffacbd;color:var(--text);text-shadow:0 1px 2px #000c}
 .overlay .quick-menu button,.overlay .widget-body .two button,.overlay .quick-form>button{background:var(--accent);color:var(--accent-ink);border-color:var(--line)}
 .widget-overlay .between>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :root.child-window .widget-content-only{background:transparent!important;border-color:transparent!important;box-shadow:none!important;backdrop-filter:none!important;outline:none!important;text-shadow:0 1px 4px #000,0 0 6px #000}
-:root.child-window .widget-content-only.widget-outline-only{border-color:var(--accent)!important;box-shadow:inset 0 0 8px color-mix(in srgb,var(--accent) 20%,transparent)!important}
+/* A dedicated inset rounded ring, not an outline-offset on a transformed
+   box. It has one physical width at every scale and no colored corner fill. */
+:root.child-window .widget-content-only.widget-outline-only{border-color:transparent!important}
+:root.child-window .widget-outline-only::before{
+  content:'';position:absolute;inset:0;border-radius:var(--widget-ring-radius);pointer-events:none;z-index:2;
+  box-shadow:inset 0 0 0 calc(1px / var(--widget-scale,1)) var(--accent),
+    inset 0 0 calc(8px / var(--widget-scale,1)) color-mix(in srgb,var(--accent) 20%,transparent)
+}
 :root.child-window .widget-content-only.widget-low-opacity{text-shadow:0 1px 2px #000c!important}
 .widget-overlay .overlay-header .icon-button{opacity:0;pointer-events:none;transition:opacity .18s}
 .widget-overlay.widget-controls-visible .overlay-header .icon-button,.widget-overlay:focus-within .overlay-header .icon-button{opacity:1;pointer-events:auto}
@@ -121,6 +136,15 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
   outline:1px solid color-mix(in srgb,var(--neon-color,var(--accent)) 52%,transparent);
   outline-offset:-2px;box-shadow:inset 0 0 8px var(--accent-glow)
 }
+/* A widget neon rim is a rounded shadow, clipped with the same compensated
+   radius as the pane. Do not let the generic outline create a second path. */
+:root.child-window[data-neon=on]:not([data-fx=off]) .widget-overlay:not(.widget-content-only){
+  outline:none;box-shadow:inset 0 0 calc(12px / var(--widget-scale,1)) color-mix(in srgb,var(--neon-color,var(--accent)) 22%,transparent)
+}
+:root.child-window[data-neon=on]:not([data-fx=off]) .widget-overlay:not(.widget-content-only)::before{
+  content:'';position:absolute;inset:0;border-radius:var(--widget-ring-radius);pointer-events:none;z-index:2;
+  box-shadow:inset 0 0 0 calc(1px / var(--widget-scale,1)) color-mix(in srgb,var(--neon-color,var(--accent)) 60%,transparent)
+}
 @property --neon-angle{syntax:'<angle>';inherits:false;initial-value:0deg}
 :root[data-neon=on]:not([data-fx=off])[data-neon-animation=on]:not(.reduce-motion):not([data-effects=minimal]) :is(.simple-balance,.overlay,.updater-window,.finance-chart,.settings-card):not(.widget-content-only){position:relative}
 :root[data-neon=on]:not([data-fx=off])[data-neon-animation=on]:not(.reduce-motion):not([data-effects=minimal]) :is(.simple-balance,.overlay,.updater-window,.dialog[open],.finance-chart,.settings-card):not(.widget-content-only)::after{
@@ -128,6 +152,10 @@ html.child-window,html.child-window body,html.child-window #app{background:trans
   background:conic-gradient(from var(--neon-angle),transparent 0deg,color-mix(in srgb,var(--neon-color) 25%,transparent) 40deg,var(--neon-color) 78deg,#fff 91deg,var(--neon-color) 106deg,transparent 155deg);
   mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:exclude;
   animation:neon-contour 4s linear infinite;
+}
+/* ::after is measured in the pre-transform widget coordinate space. */
+:root.child-window[data-neon=on]:not([data-fx=off])[data-neon-animation=on]:not(.reduce-motion):not([data-effects=minimal]) .widget-overlay:not(.widget-content-only)::after{
+  padding:calc(2px / var(--widget-scale,1));border-radius:var(--widget-ring-radius)
 }
 :root[data-glass-idle="1"] :is(.simple-balance,.overlay,.updater-window,.dialog[open],.finance-chart,.settings-card)::after,
 :root[data-glass-adaptive="1"][data-glass-game="1"] :is(.simple-balance,.overlay,.updater-window,.dialog[open],.finance-chart,.settings-card)::after{animation-play-state:paused}

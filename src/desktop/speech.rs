@@ -80,6 +80,15 @@ pub(super) fn correct_game_speech(text:&str)->String {
     result
 }
 
+// Keep the model transcript intact. Suggestions never change legal references,
+// and must be explicitly applied by the user before sending.
+fn suggest_game_speech(text:&str)->Option<String>{
+    let candidate=correct_game_speech(text)
+        .replace("мне госняка фэйт","меня госник кафает")
+        .replace("Мне госняка фэйт","Меня госник кафает");
+    (candidate!=text).then_some(candidate)
+}
+
 fn trusted(url: &reqwest::Url) -> bool {
     url.scheme() == "https"
         && url.port().is_none()
@@ -234,7 +243,13 @@ fn install(app: &tauri::AppHandle, state: &State, dir: &Path) -> Result<()> {
             .arg("-xf")
             .arg(&archive)
             .arg("-C")
-            .arg(&output)
+            .arg(&output);
+        // b5907 supports an initial vocabulary prompt. The short Russian RP context
+        // biases decoding but never hardcodes an article number or an answer.
+        if locale == "ru" {
+            command.args(["--prompt", "Majestic RP, госник, кафает, кафнуть, наручники, статик, УК, ДК, НРП, метагейминг."]);
+        }
+        let mut child = command
             .creation_flags(0x08000000)
             .status()
             .map_err(err)?;
@@ -249,7 +264,7 @@ fn install(app: &tauri::AppHandle, state: &State, dir: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn transcribe(state: &State, dir: &Path, wav: &str) -> Result<String> {
+fn transcribe(state: &State, dir: &Path, wav: &str, locale: &str) -> Result<String> {
     use std::os::windows::process::CommandExt;
     if !installed(dir) {
         return Err("Сначала установите голосовой ввод".into());
@@ -274,15 +289,30 @@ fn transcribe(state: &State, dir: &Path, wav: &str) -> Result<String> {
         } else {
             "2"
         };
-        let mut child = std::process::Command::new(dir.join("Release/whisper-cli.exe"))
-            .arg("-m")
-            .arg(dir.join("model.bin"))
-            .arg("-f")
-            .arg(&input)
-            .args([
-                "-l", "auto", "-t", threads, "-ng", "-nt", "-np", "-otxt", "-of",
-            ])
-            .arg(&output)
+        let mut command = std::process::Command::new(dir.join("Release/whisper-cli.exe"));
+        let model=dir.join("model.bin");
+        // b5907's Windows CLI argv uses the system code page, not necessarily UTF-8.
+        // Its @response-file parser passes argument bytes through unchanged. Use it
+        // with ASCII filenames (and a same-volume hardlink for a non-ASCII model
+        // path when possible) so Cyrillic vocabulary always reaches the tokenizer
+        // in UTF-8. No new model or audio is downloaded or copied.
+        let prompted=if locale=="ru"{
+            let model_arg=model.to_str().filter(|text|text.is_ascii()).map(str::to_owned)
+                .or_else(||fs::hard_link(&model,temp.join("model.bin")).ok().map(|_|"model.bin".to_owned()));
+            if let Some(model_arg)=model_arg{
+                let args=format!("-m\n{model_arg}\n-f\nvoice.wav\n-l\nauto\n-t\n{threads}\n-ng\n-nt\n-np\n-otxt\n-of\ntext\n--prompt\nMajestic RP, госник, кафает, кафнуть, наручники, статик, УК, ДК, НРП, метагейминг.\n");
+                if fs::write(temp.join("args.txt"),args.as_bytes()).is_ok(){
+                    command.current_dir(&temp).arg("@args.txt");true
+                }else{false}
+            }else{false}
+        }else{false};
+        if !prompted{
+            // Preserve the original multilingual recognition path if the optional
+            // prompt cannot be safely prepared (e.g. a non-ASCII cross-volume path).
+            command.arg("-m").arg(&model).arg("-f").arg(&input)
+                .args(["-l","auto","-t",threads,"-ng","-nt","-np","-otxt","-of"]).arg(&output);
+        }
+        let mut child = command
             .creation_flags(0x08000000)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -309,7 +339,7 @@ fn transcribe(state: &State, dir: &Path, wav: &str) -> Result<String> {
         if text.is_empty() {
             return Err("Речь не распознана. Попробуйте ещё раз".into());
         }
-        Ok(correct_game_speech(&text).chars().take(1500).collect())
+        Ok(text.chars().take(1500).collect())
     })();
     let _ = fs::remove_dir_all(temp);
     result
@@ -334,7 +364,11 @@ pub async fn speech(
         #[cfg(windows)]
         match name.as_str(){
             "install"=>{install(&app,&state,&dir)?;return Ok(json!({"installed":true}));},
-            "transcribe"=>return Ok(json!({"text":transcribe(&state,&dir,data["wav"].as_str().ok_or("Не удалось прочитать запись голоса")?)?})),
+            "transcribe"=>{
+                let text=transcribe(&state,&dir,data["wav"].as_str().ok_or("Не удалось прочитать запись голоса")?,data["locale"].as_str().unwrap_or(""))?;
+                let suggestion=suggest_game_speech(&text);
+                return Ok(json!({"text":text,"suggestion":suggestion}));
+            },
             _=>{}
         }
         Err("Голосовой ввод недоступен".into())
@@ -347,6 +381,13 @@ mod tests {
     #[test]
     fn corrects_known_roleplay_slang_without_replacing_unrelated_words(){
         assert_eq!(correct_game_speech("Гостник может меня кефать? Кафе рядом."),"Госник может меня кафать? Кафе рядом.");
+    }
+    #[test]
+    fn suggests_rp_slang_without_changing_legal_reference(){
+        let raw="Что делать если мне госняка фэйт по 12-й ука? Хотя я просто рубил деревья";
+        assert_eq!(suggest_game_speech(raw).as_deref(),Some("Что делать если меня госник кафает по 12-й ука? Хотя я просто рубил деревья"));
+        assert_eq!(suggest_game_speech("УК 12.3, ДК 2.2, кафе и фэйт"),None);
+        assert_eq!(suggest_game_speech("Гостник может меня кефать? Кафе рядом.").as_deref(),Some("Госник может меня кафать? Кафе рядом."));
     }
     #[test]
     fn accepts_only_bounded_mono_pcm_wav() {

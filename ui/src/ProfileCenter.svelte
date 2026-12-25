@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getVersion } from '@tauri-apps/api/app';
   import { onMount } from 'svelte';
-  import { CircleUserRound, Github } from 'lucide-svelte';
+  import { CircleUserRound, Github, Globe2 } from 'lucide-svelte';
   import Logo from './Logo.svelte';
   import StaticIdentityEditor from './StaticIdentityEditor.svelte';
   import SyncBackupPanel from './SyncBackupPanel.svelte';
@@ -91,6 +91,7 @@
       {#if details.builtAt}<p>{t('buildDate')} · {new Date(details.builtAt).toLocaleDateString(locale)}</p>{/if}
     {/if}
     <div class="actions">
+      <button class="primary" onclick={()=>api.projectLink('website').catch(cause=>error=message(cause))}><Globe2 size={16}/> {t('officialWebsite')}</button>
       <button class="secondary" onclick={()=>api.projectLink('project').catch(cause=>error=message(cause))}><Github size={16}/> GitHub</button>
       <button class="secondary" onclick={()=>api.projectLink('developer').catch(cause=>error=message(cause))}>Shikami</button>
       <button class="secondary" onclick={()=>api.projectLink('changes').catch(cause=>error=message(cause))}>{t('appChanges')}</button>

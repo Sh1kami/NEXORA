@@ -5,7 +5,7 @@ import { donationUiEnabled } from '../../assets/release-features';
 export const routeGroups = [
   { id:'finance', title: 'Финансы', items: [
     { id: 'home', title: 'Сегодня', icon: House },
-    { id: 'accounts', title: 'Счета', icon: Wallet },
+    { id: 'accounts', title: 'Баланс', icon: Wallet },
     { id: 'history', title: 'История', icon: List },
     { id: 'income', title: 'Доходы', icon: ArrowDownLeft },
     { id: 'expense', title: 'Расходы', icon: ArrowUpRight },

@@ -80,6 +80,7 @@ async function navigate(name){
 async function form(title,submit,fields){
   const dialog=page.getByRole('dialog').filter({hasText:title});
   await dialog.waitFor();
+  assert.equal(await dialog.locator('#form-account,#form-target,#form-debit,#form-credit').count(),0,'Ordinary financial forms use one combined balance');
   for(const [label,value] of Object.entries(fields)) await dialog.getByLabel(label,{exact:true}).fill(value);
   await dialog.getByRole('button',{name:submit,exact:true}).click();
   await dialog.waitFor({state:'hidden'});
@@ -883,7 +884,9 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     const operations=page.locator('.finance-recent li strong');
     await operations.first().waitFor();
     assert.equal(await operations.count(),5);
-    assert.equal(await page.locator('.finance-metrics dd').nth(1).innerText(),balance);
+    assert.equal(await page.locator('.finance-metrics dt').first().innerText(),'Общий баланс');
+    assert.equal(await page.locator('.finance-metrics dd').count(),4);
+    assert.equal(await page.locator('.finance-metrics dd').first().innerText(),balance);
     const fullNavigation=page.getByRole('navigation',{name:'Разделы NEXORA'});
     for(const [name,count] of [['Финансы',6],['Игра',6],['Сообщество',4],['Приложение',6]]){
       assert.equal(await fullNavigation.getByRole('group',{name,exact:true}).getByRole('button').count(),count);
@@ -1081,17 +1084,19 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     const closed=quick.waitForEvent('close');
     await quick.getByRole('button',{name:'Закрыть окно'}).click();
     await closed;
-    await navigate('Счета');
+    await navigate('Баланс');
     await page.getByRole('button',{name:'Сверить баланс',exact:true}).first().click();
-    await page.getByRole('button',{name:'Сверить несколько счетов'}).click();
-    await page.getByRole('heading',{name:'Сверка нескольких счетов'}).waitFor();
+    const totalReconcile=page.getByRole('dialog').filter({hasText:'Сверить баланс'});
+    await totalReconcile.getByLabel('Фактический баланс, $').waitFor();
+    assert.equal(await totalReconcile.locator('#form-account,#form-target').count(),0);
+    assert.equal(await totalReconcile.getByRole('button',{name:'Сверить несколько счетов'}).count(),0);
     await screenshot('23-reconcile');
     await page.getByRole('dialog').getByRole('button',{name:'Отмена'}).click();
     await navigate('Цели');
     await page.getByRole('button',{name:'Новая цель'}).click();
     await form('Новая цель','Сохранить',{'Название':'Автомобиль','Стоимость, $':'500000'});
     await page.getByRole('heading',{name:'Автомобиль'}).waitFor();
-    for(const [name,file] of [['Перекуп','07-trade'],['Цели','08-goals'],['Фарм','09-farm'],['Счета','10-accounts'],['Доходы','11-income'],['Расходы','12-expense'],['Аренда','13-rentals'],['Аналитика','14-analytics'],['Игроки','15-players'],['Рейтинги','16-rankings'],['Достижения','17-achievements'],['Виджеты','18-widgets'],['Настройки','19-settings']]){
+    for(const [name,file] of [['Перекуп','07-trade'],['Цели','08-goals'],['Фарм','09-farm'],['Баланс','10-accounts'],['Доходы','11-income'],['Расходы','12-expense'],['Аренда','13-rentals'],['Аналитика','14-analytics'],['Игроки','15-players'],['Рейтинги','16-rankings'],['Достижения','17-achievements'],['Виджеты','18-widgets'],['Настройки','19-settings']]){
       await navigate(name);
       await screenshot(file);
     }

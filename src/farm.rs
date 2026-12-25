@@ -80,7 +80,115 @@ struct BalanceCheckpoint {
     ledger: i64,
 }
 
+/// A capture sample carries two independently calibrated wallet values from
+/// one screenshot. No individual wallet delta is ever posted by this path.
+#[derive(serde::Serialize,serde::Deserialize,PartialEq,Eq)]
+struct UnifiedBalanceCheckpoint {
+    generation:String,
+    observed_at:i64,
+    review_required:bool,
+    visible: i128,
+    wallet_values:[i64;2],
+    ledger: i128,
+    entry_count: i64,
+    entry_versions: i64,
+}
+
+fn unified_snapshot(tx:&rusqlite::Transaction<'_>, server:&str, visible:i128, wallet_values:[i64;2],
+    wallet_ids:[&str;2], generation:&str, observed_at:i64) -> Result<Option<UnifiedBalanceCheckpoint>> {
+    let mut stmt=tx.prepare("SELECT a.id,a.name,a.balance FROM accounts a
+      WHERE a.server=?1 AND a.available=1 AND a.archived=0 AND
+      NOT EXISTS(SELECT 1 FROM deposit_terms d WHERE d.account=a.id)
+      ORDER BY a.id")?;
+    let rows=stmt.query_map([server],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,i64>(2)?)))?;
+    let wallets=rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    let all_available:i64=tx.query_row("SELECT COUNT(*) FROM accounts WHERE server=?1 AND available=1 AND archived=0",[server],|r|r.get(0))?;
+    // Any extra available account, deposit, inactive account, duplicate
+    // calibrated wallet, or unknown label makes the observation partial.
+    if wallets.len()!=2||all_available!=2||wallet_ids[0]==wallet_ids[1]
+      || !wallets.iter().any(|a|a.1=="Банк") || !wallets.iter().any(|a|a.1=="Наличные")
+      || !wallet_ids.iter().all(|id|wallets.iter().any(|a|a.0==*id)) { return Ok(None); }
+    let ledger=wallets.iter().map(|a|i128::from(a.2)).sum();
+    let (entry_count,entry_versions)=tx.query_row(
+        "SELECT COUNT(*),COALESCE(SUM(version),0) FROM entries WHERE server=?1",
+        [server],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    Ok(Some(UnifiedBalanceCheckpoint{generation:generation.to_owned(),observed_at,review_required:false,visible,wallet_values,ledger,entry_count,entry_versions}))
+}
+
 impl Ledger {
+    /// A generation-scoped, aggregate checkpoint. A mixed/manual journal
+    /// change must account for the full physical delta or the capture pauses
+    /// for explicit review. Amount and journal watermark commit atomically.
+    /// Never call this for a partial, independently timed, or unstable pair.
+    pub fn observe_unified_farm_balance(
+        &mut self, server:&str, session:&str, generation:&str,
+        wallet_ids:[&str;2], amounts:[i64;2], now:i64, reset:bool, maximum_delta:i64,
+    )->Result<ObservedBalance>{
+        if amounts.iter().any(|n|*n<0)||now<0||maximum_delta<=0||generation.is_empty(){
+            return Err(Error::InvalidEntry);
+        }
+        let visible=amounts.iter().map(|n|i128::from(*n)).sum();
+        let tx=self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let active:bool=tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM farm_sessions WHERE id=?1 AND server=?2 AND state=0 AND started<=?3 AND transition_at<=?3)
+             AND EXISTS(SELECT 1 FROM local_settings WHERE key='active_server' AND value=?2)
+             AND EXISTS(SELECT 1 FROM local_settings WHERE key='farm_capture_session' AND value=?1)
+             AND EXISTS(SELECT 1 FROM local_settings WHERE key='farm_capture_generation' AND value=?4)",
+             params![session,server,now,generation],|r|r.get(0))?;
+        if !active { return Err(Error::StaleEntry); }
+        let Some(mut snapshot)=unified_snapshot(&tx,server,visible,amounts,wallet_ids,generation,now)? else {
+            return Ok(ObservedBalance::NeedsReview);
+        };
+        let key=format!("farm_ocr_unified/{session}");
+        let before=tx.query_row("SELECT value FROM local_settings WHERE key=?1",[&key],|r|r.get::<_,String>(0))
+            .optional()?.map(|s|serde_json::from_str::<UnifiedBalanceCheckpoint>(&s).map_err(|_|Error::InvalidEntry)).transpose()?;
+        let outcome = if let Some(mut previous)=before.filter(|p|p.generation==generation) {
+            if now<previous.observed_at {return Err(Error::StaleEntry);}
+            let physical_delta=visible-previous.visible;
+            let ledger_delta=snapshot.ledger-previous.ledger;
+            let journal_changed=snapshot.entry_count!=previous.entry_count||snapshot.entry_versions!=previous.entry_versions;
+            if physical_delta==ledger_delta {
+                // Even a manual write routed to the opposite wallet matches
+                // at the aggregate level: advance the checkpoint, no posting.
+                if physical_delta==0 {ObservedBalance::Unchanged}
+                else {ObservedBalance::AlreadyRecorded}
+            } else if previous.review_required||reset||journal_changed||ledger_delta!=0
+                || physical_delta.abs()>i128::from(maximum_delta)
+                || (amounts[0].cmp(&previous.wallet_values[0])==std::cmp::Ordering::Greater
+                    && amounts[1].cmp(&previous.wallet_values[1])==std::cmp::Ordering::Less)
+                || (amounts[0].cmp(&previous.wallet_values[0])==std::cmp::Ordering::Less
+                    && amounts[1].cmp(&previous.wallet_values[1])==std::cmp::Ordering::Greater) {
+                // Including net-zero journal transfers, edits, unrelated
+                // entries, or opposed physical changes of unequal magnitude:
+                // only explicit review can resolve the attribution. Keep
+                // the prior baseline and persist the latch: later movement
+                // alone cannot silently turn an old discrepancy into income.
+                previous.review_required=true;
+                previous.observed_at=now;
+                let saved=serde_json::to_string(&previous).map_err(|_|Error::InvalidEntry)?;
+                tx.execute("UPDATE local_settings SET value=?1 WHERE key=?2",params![saved,key])?;
+                tx.commit()?;
+                return Ok(ObservedBalance::NeedsReview);
+            } else {
+                let delta=i64::try_from(physical_delta).map_err(|_|Error::Overflow)?;
+                let primary=Self::unified_posting_account_in(&tx,server)?;
+                let entry=Entry{id:Uuid::new_v4(),server,
+                    kind:if delta>0{Kind::Income}else{Kind::Expense},
+                    amount:delta.checked_abs().ok_or(Error::Overflow)?,
+                    debit:(delta<0).then_some(primary.as_str()),credit:(delta>0).then_some(primary.as_str()),
+                    date:now,category:"Фарм",comment:"Автоучёт общего баланса HUD"};
+                Self::post_in_transaction(&tx,&entry)?;
+                tx.execute("INSERT INTO farm_entries(session,entry) VALUES(?1,?2)",params![session,entry.id.to_string()])?;
+                snapshot=unified_snapshot(&tx,server,visible,amounts,wallet_ids,generation,now)?.ok_or(Error::StaleEntry)?;
+                ObservedBalance::Recorded
+            }
+        } else {ObservedBalance::Baseline};
+        let saved=serde_json::to_string(&snapshot).map_err(|_|Error::InvalidEntry)?;
+        tx.execute("INSERT INTO local_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,saved])?;
+        tx.commit()?;
+        Ok(outcome)
+    }
+
     pub fn record_farm_trip(
         &mut self,
         server: &str,
@@ -529,6 +637,92 @@ fn active_time(active: i64, state: FarmState, then: i64, now: i64) -> Result<i64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unified_capture_matches_both_wallets_and_never_duplicates_manual_entries() -> Result<()> {
+        let mut ledger=Ledger::open(":memory:")?;
+        ledger.select_server("A")?;
+        let accounts=ledger.accounts("A")?;
+        let cash=accounts.iter().find(|a|a.name=="Наличные").unwrap().id.clone();
+        let bank=accounts.iter().find(|a|a.name=="Банк").unwrap().id.clone();
+        let session=ledger.start_farm_with_capture("A",&bank,"Дальнобойщик",0,true)?;
+        let generation=ledger.local_setting("farm_capture_generation")?.unwrap();
+        let observe=|l:&mut Ledger,amounts,now,reset|l.observe_unified_farm_balance(
+            "A",&session,&generation,[cash.as_str(),bank.as_str()],amounts,now,reset,1000);
+        let post=|l:&mut Ledger,kind:Kind,amount:i64,debit:Option<&str>,credit:Option<&str>,date:i64|{
+            l.post(&Entry{id:Uuid::new_v4(),server:"A",kind,amount,debit,credit,date,category:"",comment:""})
+        };
+        assert_eq!(observe(&mut ledger,[100,200],1,true)?,ObservedBalance::Baseline);
+        post(&mut ledger,Kind::Income,50,None,Some(bank.as_str()),2)?;
+        // Manually posted money to bank while the physical CASH HUD increased.
+        assert_eq!(observe(&mut ledger,[150,200],3,false)?,ObservedBalance::AlreadyRecorded);
+        assert_eq!(ledger.history("A",10)?.len(),1);
+        assert_eq!(observe(&mut ledger,[150,200],4,false)?,ObservedBalance::Unchanged);
+        // A transfer changes individual readings but not aggregate. No income.
+        assert_eq!(observe(&mut ledger,[100,250],5,false)?,ObservedBalance::Unchanged);
+        assert_eq!(ledger.history("A",10)?.len(),1);
+        // Genuine extra earnings with no intervening journal mutation post once.
+        assert_eq!(observe(&mut ledger,[110,260],6,false)?,ObservedBalance::Recorded);
+        assert_eq!(observe(&mut ledger,[110,260],7,false)?,ObservedBalance::Unchanged);
+        assert_eq!(ledger.history("A",10)?.len(),2);
+        assert!(matches!(observe(&mut ledger,[180,260],5,false),Err(Error::StaleEntry)));
+        assert_eq!(ledger.history("A",10)?.len(),2);
+        post(&mut ledger,Kind::Expense,200,Some(cash.as_str()),None,8)?;
+        // Negative internal aggregate remains valid; matching debit dedupes.
+        assert_eq!(observe(&mut ledger,[30,140],9,false)?,ObservedBalance::AlreadyRecorded);
+        assert_eq!(ledger.balance("A",&cash)?+ledger.balance("A",&bank)?,-130);
+        // A mixed manual entry and mismatched screen delta are ambiguous.
+        post(&mut ledger,Kind::Income,25,None,Some(cash.as_str()),10)?;
+        let count=ledger.history("A",10)?.len();
+        assert_eq!(observe(&mut ledger,[30,150],11,false)?,ObservedBalance::NeedsReview);
+        assert_eq!(ledger.history("A",10)?.len(),count);
+        // A gap caused by lost focus/partial read must not be auto posted.
+        assert_eq!(observe(&mut ledger,[40,160],12,true)?,ObservedBalance::NeedsReview);
+        assert_eq!(ledger.history("A",10)?.len(),count);
+        // Duplicate/partial wallet mapping and stale capture epoch never post.
+        assert_eq!(ledger.observe_unified_farm_balance("A",&session,&generation,
+            [cash.as_str(),cash.as_str()],[40,160],13,false,1000)?,ObservedBalance::NeedsReview);
+        assert!(matches!(ledger.observe_unified_farm_balance("A",&session,"old",
+            [cash.as_str(),bank.as_str()],[100,200],14,false,1000),Err(Error::StaleEntry)));
+        assert_eq!(ledger.history("A",10)?.len(),count);
+        // Explicit manual correction makes the recorded and observed deltas
+        // match, and the review latch clears without another posting.
+        post(&mut ledger,Kind::Expense,15,Some(cash.as_str()),None,15)?;
+        assert_eq!(observe(&mut ledger,[30,150],16,true)?,ObservedBalance::AlreadyRecorded);
+        assert_eq!(ledger.history("A",10)?.len(),count+1);
+        ledger.change_farm_state("A",&session,FarmState::Paused,17,None)?;
+        assert!(matches!(observe(&mut ledger,[100,200],18,false),Err(Error::StaleEntry)));
+        assert_eq!(ledger.history("A",10)?.len(),count+1);
+        Ok(())
+    }
+
+    #[test]
+    fn unified_capture_partial_available_accounts_and_net_zero_journal_change_are_safe() -> Result<()> {
+        let mut ledger=Ledger::open(":memory:")?;
+        ledger.select_server("A")?;
+        let accounts=ledger.accounts("A")?;
+        let cash=accounts.iter().find(|a|a.name=="Наличные").unwrap().id.clone();
+        let bank=accounts.iter().find(|a|a.name=="Банк").unwrap().id.clone();
+        let session=ledger.start_farm_with_capture("A",&bank,"Дальнобойщик",0,true)?;
+        let gen=ledger.local_setting("farm_capture_generation")?.unwrap();
+        let observe=|l:&mut Ledger,amounts,now|l.observe_unified_farm_balance(
+           "A",&session,&gen,[cash.as_str(),bank.as_str()],amounts,now,false,1000);
+        assert_eq!(observe(&mut ledger,[100,200],1)?,ObservedBalance::Baseline);
+        // Unequal opposed physical changes and subsequent movement stay
+        // review-only until the observed and ledger deltas exactly match.
+        assert_eq!(observe(&mut ledger,[80,250],2)?,ObservedBalance::NeedsReview);
+        assert_eq!(observe(&mut ledger,[110,250],2)?,ObservedBalance::NeedsReview);
+        assert!(ledger.history("A",10)?.is_empty());
+        assert_eq!(observe(&mut ledger,[100,200],2)?,ObservedBalance::Unchanged);
+        ledger.post(&Entry{id:Uuid::new_v4(),server:"A",kind:Kind::Transfer,amount:10,
+            debit:Some(cash.as_str()),credit:Some(bank.as_str()),date:2,category:"",comment:""})?;
+        assert_eq!(observe(&mut ledger,[150,200],3)?,ObservedBalance::NeedsReview);
+        assert_eq!(ledger.history("A",10)?.len(),1);
+        ledger.create_account("A","Custom",true)?;
+        assert_eq!(observe(&mut ledger,[110,200],4)?,ObservedBalance::NeedsReview);
+        assert_eq!(ledger.history("A",10)?.len(),1);
+        Ok(())
+    }
 
     #[test]
     fn observed_balance_posts_only_verified_differences_once() -> Result<()> {

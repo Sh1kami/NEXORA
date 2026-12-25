@@ -778,6 +778,40 @@ pub(super) fn is_nrd(query:&str)->bool {
         ["nonrp drive","nonrp driving","non-rp drive","non rp drive","нонрп драйв","нон рп драйв"].iter().any(|phrase|lower.contains(phrase))
 }
 
+/// A user naming another server must not silently receive this profile's
+/// code. Use whole server names with explicit location wording to avoid
+/// interpreting ordinary conversation or compound names as legal scopes.
+pub(super) fn conflicting_server(query:&str,selected:&str)->Option<&'static str>{
+    let normalized=format!(" {} ",query.to_lowercase().split(|c:char|!c.is_alphanumeric()).filter(|word|!word.is_empty()).collect::<Vec<_>>().join(" "));
+    CORPUS_SERVERS.iter().copied().filter(|name|!name.is_empty()&&!name.eq_ignore_ascii_case(selected)).find(|name|{
+        let low=name.to_lowercase();
+        let aliases: &[&str]=match *name{
+            "Phoenix"=>&["феникс","фениксе","финикс","финиксе"],
+            "Denver"=>&["денвер","денвере"],
+            "Atlanta"=>&["атланта","атланте"],
+            "Dallas"=>&["даллас","далласе"],
+            "Boston"=>&["бостон","бостоне"],
+            "Chicago"=>&["чикаго"],
+            "Houston"=>&["хьюстон","хьюстоне"],
+            "Detroit"=>&["детройт","детройте"],
+            "Seattle"=>&["сиэтл","сиэтле"],
+            "Miami"=>&["майами"],
+            "Orlando"=>&["орландо"],
+            "Memphis"=>&["мемфис","мемфисе"],
+            "Portland"=>&["портленд","портленде"],
+            "Washington"=>&["вашингтон","вашингтоне"],
+            "New York"=>&["нью йорк","нью йорке"],
+            "Los Angeles"=>&["лос анджелес","лос анджелесе"],
+            "Las Vegas"=>&["лас вегас","лас вегасе"],
+            "San Diego"=>&["сан диего"],
+            "San Francisco"=>&["сан франциско"],
+            _=>&[],
+        };
+        ["на","в","сервер","сервере","серверу","server","on","in"].iter().any(|prefix|
+            normalized.contains(&format!(" {prefix} {low} "))||aliases.iter().any(|alias|normalized.contains(&format!(" {prefix} {alias} "))))
+    })
+}
+
 /// Retrieve a specific accusation before generic contextual/procedural hits.
 /// No article numbers are fixed to any particular server.
 pub(super) fn assistant_sources(db:&Connection,server:&str,query:&str,detention:bool,limit:usize)->Result<Vec<Match>> {
@@ -805,12 +839,10 @@ pub(super) fn assistant_sources(db:&Connection,server:&str,query:&str,detention:
         add(definition);
         if !charge_found {
             let definition=search_phrase(db,server,"вождение транспорта","Основные правила проекта",true,1)?;
-            charge_found|=!definition.is_empty();
             add(definition);
         }
     } else if normalize_query(query).contains("non-roleplay") {
         let definition=search_phrase(db,server,"поведение персонажа","Основные правила проекта",true,1)?;
-        charge_found|=!definition.is_empty();
         add(definition);
     }
     if detention&&!server.is_empty(){
@@ -826,7 +858,9 @@ pub(super) fn assistant_sources(db:&Connection,server:&str,query:&str,detention:
     }else{query.to_owned()};
     // A clearly identified charge plus procedure is sufficient to assess the
     // reported incident. Do not pad it with unrelated OOC event examples.
-    if !detention||!charge_found {add(search(db,server,&context_query,false,limit)?);}
+    if !detention {add(search(db,server,&context_query,false,limit)?);}
+    // For detention, a missing exact accusation must not be replaced by
+    // unrelated lexical hits. Only recognized charge and procedure are shown.
     Ok(result)
 }
 
@@ -1250,6 +1284,8 @@ fn contextual_search_prioritizes_the_charge_and_scoped_procedure()->Result<()> {
         ("Denver","Процессуальный кодекс","ПК · 3.1","Основания задержания\n\nДругая редакция другого сервера."),
         ("Phoenix","Дорожный кодекс","ДК · 2.2","Бронированный автомобиль — это транспортное средство."),
         ("Denver","Дорожный кодекс","ДК · 2.2","Текст другого сервера."),
+        ("Phoenix","Уголовный кодекс","УК · 12.1","Тестовый текст уголовной статьи Phoenix."),
+        ("Denver","Уголовный кодекс","УК · 12.1","Тестовый текст уголовной статьи Denver."),
         ("Phoenix","Дорожный кодекс","ДК · 9.9.1","Подпункт, не точная статья."),
     ];
     for (server,title,section,text) in entries {
@@ -1269,6 +1305,19 @@ fn contextual_search_prioritizes_the_charge_and_scoped_procedure()->Result<()> {
     assert_eq!(article_reference("30 минут за 2.2 ДК"),Some(("Дорожный кодекс","2.2".into())));
     assert_eq!(article_reference("Статья 2.2 дорожного кодекса"),Some(("Дорожный кодекс","2.2".into())));
     assert_eq!(article_reference("ДК 2.2 и УК 5.5"),None);
+    assert_eq!(conflicting_server("Меня задержали на сервере Денвере по УК 12.1","Phoenix"),Some("Denver"));
+    let exact=assistant_sources(&db,"Phoenix","Меня госник кафает по УК 12.1, хотя я рубил деревья",true,5)?;
+    assert_eq!((&exact[0].server[..],&exact[0].section[..]),("Phoenix","УК · 12.1"));
+    assert!(exact.iter().all(|item|item.server=="Phoenix"));
+    let explicit_lookup=assistant_sources(&db,"Phoenix","Покажи УК 12.1",false,5)?;
+    assert_eq!((&explicit_lookup[0].server[..],&explicit_lookup[0].section[..]),("Phoenix","УК · 12.1"));
+    for question in ["Что делать если мне госняка фэйт по 12-й ука? Хотя я просто рубил деревья.","Что делать, если меня госник кафает по двенадцатой УК? Хотя я просто рубил деревья."]{
+        let results=assistant_sources(&db,"Phoenix",question,true,5)?;
+        assert_eq!(results.len(),3);
+        assert!(results.iter().all(|item|item.server=="Phoenix"&&item.title=="Процессуальный кодекс"));
+        assert_eq!(article_reference(question),None);
+    }
+
     Ok(())
 }
 
@@ -1286,6 +1335,13 @@ fn imports_supplied_corpus_with_separate_ooc_and_server_laws()->Result<()> {
         let scopes:i64=db.query_row("SELECT count(*) FROM catalog_snapshot",[],|r|r.get(0)).map_err(err)?;
         assert_eq!(scopes,20);
         assert_eq!(import_corpus_file(&mut db,Path::new(&corpus))?,0);
+        for question in ["Что делать если мне госняка фэйт по 12-й ука? Хотя я просто рубил деревья.","Что делать, если меня госник кафает по двенадцатой УК? Хотя я просто рубил деревья."]{
+            let procedure=assistant_sources(&db,"Phoenix",question,true,5)?;
+            assert!(!procedure.is_empty(),"Phoenix actual archive must provide procedure");
+            assert!(procedure.iter().all(|item|item.server=="Phoenix"&&item.title=="Процессуальный кодекс"));
+            let actual=procedure.iter().map(|item|document(&db,"Phoenix",item.id)).collect::<Result<Vec<_>>>()?;
+            assert!(actual.iter().any(|item|item.text.to_lowercase().starts_with("основания задержания")));
+        }
         let criminal=search_scoped(&db,"Phoenix","1.1",false,75,2,"Уголовный кодекс",0)?;
         assert!(!criminal.is_empty());
         assert!(criminal.iter().all(|item|item.server=="Phoenix"));
