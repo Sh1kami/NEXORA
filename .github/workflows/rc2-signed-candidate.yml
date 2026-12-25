@@ -1,0 +1,350 @@
+# SOURCE-ONLY ACTIVATION PROPOSAL: install only after exact independent review.
+# Run only after main-only protected environments and human approval verified.
+# Five distinct dispatches bind only completed prior runs; never sign in build.
+# Owner must first review controller source, exact final candidate/QA SHAs,
+# locked dependencies, protected environments and authenticated artifact layout.
+name: RC2 exact candidate controller
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        required: true
+        options: [build, test, sign, rehearse, publish]
+      approved_plan:
+        type: string
+        description: Reviewed phase JSON (exact source, run/attempt, artifact IDs and SHA256)
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: rc2-candidate-controller
+  cancel-in-progress: false
+env:
+  PLAN_JSON: ${{ inputs.approved_plan }}
+  NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
+  PYTHONOPTIMIZE: '0'
+jobs:
+  build:
+    if: github.repository == 'Sh1kami/NEXORA' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.phase == 'build'
+    environment: rc2-oauth-build
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.24.0'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+      - name: Verify owner-reviewed source and source-bundle run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $plan=$env:PLAN_JSON | ConvertFrom-Json
+          # Exact source pin reviewed before activation; fail closed on mismatch.
+          $allow=Get-Content packaging/rc2-reviewed-inputs.json -Raw | ConvertFrom-Json
+          if ($plan.controller_sha -cne $env:GITHUB_SHA -or $allow.production_release_authorized -ne $true -or $plan.source -cne $allow.candidate_source -or $plan.qa.source -cne $allow.source_qa_sha -or $plan.source -cnotmatch '^[a-f0-9]{40}$') { throw 'Unreviewed candidate source' }
+          $qa=$plan.qa
+          $exact=Get-Content packaging/rc2-source-bundle-pin.json -Raw|ConvertFrom-Json
+          if ($qa.source -cne $exact.source_qa_sha -or $qa.run -ne $exact.run_id -or $qa.attempt -ne $exact.attempt -or $qa.bundle.id -ne $exact.bundle.id -or $qa.bundle.sha256 -cne $exact.bundle.sha256 -or $qa.proof.id -ne $exact.proof.id -or $qa.proof.sha256 -cne $exact.proof.sha256) { throw 'Exact approved source QA run and artifact pins required' }
+          $common=@('--source',$qa.source,'--branch',$exact.branch,'--workflow',$exact.workflow,'--event','push','--job',$exact.job,'--run-id',$qa.run,'--attempt',$qa.attempt)
+          foreach($step in $exact.required_steps){$common+=@('--step',$step)}
+          python packaging/rc2_actions_artifact.py @common --name $exact.bundle.name --artifact-id $qa.bundle.id --digest $qa.bundle.sha256 --allow Nexora.exe --require Nexora.exe --output qa-bundle
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python packaging/rc2_actions_artifact.py @common --name $exact.proof.name --artifact-id $qa.proof.id --digest $qa.proof.sha256 --allow marketplace-source-qa --allow stable-user-qa --require marketplace-source-qa/integration-proof.json --require marketplace-source-qa/verified-vehicle-sidecar.json --require marketplace-source-qa/native-entitlement-denial.json --require stable-user-qa/stable-user-native-report.json --output qa-proof
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Prefixes and bytes verified against exact vehicle artifact 17863073713.
+          $integ=Get-Content qa-proof/marketplace-source-qa/integration-proof.json -Raw|ConvertFrom-Json
+          $side=Get-Content qa-proof/marketplace-source-qa/verified-vehicle-sidecar.json -Raw|ConvertFrom-Json
+          if ($integ.nexora_sha256 -cne $exact.outer.sha256 -or $integ.nexora_size -ne $exact.outer.size -or $side.sha256 -cne $exact.sidecar.sha256 -or $side.size_bytes -ne $exact.sidecar.size) { throw 'Exact outer/sidecar pin differs' }
+          $sidecarRoot=New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'rc2-ephemeral-vexora')
+          python packaging/rc2_build_proof.py extract --source $qa.source --bundle qa-bundle/Nexora.exe --integration qa-proof/marketplace-source-qa/integration-proof.json --sidecar qa-proof/marketplace-source-qa/verified-vehicle-sidecar.json --native qa-proof/stable-user-qa/stable-user-native-report.json --denial qa-proof/marketplace-source-qa/native-entitlement-denial.json --output "$($sidecarRoot.FullName)/VEXORA-0.1.0-Portable.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "SIDECAR_PATH=$($sidecarRoot.FullName)/VEXORA-0.1.0-Portable.exe" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: Sh1kami/NEXORA
+          ref: ${{ fromJSON(inputs.approved_plan).source }}
+          path: candidate-src
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact source checkout and version
+        shell: pwsh
+        run: |
+          $plan=$env:PLAN_JSON | ConvertFrom-Json
+          if ((git -C candidate-src rev-parse HEAD).Trim() -cne $plan.source) { throw 'Candidate ref mismatch' }
+          $allow=Get-Content packaging/rc2-reviewed-inputs.json -Raw|ConvertFrom-Json
+          if ($plan.controller_sha -cne $env:GITHUB_SHA -or $allow.production_release_authorized -ne $true -or $allow.candidate_source -cne $plan.source -or (git -C candidate-src rev-parse 'HEAD^{tree}').Trim() -cne $allow.candidate_tree) { throw 'Unapproved candidate or tree' }
+          $iscc=Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) { throw 'Reviewed Inno Setup compiler missing' }
+          $compiler=Get-Item -LiteralPath $iscc
+          if ("$($compiler.VersionInfo.FileMajorPart).$($compiler.VersionInfo.FileMinorPart).$($compiler.VersionInfo.FileBuildPart)" -cne '6.7.1') { throw 'Unexpected Inno Setup compiler' }
+          $version=(Get-Content candidate-src/ui/package.json -Raw|ConvertFrom-Json).version
+          if ($version -cne '1.0.0-rc.2' -or (Get-Content candidate-src/tauri.conf.json -Raw|ConvertFrom-Json).version -cne $version) { throw 'Exact RC2 required' }
+          rustup toolchain install 1.101.0 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          'RUSTUP_TOOLCHAIN=1.101.0' | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+          Push-Location candidate-src
+          try {
+            if ((cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages[0].version -cne $version) { throw 'Cargo version differs' }
+          } finally { Pop-Location }
+      - name: Build OAuth-configured reviewed unsigned package
+        working-directory: candidate-src
+        env:
+          NEXORA_CLOUD_ENDPOINT: ${{ vars.NEXORA_CLOUD_ENDPOINT }}
+          NEXORA_AI_ENDPOINT: ${{ vars.NEXORA_AI_ENDPOINT }}
+          NEXORA_GOOGLE_CLIENT_ID: ${{ vars.NEXORA_GOOGLE_CLIENT_ID }}
+          NEXORA_GOOGLE_DESKTOP_SECRET: ${{ secrets.NEXORA_GOOGLE_DESKTOP_SECRET }}
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          GH_TOKEN: ''
+          GITHUB_TOKEN: ''
+        shell: pwsh
+        run: |
+          if (-not $env:NEXORA_GOOGLE_CLIENT_ID -or -not $env:NEXORA_GOOGLE_DESKTOP_SECRET -or -not $env:NEXORA_CLOUD_ENDPOINT -or -not $env:NEXORA_AI_ENDPOINT) { throw 'RC2 distribution OAuth configuration absent' }
+          if ([Convert]::FromBase64String($env:NEXORA_UPDATE_PUBLIC_KEY).Length -ne 32) { throw 'Embedded public key missing' }
+          $keyId=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Convert]::FromBase64String($env:NEXORA_UPDATE_PUBLIC_KEY))).ToLowerInvariant()
+          if ($keyId -cne '33b352b0c266a14a5beb08093937f6f06f772e7cccff01ca12a163ffad803b86') { throw 'Frozen production public key differs' }
+          $pin=Get-Content ../qa-proof/marketplace-source-qa/verified-vehicle-sidecar.json -Raw | ConvertFrom-Json
+          ./packaging/build.ps1 -VexoraSidecar $env:SIDECAR_PATH -VexoraSha256 $pin.sha256
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Build receipt created only after successful exact source build.
+          $receipt=[ordered]@{source_sha=(git rev-parse HEAD).Trim(); version='1.0.0-rc.2'; cloud_desktop_oauth_configured=$true; vexora_sha256=$pin.sha256; source_qa_sha=$pin.nexora_source}
+          $receipt | ConvertTo-Json | Set-Content -Encoding utf8 ../build-attestation.json
+      - name: Freeze unsigned distribution output
+        env:
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+        shell: pwsh
+        run: |
+          $d=New-Item -ItemType Directory build-transfer
+          $package=New-Item -ItemType Directory (Join-Path $d.FullName 'package')
+          $files=@('Nexora.exe','update.exe','update-recovery.exe','Nexora-Setup.exe','NEXORA-Portable-1.0.0-rc.2.zip')
+          $hashes=[ordered]@{}
+          foreach($name in $files){ Copy-Item -LiteralPath (Join-Path 'candidate-src/dist' $name) -Destination $package.FullName; $hashes[$name]=(Get-FileHash -LiteralPath (Join-Path $package.FullName $name) -Algorithm SHA256).Hash.ToLowerInvariant() }
+          $r=Get-Content build-attestation.json -Raw | ConvertFrom-Json -AsHashtable
+          $r['files']=$hashes
+          $r | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $d.FullName 'build-attestation.json')
+          Copy-Item -LiteralPath qa-proof/marketplace-source-qa/verified-vehicle-sidecar.json -Destination (Join-Path $d.FullName 'verified-source-sidecar.json')
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nexora-rc2-unsigned-build-not-a-release
+          path: build-transfer/
+          if-no-files-found: error
+          retention-days: 7
+
+  test:
+    if: github.repository == 'Sh1kami/NEXORA' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.phase == 'test'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: {node-version: '22.24.0'}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.13.17', architecture: x64}
+      - name: Authenticate exact successful unsigned build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+        shell: pwsh
+        run: |
+          $plan=$env:PLAN_JSON|ConvertFrom-Json; $review=Get-Content packaging/rc2-reviewed-inputs.json -Raw|ConvertFrom-Json
+          $exact=Get-Content packaging/rc2-source-bundle-pin.json -Raw|ConvertFrom-Json
+          if ($plan.controller_sha -cne $env:GITHUB_SHA -or $review.production_release_authorized -ne $true -or $plan.source -cne $review.candidate_source -or $plan.qa.run -ne $exact.run_id -or $plan.qa.source -cne $exact.source_qa_sha) { throw 'Unexpected or unapproved source / QA run' }
+          python packaging/rc2_actions_artifact.py --source $env:GITHUB_SHA --branch main --workflow .github/workflows/rc2-signed-candidate.yml --event workflow_dispatch --job build --run-id $plan.build.run --attempt $plan.build.attempt --step 'Verify owner-reviewed source and source-bundle run' --step 'Verify exact source checkout and version' --step 'Build OAuth-configured reviewed unsigned package' --step 'Freeze unsigned distribution output' --artifact-id $plan.build.artifact.id --digest $plan.build.artifact.sha256 --name nexora-rc2-unsigned-build-not-a-release --allow package --allow build-attestation.json --allow verified-source-sidecar.json --require package/Nexora.exe --require package/update.exe --require package/update-recovery.exe --require package/Nexora-Setup.exe --require package/NEXORA-Portable-1.0.0-rc.2.zip --require build-attestation.json --require verified-source-sidecar.json --output build-transfer
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $r=Get-Content build-transfer/build-attestation.json -Raw|ConvertFrom-Json
+          if ($r.source_sha -cne $plan.source -or $r.version -cne '1.0.0-rc.2' -or $r.cloud_desktop_oauth_configured -ne $true -or $r.source_qa_sha -cne $review.source_qa_sha) { throw 'Build attestation not for approved candidate' }
+          foreach($prop in $r.files.PSObject.Properties){if ((Get-FileHash -LiteralPath (Join-Path build-transfer/package $prop.Name) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $prop.Value) { throw 'Authenticated package bytes differ' }}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: Sh1kami/NEXORA
+          ref: ${{ fromJSON(inputs.approved_plan).source }}
+          path: candidate-src
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Full credential-free exact candidate QA and freeze
+        shell: pwsh
+        env:
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          GH_TOKEN: ''
+          GITHUB_TOKEN: ''
+          NEXORA_CLOUD_ENDPOINT: ${{ vars.NEXORA_CLOUD_ENDPOINT }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $plan=$env:PLAN_JSON|ConvertFrom-Json
+          if ((git -C candidate-src rev-parse HEAD).Trim() -cne $plan.source) { throw 'Candidate checkout differs' }
+          # The exact source-pinned test wrapper validates native harness bytes and
+          # scoped local denial + explicit synthetic lease, not real Google authorization.
+          # No candidate or standalone executable is run under a credential.
+          if (-not (Test-Path -LiteralPath packaging/rc2-reviewed-test-stage.ps1 -PathType Leaf)) { throw 'Reviewed exact candidate test-stage wrapper not installed' }
+          ./packaging/rc2-reviewed-test-stage.ps1 -CandidateSource $plan.source -BuildRun $plan.build.run -SourceRun $plan.qa.run -PackageRoot build-transfer -CandidateRoot candidate-src -Output frozen-transfer
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath frozen-transfer/unsigned-proof.json -PathType Leaf)) { throw 'Required frozen source-bound proof missing' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nexora-rc2-verified-unsigned-not-a-release
+          path: frozen-transfer/
+          if-no-files-found: error
+          retention-days: 7
+  sign:
+    if: github.repository == 'Sh1kami/NEXORA' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.phase == 'sign'
+    environment: rc2-signing
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: {node-version: '22.24.0'}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.13.17', architecture: x64}
+      - name: Authenticate independently approved successful exact QA artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+        shell: pwsh
+        run: |
+          $plan=$env:PLAN_JSON|ConvertFrom-Json; $review=Get-Content packaging/rc2-reviewed-inputs.json -Raw|ConvertFrom-Json
+          $exact=Get-Content packaging/rc2-source-bundle-pin.json -Raw|ConvertFrom-Json
+          if ($plan.controller_sha -cne $env:GITHUB_SHA -or $review.production_release_authorized -ne $true -or $plan.source -cne $review.candidate_source -or $plan.qa.run -ne $exact.run_id -or $plan.qa.source -cne $exact.source_qa_sha -or $plan.approved_unsigned_proof_sha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Unapproved candidate/proof' }
+          python packaging/rc2_actions_artifact.py --source $env:GITHUB_SHA --branch main --workflow .github/workflows/rc2-signed-candidate.yml --event workflow_dispatch --job test --run-id $plan.test.run --attempt $plan.test.attempt --step 'Authenticate exact successful unsigned build' --step 'Full credential-free exact candidate QA and freeze' --artifact-id $plan.test.artifact.id --digest $plan.test.artifact.sha256 --name nexora-rc2-verified-unsigned-not-a-release --allow unsigned --allow unsigned-proof.json --allow evidence --require unsigned/Nexora.exe --require unsigned/update.exe --require unsigned/update-recovery.exe --require unsigned/Nexora-Setup.exe --require unsigned/NEXORA-Portable-1.0.0-rc.2.zip --require unsigned-proof.json --output verified-unsigned
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash verified-unsigned/unsigned-proof.json -Algorithm SHA256).Hash.ToLowerInvariant() -cne $plan.approved_unsigned_proof_sha256) { throw 'Owner-approved proof digest differs' }
+          $proof=Get-Content verified-unsigned/unsigned-proof.json -Raw|ConvertFrom-Json
+          $exact=Get-Content packaging/rc2-source-bundle-pin.json -Raw|ConvertFrom-Json
+          if ($proof.source_sha -cne $plan.source -or $proof.source_qa_sha -cne $exact.source_qa_sha -or $proof.vexora_source_run -ne $exact.run_id -or $proof.vexora_sha256 -cne $exact.sidecar.sha256 -or $proof.vexora_size -ne $exact.sidecar.size -or $proof.build_run -ne $plan.build.run) { throw 'Signed input provenance differs' }
+          $evidence=@{native='stable-user-native-report.json';entitlement_denial='native-entitlement-denial.json';native_lease_test='native-lease-test.log';installer='installer-smoke.json';cloud='cloud-health.json';test_attestation='test-attestation.json'}
+          foreach($key in $evidence.Keys){if ((Get-FileHash -LiteralPath (Join-Path verified-unsigned/evidence $evidence[$key]) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $proof.evidence_sha256.$key) { throw "Evidence digest differs: $key" }}
+          if ((Get-FileHash verified-unsigned/evidence/verified-source-sidecar.json -Algorithm SHA256).Hash.ToLowerInvariant() -cne $proof.vexora_source_proof_sha256) { throw 'Source-sidecar proof bytes differ' }
+      - name: Sign detached metadata only for exact approved bytes
+        env:
+          NEXORA_UPDATE_SIGNING_KEY: ${{ secrets.NEXORA_UPDATE_SIGNING_KEY }}
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          GH_TOKEN: ''
+          GITHUB_TOKEN: ''
+        shell: pwsh
+        run: |
+          $plan=$env:PLAN_JSON|ConvertFrom-Json
+          $base=New-Item -ItemType Directory signed-transfer
+          node packaging/rc2-preview-candidate.mjs verified-unsigned/unsigned verified-unsigned/unsigned-proof.json "$($base.FullName)/signed" $plan.source $plan.build.run $plan.qa.run $plan.approved_unsigned_proof_sha256 "$($base.FullName)/signed-proof.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nexora-rc2-signed-candidate-not-a-release
+          path: signed-transfer/
+          if-no-files-found: error
+          retention-days: 7
+  rehearse:
+    if: github.repository == 'Sh1kami/NEXORA' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.phase == 'rehearse'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: {node-version: '22.24.0'}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.13.17', architecture: x64}
+      - name: Authenticate exact signed candidate artifact
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+        run: |
+          $plan=$env:PLAN_JSON|ConvertFrom-Json; $review=Get-Content packaging/rc2-reviewed-inputs.json -Raw|ConvertFrom-Json
+          if ($plan.controller_sha -cne $env:GITHUB_SHA -or $review.production_release_authorized -ne $true -or $plan.source -cne $review.candidate_source) { throw 'Unexpected or unapproved candidate source' }
+          python packaging/rc2_actions_artifact.py --source $env:GITHUB_SHA --branch main --workflow .github/workflows/rc2-signed-candidate.yml --event workflow_dispatch --job sign --run-id $plan.sign.run --attempt $plan.sign.attempt --step 'Authenticate independently approved successful exact QA artifact' --step 'Sign detached metadata only for exact approved bytes' --artifact-id $plan.sign.artifact.id --digest $plan.sign.artifact.sha256 --name nexora-rc2-signed-candidate-not-a-release --allow signed --allow signed-proof.json --require signed/Nexora.exe --require signed/Nexora-Setup.exe --require signed/update.exe --require signed/update-recovery.exe --require signed/update-manifest.json --require signed/update-manifest.sig --require signed/SHA256SUMS.txt --require signed/SHA256SUMS.sig --require signed-proof.json --output signed-transfer
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $proof=Get-Content signed-transfer/signed-proof.json -Raw|ConvertFrom-Json
+          $exact=Get-Content packaging/rc2-source-bundle-pin.json -Raw|ConvertFrom-Json
+          if ($proof.controller_sha -cne $env:GITHUB_SHA -or $proof.source_sha -cne $plan.source -or $proof.source_qa_sha -cne $exact.source_qa_sha -or $proof.vexora_source_run -ne $exact.run_id -or $proof.build_run -ne $plan.build.run -or $proof.unsigned_proof_sha256 -cne $plan.approved_unsigned_proof_sha256) { throw 'Exact signed proof provenance differs' }
+      - name: Verify signatures and actual RC1 and RC14 to RC2 apply
+        shell: pwsh
+        env:
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          GH_TOKEN: ''
+          GITHUB_TOKEN: ''
+        run: |
+          $plan=$env:PLAN_JSON|ConvertFrom-Json
+          node packaging/verify-release.mjs signed-transfer/signed --version 1.0.0-rc.2 --runtime
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node packaging/verify-rc1-rc2-upgrade.mjs signed-transfer/signed rc1-rc2-upgrade-proof.json $plan.source signed-transfer/signed-proof.json $plan.approved_unsigned_proof_sha256
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node packaging/verify-rc14-rc2-upgrade.mjs signed-transfer/signed rc14-rc2-upgrade-proof.json $plan.source signed-transfer/signed-proof.json $plan.approved_unsigned_proof_sha256
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nexora-rc2-legacy-upgrade-proof
+          path: |
+            rc1-rc2-upgrade-proof.json
+            rc14-rc2-upgrade-proof.json
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    if: github.repository == 'Sh1kami/NEXORA' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.phase == 'publish'
+    permissions:
+      actions: read
+      contents: write
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: {node-version: '22.24.0'}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.13.17', architecture: x64}
+      - name: Authenticate exact completed signer and both updater rehearsals
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+        shell: pwsh
+        run: |
+          $plan=$env:PLAN_JSON|ConvertFrom-Json; $review=Get-Content packaging/rc2-reviewed-inputs.json -Raw|ConvertFrom-Json
+          if ($plan.controller_sha -cne $env:GITHUB_SHA -or $review.production_release_authorized -ne $true -or $plan.source -cne $review.candidate_source -or $plan.approved_unsigned_proof_sha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Unapproved RC2 publication' }
+          python packaging/rc2_actions_artifact.py --source $env:GITHUB_SHA --branch main --workflow .github/workflows/rc2-signed-candidate.yml --event workflow_dispatch --job sign --run-id $plan.sign.run --attempt $plan.sign.attempt --step 'Authenticate independently approved successful exact QA artifact' --step 'Sign detached metadata only for exact approved bytes' --artifact-id $plan.sign.artifact.id --digest $plan.sign.artifact.sha256 --name nexora-rc2-signed-candidate-not-a-release --allow signed --allow signed-proof.json --require signed/Nexora.exe --require signed/Nexora-Setup.exe --require signed/update.exe --require signed/update-recovery.exe --require signed/update-manifest.json --require signed/update-manifest.sig --require signed/SHA256SUMS.txt --require signed/SHA256SUMS.sig --require signed-proof.json --output signed-transfer
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python packaging/rc2_actions_artifact.py --source $env:GITHUB_SHA --branch main --workflow .github/workflows/rc2-signed-candidate.yml --event workflow_dispatch --job rehearse --run-id $plan.rehearse.run --attempt $plan.rehearse.attempt --step 'Authenticate exact signed candidate artifact' --step 'Verify signatures and actual RC1 and RC14 to RC2 apply' --artifact-id $plan.rehearse.artifact.id --digest $plan.rehearse.artifact.sha256 --name nexora-rc2-legacy-upgrade-proof --allow rc1-rc2-upgrade-proof.json --allow rc14-rc2-upgrade-proof.json --require rc1-rc2-upgrade-proof.json --require rc14-rc2-upgrade-proof.json --output rehearse-transfer
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify detached signatures without executing candidate
+        shell: pwsh
+        env:
+          GH_TOKEN: ''
+          GITHUB_TOKEN: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+        run: |
+          node packaging/verify-release.mjs signed-transfer/signed --version 1.0.0-rc.2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Publish only approved RC2 preview without changing stable or legacy assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+        shell: pwsh
+        run: |
+          node packaging/rc2-publish-verified.mjs signed-transfer/signed signed-transfer/signed-proof.json rehearse-transfer/rc1-rc2-upgrade-proof.json rehearse-transfer/rc14-rc2-upgrade-proof.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+# No main/product changes, stable updates, prior tag/asset changes or standalone VEXORA publication.
+

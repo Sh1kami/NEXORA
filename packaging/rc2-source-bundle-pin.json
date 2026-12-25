@@ -1,0 +1,55 @@
+{
+  "source_qa_sha": "595f272bbced8b30e4cf7046819112831e5b2815",
+  "run_id": 51820613020,
+  "attempt": 1,
+  "branch": "preview/vexora-vehicle-entitlement-qa",
+  "workflow": ".github/workflows/vexora-vehicle-entitlement-qa.yml",
+  "job": "entitlement-candidate",
+  "bundle": {
+    "id": 17863560783,
+    "name": "nexora-vexora-vehicle-entitlement-native-unsigned-QA-NOT-A-RELEASE",
+    "archive_bytes": 66691950,
+    "sha256": "fec9007647bac555ffbd7acaa660f74e612bc7777f6ebc070b1e368410311634"
+  },
+  "proof": {
+    "id": 17863073713,
+    "name": "nexora-vexora-vehicle-entitlement-native-qa-proof",
+    "archive_bytes": 2577959,
+    "sha256": "1ff93a299f0a35a1b18e2c5a72b980f6b10f76724a0b058ee1e96f7d3977d532"
+  },
+  "outer": {
+    "size": 80707072,
+    "sha256": "664ca73f9077d3c97837c51314c5fe808de00b0c9ca6abcf4d40320fb8e34086"
+  },
+  "sidecar": {
+    "size": 52503275,
+    "sha256": "4f56b75f5d35a090566d3d74de4692f92947be0cf86f9a31f3374e9a65e7651c",
+    "offset": 15962487,
+    "source": "ef1ce3a6f2b80ae143b82ca0564634da61b2a807",
+    "tree": "1d61be6198355a778ebc47c190ca5e6be2fb8ec7",
+    "lock_sha256": "b61d2585fd56094b60176d8fac85fbff552847edd9591964071146d0c8f6805c"
+  },
+  "native_harness": {
+    "py_sha256": "bea12a32dab24da89102433e6de6d8d17de60599d49331dd69f31624678f73d9",
+    "mjs_sha256": "ca875d34bb319332e9ad4702f9d4a9991343976b41456a21aec1800fb2ff1b00",
+    "stable_sha256": "6144708b01a27f93bdf59f764622a1bdb01376725aabee140f4b901d6ef4830e"
+  },
+  "physical_acceptance": false,
+  "production_oauth_configured": false,
+  "release_published": false,
+  "required_steps": [
+    "Assert exact reviewed entitlement base and scope",
+    "Verify actual pinned Inno Setup compiler engine before source build",
+    "Checkout reviewed vehicle source at exact commit",
+    "Build reviewed vehicle source with prior exact lock and rerun all gates",
+    "Set exact Rust, verify NEXORA UI and release-control contracts",
+    "Real built browser regressions, synthetic authorization only",
+    "Exercise native unit-test-only accepted lease and revocation with exact sidecar",
+    "Bundle source-built sidecar into unsigned NEXORA QA binary",
+    "Packaged native local-only denial (not an authorized lifecycle claim)",
+    "Stable native user workflows with locked Pillow",
+    "Record bundled candidate provenance and verify exact embedded bytes (no release)"
+  ],
+  "real_google_authorized_packaged_lifecycle": false,
+  "auth_server_deployed": false
+}

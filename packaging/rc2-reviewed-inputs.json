@@ -1,0 +1,8 @@
+{
+  "production_release_authorized": true,
+  "candidate_source": "658a4c51db11f997d76edd955da7e3b455ece03b",
+  "candidate_tree": "8697a609935aee88164162c59b1fe5186796246f",
+  "candidate_branch": "preview/1.0.0-rc.2-updater-candidate",
+  "source_qa_sha": "595f272bbced8b30e4cf7046819112831e5b2815",
+  "reason": "Proposed exact reviewed RC2-only activation. Requires verified main-only protected rc2-oauth-build and rc2-signing owner approval; final release requires successful exact dual rehearsal and explicit separate publish dispatch."
+}
