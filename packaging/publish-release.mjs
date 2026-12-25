@@ -11,6 +11,7 @@ assert.ok(token, 'GitHub release token missing');
 const repository = 'Sh1kami/NEXORA';
 const base = `https://api.github.com/repos/${repository}`;
 const preview = tag.includes('-');
+assert.ok(preview, 'Stable publication is restricted to publish-verified-stable.yml and the reviewed stable gate.');
 const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'NEXORA-Signed-Release' };
 const labels = {

@@ -73,6 +73,9 @@ with smoke.Desktop() as desktop, tempfile.TemporaryDirectory(prefix='nexora-taur
             print(check.stdout,flush=True,end='')
             if check.returncode!=0: raise RuntimeError(check.stderr)
             windows=process.windows()
+            if mode=='appearance':
+                smoke.assert_main_rounded(windows['NEXORA'])
+                smoke.verify_backdrops(desktop,windows['NEXORA'])
             if mode=='auxiliary':
                 for title in ('NEXORA · Баланс','NEXORA · Быстрое меню'):
                     smoke.assert_auxiliary(windows[title])

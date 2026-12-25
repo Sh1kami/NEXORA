@@ -45,6 +45,27 @@ impl Ledger {
     }
     pub fn google_profile_exists(&self,endpoint:&str)->Result<bool>{self.cloud_api(endpoint)?.google_profile_exists()}
 
+    /// A new cloud registration must not stage a local credential when the
+    /// authenticated Google account already has a profile. Existing/staged
+    /// credentials are deliberately left to their idempotent verification path.
+    pub fn ensure_new_google_profile(&self,endpoint:&str)->Result<()> {
+        self.ensure_new_google_profile_with(||self.google_profile_exists(endpoint))
+    }
+    fn ensure_new_google_profile_with(&self,discover:impl FnOnce()->Result<bool>)->Result<()> {
+        if self.cloud_profile()?.is_none()&&discover()? {return Err(CloudError::GoogleAlreadyLinked);}
+        Ok(())
+    }
+    fn clear_rejected_stage(&self,profile:&CloudProfile,error:&CloudError)->Result<()> {
+        // A definite registration rejection cannot have created this profile.
+        // A network failure or identity mismatch is ambiguous: keep the stage.
+        if matches!(error,CloudError::NicknameUnavailable|CloudError::GoogleAlreadyLinked){
+            self.db.execute("DELETE FROM cloud_identity WHERE singleton=1 AND owner IS NULL AND endpoint=?1 AND nickname=?2",
+                params![profile.endpoint,profile.nickname])?;
+        }
+        Ok(())
+    }
+
+
     pub fn verify_cloud_account_deletion(&self) -> Result<bool> {
         let auth = self.cloud_credentials()?.ok_or(CloudError::Credential)?;
         auth.profile.owner.ok_or(CloudError::Credential)?;
@@ -321,12 +342,9 @@ impl Ledger {
             let identity = match api.register_static(&profile.nickname,&profile.server,&settings.secret,&static_status)
             {
                 Ok(identity) => identity,
-                Err(CloudError::NicknameUnavailable) => {
-                    self.db.execute(
-                        "DELETE FROM cloud_identity WHERE singleton=1 AND owner IS NULL AND endpoint=?1 AND nickname=?2",
-                        params![profile.endpoint, profile.nickname],
-                    )?;
-                    return Err(CloudError::NicknameUnavailable);
+                Err(error @ (CloudError::NicknameUnavailable|CloudError::GoogleAlreadyLinked))=>{
+                    self.clear_rejected_stage(profile,&error)?;
+                    return Err(error);
                 }
                 Err(error @ (CloudError::StaticIdUnavailable|CloudError::StaticIdLocked|CloudError::StaticLegacyChanged))=>{
                     self.mark_static_conflict(&profile.server)?;return Err(error);
@@ -356,6 +374,38 @@ impl Ledger {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_google_discovery_never_stages_or_changes_local_finances() -> Result<()> {
+        let ledger=Ledger::open(":memory:")?;
+        let asset=ledger.add_rental_asset("QA","Synthetic local asset","QA",123)?;
+        assert!(matches!(ledger.ensure_new_google_profile_with(||Ok(true)),Err(CloudError::GoogleAlreadyLinked)));
+        assert!(ledger.cloud_profile()?.is_none());
+        assert_eq!(ledger.rental_assets("QA")?[0].id,asset);
+        assert!(matches!(ledger.ensure_new_google_profile_with(||Err(CloudError::Network)),Err(CloudError::Network)));
+        assert!(ledger.cloud_profile()?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn linked_rejection_clears_only_unbound_stage_not_finances_or_ambiguous_registration() -> Result<()> {
+        let ledger=Ledger::open(":memory:")?;
+        let url="https://script.google.com/macros/s/qa/exec";
+        ledger.add_rental_asset("QA","Synthetic local asset","QA",123)?;
+        ledger.stage_cloud_profile(url,"QA_Player","QA")?;
+        let staged=ledger.cloud_profile()?.unwrap();
+        assert!(ledger.ensure_new_google_profile_with(||panic!("an existing stage must be verified idempotently")).is_ok());
+        ledger.clear_rejected_stage(&staged,&CloudError::Network)?;
+        assert!(ledger.cloud_profile()?.is_some());
+        ledger.clear_rejected_stage(&staged,&CloudError::GoogleAlreadyLinked)?;
+        assert!(ledger.cloud_profile()?.is_none());
+        assert_eq!(ledger.rental_assets("QA")?.len(),1);
+        ledger.stage_cloud_profile(url,"QA_Player","QA")?;
+        ledger.db.execute("UPDATE cloud_identity SET owner=?1 WHERE singleton=1",[Uuid::new_v4().to_string()])?;
+        ledger.clear_rejected_stage(&staged,&CloudError::GoogleAlreadyLinked)?;
+        assert!(ledger.cloud_profile()?.unwrap().owner.is_some());
+        Ok(())
+    }
 
     #[test]
     fn registration_retry_keeps_the_same_sealed_key() -> Result<()> {

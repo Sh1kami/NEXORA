@@ -44,6 +44,21 @@ pub struct SyncStatus {
     pub conflicts: u64,
     pub blocked: u64,
     pub refreshed: bool,
+    /// The server paginates a global log, including other owners' rows.
+    /// A clean outgoing queue does not mean the incoming replay is finished.
+    pub pull_pending: bool,
+    pub pull_cursor: Option<u64>,
+}
+
+// The cursor and its completeness marker describe the same committed SQLite
+// transaction. An interrupted replay or exhausted page budget stays pending.
+fn record_pull_progress(tx:&Transaction<'_>,cursor:u64,more:bool)->Result<()> {
+    if tx.execute("UPDATE cloud_identity SET cursor=?1 WHERE singleton=1",[cursor])?!=1 {
+        return Err(CloudError::InvalidResponse);
+    }
+    tx.execute("INSERT INTO local_settings(key,value) VALUES('cloud_pull_pending',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [if more{"1"}else{"0"}])?;
+    Ok(())
 }
 
 impl Ledger {
@@ -129,11 +144,19 @@ impl Ledger {
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
+        let (pull_cursor,pull_marker):(Option<u64>,Option<String>)=self.db.query_row(
+            "SELECT (SELECT cursor FROM cloud_identity WHERE singleton=1),
+                    (SELECT value FROM local_settings WHERE key='cloud_pull_pending')",
+            [],|row|Ok((row.get(0)?,row.get(1)?)))?;
         Ok(SyncStatus {
             pending,
             conflicts: conflicts + rejected,
             blocked,
             refreshed: false,
+            // Old databases lack the marker and have not yet proven that a
+            // pull reached the end. Establish it only after a real sync.
+            pull_pending:pull_cursor.is_some()&&pull_marker.as_deref()!=Some("0"),
+            pull_cursor,
         })
     }
 
@@ -141,6 +164,9 @@ impl Ledger {
         let Some(auth) = self.cloud_credentials()? else {
             return self.sync_status();
         };
+        // Do not retain an earlier complete receipt through a failed/new
+        // network attempt. Each successfully applied page updates this marker.
+        self.set_local_setting("cloud_pull_pending","1")?;
         let api = self.cloud_api(&auth.profile.endpoint)?;
         let auth = if self.resume_cloud_key_change(&api, &auth)? {
             self.cloud_credentials()?.ok_or(CloudError::Credential)?
@@ -304,10 +330,7 @@ impl Ledger {
                 }
                 verify_pulled_stock(&tx, products)?;
             }
-            tx.execute(
-                "UPDATE cloud_identity SET cursor=?1 WHERE singleton=1",
-                [page.cursor],
-            )?;
+            record_pull_progress(&tx,page.cursor,page.more)?;
             tx.commit()?;
             cursor = page.cursor;
             if !page.more {
@@ -792,6 +815,46 @@ fn is_photo(entity: &str) -> bool {
 
 fn is_rental(entity: &str) -> bool {
     matches!(entity, "rentalAssets" | "rentalPhotos")
+}
+
+#[cfg(test)]
+#[test]
+fn clean_outgoing_queue_is_not_complete_while_global_pull_has_more_pages()->Result<()> {
+    let mut db=Ledger::open(":memory:")?;
+    let owner=Uuid::new_v4();
+    db.db.execute("INSERT INTO cloud_identity(singleton,endpoint,nickname,server,secret,owner) VALUES(1,'https://script.google.com/macros/s/test/exec','QA_Test','Phoenix',x'01',?1)",[owner.to_string()])?;
+    let initial=db.sync_status()?;
+    assert_eq!(initial.pending,0);
+    assert!(initial.pull_pending,"an old database has no completed-pull marker");
+    assert_eq!(initial.pull_cursor,Some(0));
+    // Simulate the fourth global page; other owners' rows still consume
+    // cursor positions and no outgoing queue is necessary to be behind.
+    {
+        let tx=db.db.transaction()?;
+        record_pull_progress(&tx,120,true)?;
+        tx.commit()?;
+    }
+    let partial=db.sync_status()?;
+    assert_eq!((partial.pending,partial.conflicts,partial.blocked),(0,0,0));
+    assert!(partial.pull_pending);
+    assert_eq!(partial.pull_cursor,Some(120));
+    {
+        let tx=db.db.transaction()?;
+        record_pull_progress(&tx,121,false)?;
+        tx.rollback()?;
+    }
+    assert!(db.sync_status()?.pull_pending);
+    assert_eq!(db.sync_status()?.pull_cursor,Some(120));
+    {
+        let tx=db.db.transaction()?;
+        record_pull_progress(&tx,150,false)?;
+        tx.commit()?;
+    }
+    assert!(!db.sync_status()?.pull_pending);
+    assert_eq!(db.sync_status()?.pull_cursor,Some(150));
+    db.set_local_setting("cloud_pull_pending","1")?;
+    assert!(db.sync_status()?.pull_pending,"a new/failed pull cannot retain a stale receipt");
+    Ok(())
 }
 
 #[cfg(test)]

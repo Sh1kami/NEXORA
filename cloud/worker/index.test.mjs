@@ -27,6 +27,27 @@ test('Google identity verifies RSA signature, issuer, audience, expiry and autho
   assert.equal(reply.status,401);
 });
 
+test('strict admin Google proof requires exact audience, unexpired token and verified subject',async()=>{
+  const {publicKey,privateKey}=await generateKeyPair('RS256');
+  const publicJwk=await exportJWK(publicKey);
+  const keys=createLocalJWKSet({keys:[{...publicJwk,kid:'strict',alg:'RS256'}]});
+  const audience='123.apps.googleusercontent.com',now=Math.floor(Date.now()/1000);
+  const issue=(aud=audience,body={})=>new SignJWT({
+    sub:'synthetic-owner',email:'same@example.invalid',iat:now,exp:now+120,...body
+  }).setProtectedHeader({alg:'RS256',kid:'strict'}).setIssuer('https://accounts.google.com')
+    .setAudience(aud).sign(privateKey);
+  const owner=await verifyGoogleToken(await issue(),audience,keys,true);
+  assert.equal(owner.strict,true);
+  assert.notEqual(owner.subject,(await verifyGoogleToken(await issue(audience,{sub:'synthetic-other'}),audience,keys,true)).subject);
+  assert.equal(await verifyGoogleToken(await issue([audience,'other.apps.googleusercontent.com']),audience,keys,true),null);
+  for(const claims of [{azp:''},{azp:'other.apps.googleusercontent.com'},{iat:now+60},{exp:now-1}]){
+    assert.equal(await verifyGoogleToken(await issue(audience,claims),audience,keys,true),null);
+  }
+  // The unprivileged verifier remains compatible for existing callers.
+  assert.ok(await verifyGoogleToken(await issue(),audience,keys));
+  assert.equal((await verifyGoogleToken(await issue(),audience,keys)).strict,undefined);
+});
+
 function fixture(usage, failInference = false, modelAnswer = {answer:'Park in marked spaces only.',citations:[1,1,999],evidence_quote:'Parking is permitted only in marked spaces.'}) {
   const db = new DatabaseSync(':memory:');
   db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));

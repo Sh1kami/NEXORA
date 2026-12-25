@@ -9,6 +9,7 @@
   import { type Locale } from './i18n';
   import { uiText } from './ui-text';
   import {jobLabel} from './forms';
+  import {canCapture, farmText} from './farm-mode';
   import IdentityName from './IdentityName.svelte';
   import type { PlayerCosmetics } from './identity-cosmetics';
   let {view,widget,w,refresh,locale}:{view:string;widget:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale}=$props();
@@ -27,7 +28,7 @@
   let controlsRequested=false;
   let controlsGeneration=0;
   let collapseTimer:ReturnType<typeof setTimeout>|undefined;
-  let capturePulse=$state(false);
+  let capturePulseSession=$state('');
   let pulseTimer:ReturnType<typeof setTimeout>|undefined;
   let preferredAccount=$derived(w.accounts.find(account=>account.id===w.lastAccount)??w.accounts[0]);
   let farm=$derived(w.farm.find(s=>s.state==='Running')??w.farm.find(s=>s.state==='Paused'));
@@ -68,7 +69,10 @@
     if(view==='widget'){
       void settings().catch(cause=>error=message(cause));
       void listen('nexora-appearance-changed',()=>void settings().catch(cause=>error=message(cause))).then(stop=>{if(disposed)stop();else unlisten=stop;}).catch(()=>{});
-      if(widget==='farm')void listen('nexora-farm-capture',()=>{capturePulse=true;clearTimeout(pulseTimer);pulseTimer=setTimeout(()=>capturePulse=false,230);}).then(stop=>{if(disposed)stop();else stopCapture=stop;}).catch(()=>{});
+      if(widget==='farm')void listen<{session:string}>('nexora-farm-capture',event=>{
+        if(farm?.state!=='Running'||!canCapture(farm.title)||event.payload?.session!==farm.id)return;
+        capturePulseSession=event.payload.session;clearTimeout(pulseTimer);pulseTimer=setTimeout(()=>capturePulseSession='',230);
+      }).then(stop=>{if(disposed)stop();else stopCapture=stop;}).catch(()=>{});
     }
     if(['players','rankings'].includes(widget)&&w.cloudActive)
       void api.cloud<{players:Player[]}>('directory',{metric:widget==='rankings'?'capital':null,period:'week'}).then(value=>players=value.players).catch(cause=>error=message(cause));
@@ -116,7 +120,7 @@
         <label for="overlay-amount">{ui("Сумма, $")}</label><input id="overlay-amount" class="quick-amount" inputmode="numeric" bind:value required/>
         <label for="overlay-category">{ui("Категория")}</label><input id="overlay-category" bind:value={category}/>
         {#if quick==='expense'}<div class="actions">{#each ['Заправка','Еда','Ремонт'] as item}<button type="button" class={category===item?'primary':'secondary'} onclick={()=>category=item}>{ui(item)}</button>{/each}</div>{/if}
-        <p class="muted">{preferredAccount?.name??ui("Добавьте счёт")} {ui("· сегодня")}</p>
+        <p class="muted">{preferredAccount?.name??ui("Добавьте счёт")} {ui("· сегодня")}{#if farm&&w.farm.filter(s=>s.state==='Running').length===1}<br/>{farmText(locale,'linkedQuick')}: {jobLabel(locale,farm.title)}{/if}</p>
         <button class="primary full" disabled={busy||!preferredAccount}>{ui(quick==='expense'?'Записать расход':'Записать доход')}</button>
         <button class="secondary full" type="button" disabled={busy} onclick={()=>{quick=null;error=''}}><ArrowLeft size={16}/>{ui('В главное меню')}</button>
       </form>
@@ -138,7 +142,7 @@
         {#each w.accounts.slice(0,2) as account}<div class="between muted"><span>{account.name}</span><span>{money(account.balance)}</span></div>{/each}
         {#if w.accounts.length>2}<p class="muted">+{w.accounts.length-2} {ui("счетов")}</p>{/if}
       {:else if widget==='farm'}
-        {#if farm}<p class="positive farm-widget-job"><Clock3 size={14}/> {jobLabel(locale,farm.title)} <span class="capture-pulse" class:reading={capturePulse} title={ui('Считывание экрана')}></span></p>
+        {#if farm}<p class="positive farm-widget-job"><Clock3 size={14}/><span class="farm-overlay-job-name" title={jobLabel(locale,farm.title)}>{jobLabel(locale,farm.title)}</span> {#if farm.state==='Running'&&canCapture(farm.title)&&capturePulseSession===farm.id}<span class="capture-pulse reading" title={ui('Считывание экрана')} aria-hidden="true"></span>{:else if !canCapture(farm.title)}<span class="farm-overlay-manual" title={farmText(locale,'noCapture')}>{farmText(locale,'manual')}</span>{/if}</p>
           <div class="between"><strong class="overlay-money">{duration(farm.active_seconds)}</strong><strong class="positive">{signed(farm.net)}</strong></div>
           <div class="two farm-widget-controls" inert={!controlsVisible}><button class="secondary" onclick={pause}>{farm.state==='Running'?ui("Пауза"):ui("Продолжить")}</button><button class="primary" onclick={()=>navigate('farm')}>{ui("Завершить")}</button></div>
         {:else}<p class="muted">{ui("Активной сессии нет")}</p><div class="farm-widget-controls" inert={!controlsVisible}><button class="primary" onclick={()=>navigate('farm-start')}>{ui("Начать фарм")}</button></div>{/if}

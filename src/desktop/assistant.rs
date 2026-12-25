@@ -790,7 +790,8 @@ pub async fn assistant(
                 #[cfg(windows)]
                 let selected_backend=setting(&ledger,&format!("ai_backend_v3/{model}"))?;
                 drop(ledger);
-                let result=(|| -> Result<Value>{
+                let mut archive_freshness=None;
+                let mut result=(|| -> Result<Value>{
                 let db = legal::connect(&state.path)?;
                 let followup=is_followup(question);
                 let search_query=situational_query(question,&context);
@@ -813,6 +814,9 @@ pub async fn assistant(
                 let detention=detention_guidance(&search_query,&language).is_some();
                 let source_query=if direct_reference.is_some(){question}else{&search_query};
                 let matches=if rules_required{legal::assistant_sources(&db,&server,source_query,detention,5)?}else{Vec::new()};
+                if matches.iter().any(|item|item.source=="https://forum.majestic-rp.ru/"){
+                    archive_freshness=legal::archive_freshness(&db).ok();
+                }
                 let docs=matches.iter().map(|item|legal::document(&db,&server,item.id)).collect::<Result<Vec<_>>>()?;
                 let exact=reference.as_ref().and_then(|(title,number)|docs.iter().find(|item|item.title==*title&&item.section.trim_end_matches('.').rsplit(" · ").next()==Some(number.as_str())));
                 // Exact lookup is intentionally extractive and does not call either model.
@@ -976,6 +980,10 @@ pub async fn assistant(
                 let evidence_quote=if grounded{output["evidence_quote"].as_str().map(str::trim)}else{None};
                 Ok(json!({"answer":answer,"sources":sources,"general":general&&answer.is_some(),"verdict":verdict,"evidenceQuote":evidence_quote,"guidance":guidance}))
                 })()?;
+                if result["sources"].as_array().is_some_and(|sources|sources.iter().any(|source|
+                    source["source"].as_str()==Some("https://forum.majestic-rp.ru/"))){
+                    result["archiveFreshness"]=archive_freshness.unwrap_or(Value::Null);
+                }
                 history.push(json!({"question":question,"result":result}));
                 if history.len()>12{history.drain(..history.len()-12);}
                 open(&state.path)?.set_local_setting(&history_key,&serde_json::to_string(&history).map_err(err)?).map_err(err)?;

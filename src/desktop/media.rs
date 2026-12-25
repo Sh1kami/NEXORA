@@ -126,6 +126,8 @@ pub async fn cloud(
             "status" => {
                 let profile=ledger.cloud_profile().map_err(err)?;
                 json!({"connected":profile.as_ref().is_some_and(|p|p.owner.is_some()),
+                    "owner":profile.as_ref().and_then(|p|p.owner),
+                    "profileEndpoint":profile.as_ref().map(|p|p.endpoint.as_str()),
                     "staged":profile.is_some(),"available":endpoint(&ledger)?.is_some(),"endpoint":endpoint(&ledger)?,
                     "enabled":setting(&ledger,"cloud_disabled")?.as_deref()!=Some("1"),
                     "status":ledger.sync_status().map_err(err)?,
@@ -135,6 +137,7 @@ pub async fn cloud(
             "enable" => {
                 if ledger.cloud_profile().map_err(err)?.is_none() {
                     let url=endpoint(&ledger)?.ok_or("Облачный сервис не настроен")?;
+                    ledger.ensure_new_google_profile(&url).map_err(err)?;
                     let nick=setting(&ledger,"profile_nickname")?.ok_or("Укажите игровой никнейм")?;
                     let server=ledger.active_server().map_err(err)?.ok_or("Выберите сервер")?;
                     let static_status=ledger.static_status(&server).map_err(err)?;
@@ -219,6 +222,9 @@ pub async fn cloud(
                     }
                 };
                 json!(ledger.public_static(update).map_err(err)?)
+            }
+            "admin-panel-status"|"admin-panel-launch" => {
+                super::admin_panel::action(&app,&ledger,&name,&data)?
             }
             "identity-style" => {
                 require_cloud(&ledger)?;

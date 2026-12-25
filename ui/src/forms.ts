@@ -2,6 +2,7 @@ import { money, type Workspace, type Account, type Money, type Row, type Stock, 
 import {uiText} from './ui-text';
 import type {Locale} from './i18n';
 import jobCatalog from '../../assets/majestic-jobs.json';
+import {farmCapability} from './farm-mode';
 
 export type Option={value:string;label:string};
 export type Field={key:string;label:string;type?:'number'|'date'|'check'|'textarea'|'farm-job';options?:Option[];value?:string|boolean;required?:boolean;half?:boolean;placeholder?:string};
@@ -71,14 +72,25 @@ export const purchaseGoal=(w:Workspace,item:Goal):FormSpec=>({name:'goal-purchas
   description:item.name,values:{id:item.id},fields:[num('amount','Фактическая цена, $',{value:String(item.price)}),account(w)]});
 export const createAccount=(item?:Account):FormSpec=>({name:item?'account-edit':'account-add',title:item?'Изменить счёт':'Новый счёт',
   values:item?{id:item.id,title:item.name,enabled:item.available}:{enabled:true},fields:[f('title','Название счёта'),flag('enabled','Включать в доступный баланс')]});
-export const startFarm=(w:Workspace):FormSpec=>({name:'farm-start',title:'Начать фарм',fields:[
-  f('title','Работа',{type:'farm-job',value:w.favoriteFarm==='Автобусник'?'Водитель автобуса':w.favoriteFarm??''}),
+export const startFarm=(w:Workspace,selected?:string):FormSpec=>({name:'farm-start',title:'Начать фарм',fields:[
+  f('title','Работа',{type:'farm-job',value:(selected??w.favoriteFarm)==='Автобусник'?'Водитель автобуса':(selected??w.favoriteFarm??'')}),
   account(w),flag('favorite','Выбирать эту работу в следующий раз'),
-  f('autoCapture','Автоучёт заработка по HUD',{type:'check',value:w.farmCaptureReady??false}),
+  f('autoCapture','Автоучёт заработка по HUD',{type:'check',value:false}),
   f('showWidget','Отобразить виджет фарма',{type:'check',value:w.farmWidget??false})],submit:'Начать сессию'});
-export const finishFarm=(w:Workspace,item:Farm):FormSpec=>({name:'farm-state',title:'Завершить фарм',description:item.title,
-  values:{id:item.id,state:'2',expected:formatted(w.accounts.find(a=>a.id===item.account)?.balance)},fields:[num('actual','Фактический остаток, $',{required:false})],
-  submit:'Завершить сессию'});
+/** The existing posting command atomically writes and links a single entry.
+ * Do not allow a backdated midnight to fall outside the session boundary. */
+export function farmEntry(w:Workspace,item:Farm,type:'income'|'expense'):FormSpec {
+  const form=entry(w,type);
+  return {...form,description:item.title,values:{...form.values,session:item.id,account:item.account,category:item.title},
+    extra:form.extra?.filter(field=>field.key!=='session'&&field.key!=='date')};
+}
+export const finishFarm=(w:Workspace,item:Farm):FormSpec=>{
+  const actual=num('actual','Фактический остаток, $',{required:false});
+  const manual=farmCapability(item.title).mode==='manual';
+  return {name:'farm-state',title:'Завершить фарм',description:item.title,
+    values:{id:item.id,state:'2',expected:formatted(w.accounts.find(a=>a.id===item.account)?.balance)},
+    fields:manual?[]:[actual],extra:manual?[actual]:undefined,submit:'Завершить сессию'};
+};
 export const editFarm=(item:Farm):FormSpec=>({name:'farm-edit',title:'Изменить сессию',values:{id:item.id,title:item.title,comment:item.comment,seconds:String(item.active_seconds)},
   fields:[f('title','Название'),comment(),...(item.state==='Finished'?[num('seconds','Активное время в секундах',{required:false})]:[])]});
 export const depositAdd=():FormSpec=>({name:'deposit-add',title:'Открыть вклад',

@@ -5,13 +5,16 @@
   import { api, message, money, servers, type Workspace } from './api';
   import UpdatePanel from './UpdatePanel.svelte';
   import StaticIdentityEditor from './StaticIdentityEditor.svelte';
+  import SyncBackupPanel from './SyncBackupPanel.svelte';
+  import { syncBackupState } from './sync-backup-state';
   import { identityText } from './static-identity';
   import { languages, tr, type Locale } from './i18n';
   import { uiText } from './ui-text';
-  import { applyAppearance, backdropStrength, palettes } from './appearance';
+  import { applyAppearance, backdropStrength, palettes, windowOpacity, systemBackdropEnabled, preferredBackdropStrength } from './appearance';
+  import { applyNativeBackdrop, nativeBackdropStatus } from './native-backdrop';
 
   type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null;background:boolean;outline:boolean;blur:number|null};
-  type CloudInfo={available:boolean;enabled:boolean;connected:boolean;staged:boolean;endpoint:string|null;status:{pending:number;conflicts:number};conflicts:{entity:string;id:string;local:string;remote:string}[];stockRejections:[string,string,number][]};
+  type CloudInfo={available:boolean;enabled:boolean;connected:boolean;staged:boolean;endpoint:string|null;profileEndpoint:string|null;owner:string|null;status:{pending:number;conflicts:number;blocked:number};conflicts:{entity:string;id:string;local:string;remote:string}[];stockRejections:[string,string,number][]};
   let { page,w,refresh,locale,saveLocale,openProfile }: {page:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale;saveLocale:(next:Locale)=>Promise<void>;openProfile:()=>void}=$props();
   const ui=(text:string)=>uiText(locale,text);
   const t=(key:string)=>tr(locale,key);
@@ -33,6 +36,8 @@
   let update=$state<{version:string;notes:string;link:string}|null>(null);
   let exported=$state('');
   let confirmRevoke=$state(false);
+  let confirmDrivePull=$state(false);
+  let syncBusy=$derived($syncBackupState.busy);
   let visibility=$state<Record<string,boolean>>({});
   let switchServer=$state<string|null>(null);
   let helper=$state<HTMLDialogElement>();
@@ -83,15 +88,8 @@
     control.checked=prefs.ui_fx_enabled!=='0';
   }
   function appearance(key:string,value:string){
-    applyAppearance({...prefs,[key]:value});
-    if(key==='ui_window_opacity'&&Number(value)<100&&(prefs.ui_glass_system_blur==null||prefs.ui_glass_system_blur==='')){
-      prefs.ui_glass_system_blur='1';prefs.ui_backdrop_strength='45';applyBackdrop();
-      void run(async()=>{
-        await api.action('preference',{key:'ui_window_opacity',value});
-        await api.action('preference',{key:'ui_backdrop_strength',value:'45'});
-        await api.action('preference',{key:'ui_glass_system_blur',value:'1'});
-      });return;
-    }
+    prefs[key]=value;applyAppearance(prefs);
+    if(key==='ui_window_opacity')applyBackdrop();
     void set(key,value);
   }
   function previewAppearance(key:string,value:string){
@@ -110,21 +108,23 @@
     if(backdropFrame)return;
     backdropFrame=requestAnimationFrame(()=>{
       backdropFrame=0;
-      void api.native('backdrop-radius',{strength:backdropStrength(prefs)}).catch(cause=>error=message(cause));
+      void applyNativeBackdrop(backdropStrength(prefs)).catch(cause=>error=message(cause));
     });
   }
   function previewBackdrop(value:string){prefs.ui_backdrop_strength=value;applyBackdrop()}
   async function googleStatus(){google=await api.googleDrive('status');}
+  async function syncDone(){await Promise.allSettled([cloudInfo(),googleStatus(),refresh()]);}
   async function loadVisibility(){
     if(!info?.connected||!info.enabled)return;
     visibility=await api.cloud('privacy');
 
   }
   async function drive(action:string,caption:string){
+    if(syncBusy||busy)return;
     await run(async()=>{
       try{
         const result=action==='connect'?await connectGoogle():await api.googleDrive<{backupError?:string;applied?:number;unchanged?:boolean}|null>(action);
-        confirmRevoke=false;
+        confirmRevoke=false;confirmDrivePull=false;
         if(result?.backupError)return `Google подключён. Копия профиля ещё не сохранена. ${result.backupError}`;
         if(action==='pull-finances'){await refresh();return `${tr(locale,'driveApplied')} · ${result?.applied??0}`;}
         if(action==='publish-finances'&&result?.unchanged)return tr(locale,'driveCurrent');
@@ -135,7 +135,7 @@
   async function connectGoogle(){
     const request=crypto.randomUUID();googleLoginRequest=request;googleCancelling=false;
     try{
-      const result=await api.googleDrive<{backupError?:string;applied?:number;unchanged?:boolean}|null>('connect',request);
+      const result=await api.googleDrive<{backupError?:string;applied?:number;unchanged?:boolean}|null>('signin',request);
       if(googleCancelling)throw new Error(ui('Вход Google отменён'));
       return result;
     }finally{googleLoginRequest=null;googleCancelling=false;}
@@ -153,7 +153,7 @@
     deletionDialog?.showModal();
   }
   async function deleteData(){
-    if(busy||deletionConfirmation!=='DELETE')return;
+    if(busy||syncBusy||deletionConfirmation!=='DELETE')return;
     busy=true;
     deletionError='';
     try{await api.storage(deletionKind,{confirmed:true});}
@@ -163,6 +163,7 @@
     await run(async()=>{await api.action('preference',{key:'widgets_layout',value:JSON.stringify(widgets)});await api.native('widgets',{show:true})});
   }
   async function cloudTask(name:string, data:Record<string,unknown>={}){
+    if(syncBusy||busy)return;
     await run(async()=>{
       if((name==='enable'||name==='restore')&&!google?.connected){await connectGoogle();await googleStatus();}
       const result=await api.cloud(name,data);
@@ -224,6 +225,7 @@
           {google?.connected&&(info?.connected&&info.enabled||w.cloudActive)?t('simpleAccountGoogle'):(info?.connected&&info.enabled||w.cloudActive)?t('simpleAccountCloud'):google?.connected?t('simpleAccountFinish'):t('simpleAccountLocal')}</p>
         <p class="muted">{(info?.connected&&info.enabled||w.cloudActive)?t('simpleAccountCloudHint'):t('simpleAccountLocalHint')}</p>
       </div></div>
+      {#if info?.enabled&&info.staged}<SyncBackupPanel {locale} cloud={info} {google} disabled={busy||!!switchServer} onDone={syncDone}/>{/if}
       <button class="primary" onclick={openProfile}>{(info?.connected&&info.enabled||w.cloudActive||google?.connected)?t('simpleAccountManage'):t('simpleAccountEntry')}</button>
     </section>
   {/if}
@@ -232,11 +234,11 @@
     <div class="field-line"><label for="settings-server">{ui("Игровой сервер")}</label><select id="settings-server" bind:value={server}>
       {#if !servers.includes(w.server)}<option value={w.server}>{w.server}</option>{/if}
       {#each servers as option}<option value={option}>{option}</option>{/each}</select>
-      <button class="secondary" disabled={server===w.server||busy} onclick={()=>switchServer=server}>{ui("Переключить")}</button></div>
+      <button class="secondary" disabled={server===w.server||busy||syncBusy} onclick={()=>switchServer=server}>{ui("Переключить")}</button></div>
     {#if switchServer&&switchServer!==w.server}{#key switchServer}<StaticIdentityEditor server={switchServer} cloudActive={w.cloudActive} {locale} switchMode onDone={async()=>{switchServer=null;await refresh()}} onCancel={()=>switchServer=null}/>{/key}{/if}
     <form class="field-line" onsubmit={(event)=>{event.preventDefault();void run(async()=>{await api.cloud('rename',{nickname});await refresh();},ui("Никнейм сохранён"));}}>
       <label for="settings-nickname">{ui("Игровой никнейм")}</label><input id="settings-nickname" bind:value={nickname} minlength="3" maxlength="32" required autocomplete="nickname"/>
-      <button class="secondary" type="submit" disabled={busy||nickname.trim()===w.nickname}>{ui("Сохранить никнейм")}</button>
+      <button class="secondary" type="submit" disabled={busy||syncBusy||nickname.trim()===w.nickname}>{ui("Сохранить никнейм")}</button>
     </form>
     <label class="switch-row"><span>{ui("Сворачивать в трей при закрытии")}</span><input type="checkbox" role="switch" checked={prefs.close_to_tray!=='0'} onchange={(event)=>set('close_to_tray',event.currentTarget.checked)}/></label>
     <div class="actions"><button class="secondary" onclick={()=>helper?.showModal()}><Gamepad2 size={17}/> {ui("Игровой помощник")}</button>
@@ -254,24 +256,30 @@
       onchange={(event)=>changeGlass('ui_experimental_glass',event.currentTarget.checked)}/></label>
     <div class="field-line"><label for="scale">{ui("Масштаб интерфейса")}</label><select id="scale" value={String(prefs.ui_zoom??'1')} onchange={(event)=>{document.documentElement.style.setProperty('--ui-scale',event.currentTarget.value);void set('ui_zoom',event.currentTarget.value)}}>
       {#each ['0.85','1','1.15','1.3','1.5'] as scale}<option value={scale}>{Math.round(Number(scale)*100)}%</option>{/each}</select></div>
+    <div class="field-line"><label for="window-opacity">{ui("Прозрачность фона окна")}</label><input id="window-opacity" type="range" min="0" max="100" step="1" value={100-windowOpacity(prefs,true)}
+      oninput={(event)=>previewAppearance('ui_window_opacity',String(100-event.currentTarget.valueAsNumber))}
+      onchange={(event)=>appearance('ui_window_opacity',String(100-event.currentTarget.valueAsNumber))}/>
+      <output for="window-opacity">{100-windowOpacity(prefs,true)}%</output></div>
+    <label class="switch-row"><span>{ui("Размытие рабочего стола и окон Windows")}</span><input type="checkbox" role="switch" checked={systemBackdropEnabled(prefs,true)}
+      onchange={(event)=>changeGlass('ui_glass_system_blur',event.currentTarget.checked)}/></label>
+    <div class="field-line"><label for="backdrop-strength">{ui("Сила размытия за окном")}</label><input id="backdrop-strength" type="range" min="0" max="100" value={preferredBackdropStrength(prefs,true)} disabled={!systemBackdropEnabled(prefs,true)}
+      oninput={(event)=>previewBackdrop(event.currentTarget.value)} onchange={(event)=>{previewBackdrop(event.currentTarget.value);void set('ui_backdrop_strength',event.currentTarget.value)}}/>
+      <output for="backdrop-strength">{preferredBackdropStrength(prefs,true)}%</output></div>
+    {#if systemBackdropEnabled(prefs,true)&&$nativeBackdropStatus?.state==='fallback'}
+      <p class="muted" role="status">{t('desktopBlurFallback')}</p>
+    {:else if systemBackdropEnabled(prefs,true)&&$nativeBackdropStatus?.state==='error'}
+      <p class="muted" role="status">{t('desktopBlurError')}</p>
+    {/if}
+    {#if systemBackdropEnabled(prefs,true)&&windowOpacity(prefs,true)===100}
+      <p class="muted">{ui("Увеличьте прозрачность фона окна, чтобы увидеть размытие рабочего стола.")}</p>
+    {/if}
+    <p class="muted appearance-glow-hint">{t('desktopGlassHint')}</p>
     <details class="disclosure appearance-advanced" open={w.advanced}><summary>{t('simpleAppearanceAdvanced')}</summary>
     <div class="field-line"><label for="background">{ui("Фон окна")}</label><select id="background" value={String(prefs.ui_background??'gradient')} onchange={(event)=>appearance('ui_background',event.currentTarget.value)}>
       <option value="gradient">{ui("Градиент")}</option><option value="solid">{ui("Однотонный")}</option></select></div>
     <label class="switch-row"><span>{ui("Неоновый контур")}</span><input type="checkbox" role="switch" checked={prefs.ui_neon==='1'} disabled={prefs.ui_fx_enabled==='0'} onchange={(event)=>appearance('ui_neon',event.currentTarget.checked?'1':'0')}/></label>
     {#if prefs.ui_neon==='1'}
       <label class="switch-row"><span>{ui("Анимированное свечение")}</span><input type="checkbox" role="switch" checked={prefs.ui_neon_animation==='1'} disabled={prefs.ui_fx_enabled==='0'} onchange={(event)=>appearance('ui_neon_animation',event.currentTarget.checked?'1':'0')}/></label>
-    {/if}
-    <div class="field-line"><label for="window-opacity">{ui("Прозрачность фона окна")}</label><input id="window-opacity" type="range" min="0" max="100" step="1" value={100-Number(prefs.ui_window_opacity??100)}
-      oninput={(event)=>previewAppearance('ui_window_opacity',String(100-event.currentTarget.valueAsNumber))}
-      onchange={(event)=>appearance('ui_window_opacity',String(100-event.currentTarget.valueAsNumber))}/>
-      <output for="window-opacity">{100-Number(prefs.ui_window_opacity??100)}%</output></div>
-    <label class="switch-row"><span>{ui("Размытие рабочего стола и окон Windows")}</span><input type="checkbox" role="switch" checked={prefs.ui_glass_system_blur==='1'}
-      onchange={(event)=>changeGlass('ui_glass_system_blur',event.currentTarget.checked)}/></label>
-    <div class="field-line"><label for="backdrop-strength">{ui("Сила размытия за окном")}</label><input id="backdrop-strength" type="range" min="0" max="100" value={Number(prefs.ui_backdrop_strength??45)} disabled={prefs.ui_glass_system_blur!=='1'}
-      oninput={(event)=>previewBackdrop(event.currentTarget.value)} onchange={(event)=>{previewBackdrop(event.currentTarget.value);void set('ui_backdrop_strength',event.currentTarget.value)}}/>
-      <output for="backdrop-strength">{prefs.ui_backdrop_strength??'45'}%</output></div>
-    {#if prefs.ui_glass_system_blur==='1'&&Number(prefs.ui_window_opacity??100)===100}
-      <p class="muted">{ui("Увеличьте прозрачность фона окна, чтобы увидеть размытие рабочего стола.")}</p>
     {/if}
     <div class="field-line"><label for="liquid-blur">{ui("Размытие поверхностей интерфейса")}</label><input id="liquid-blur" type="range" min="0" max="100" value={Number(prefs.ui_glass_blur??65)} disabled={prefs.ui_experimental_glass==='0'}
       oninput={(event)=>previewAppearance('ui_glass_blur',event.currentTarget.value)} onchange={(event)=>appearance('ui_glass_blur',event.currentTarget.value)}/>
@@ -291,41 +299,48 @@
     <h2><Cloud size={19}/> {ui("Облачный профиль")}</h2>
     {#if googleLoginRequest}<p role="status" class="muted">{t('googleWaiting')}</p><button class="secondary" disabled={googleCancelling} onclick={cancelGoogle}>{t(googleCancelling?'googleCancelling':'cancel')}</button>{/if}
     <p class="muted">{info?.connected&&info.enabled?ui("Профиль подключён"):info?.staged&&info.enabled?ui("Ожидает синхронизации"):info?.available?ui("Можно синхронизировать данные между компьютерами"):ui("Данные сохраняются локально")}</p>
-    {#if info?.enabled&&info.staged}<p class="muted">{ui("Синхронизация выполняется при запуске, затем раз в минуту.")}</p>{/if}
-    <div class="actions">
-      {#if info?.staged&&info.enabled}<button class="primary" disabled={busy} onclick={()=>cloudTask('sync')}>{ui("Синхронизировать")}</button><button class="secondary" disabled={busy} onclick={()=>cloudTask('disable')}>{ui("Локальный режим")}</button>
-      {:else if info?.available}<button class="primary" disabled={busy} onclick={()=>cloudTask('enable')}>{ui("Подключить облако")}</button>{/if}
-      {#if !info?.connected}<button class="secondary" disabled={busy} onclick={()=>restore?.showModal()}>{ui("Восстановить профиль")}</button>{/if}
-      {#if info?.connected}<button class="secondary" disabled={busy} onclick={()=>cloudTask('recovery-export')}><KeyRound size={16}/> {ui("Файл восстановления")}</button>{/if}
-    </div>
-    {#if exported}<div class="quote"><p>{ui("Сохраните код отдельно от файла профиля.")}</p><code>{exported}</code><button class="text-button" onclick={()=>exported=''}>{ui("Скрыть код")}</button></div>{/if}
-    {#if google?.available}
-      <h3>{ui("Копия профиля в Google Диске")}</h3>
-      <p class="muted">{ui("Вход в Google сохраняет копию доступа к подключённому профилю NEXORA. Её можно использовать на другом компьютере.")}</p>
+    {#if info?.staged&&info.enabled}<SyncBackupPanel {locale} cloud={info} {google} disabled={busy||!!switchServer} onDone={syncDone}/>
+    {:else if info?.available}<button class="primary" disabled={busy||syncBusy} onclick={()=>cloudTask('enable')}>{ui("Подключить облако")}</button>{/if}
+    <details class="disclosure"><summary>{ui("Управление аккаунтом")}</summary>
       <div class="actions">
-        {#if google.connected}
-          <button class="secondary" disabled={busy||!info?.connected} onclick={()=>drive('backup',ui("Копия профиля сохранена в Google Диске"))}>{ui("Сохранить копию профиля")}</button>
-          <button class="secondary" disabled={busy||!info?.connected} onclick={()=>drive('publish-finances',tr(locale,'drivePublished'))}>{tr(locale,'drivePublish')}</button>
-          <button class="secondary" disabled={busy||!info?.connected} onclick={()=>drive('pull-finances',tr(locale,'driveApplied'))}>{tr(locale,'drivePull')}</button>
-          <button class="text-button" disabled={busy} onclick={()=>drive('disconnect',ui("Аккаунт Google отключён на этом компьютере"))}>{ui("Отключить Google")}</button>
-          <button class="text-button" disabled={busy} onclick={()=>drive('connect',ui("Аккаунт Google подключён"))}>{ui("Войти в Google повторно")}</button>
-          <button class="text-button" disabled={busy} onclick={()=>confirmRevoke=true}>{ui("Отозвать доступ Google")}</button>
-        {:else}
-          <button class="secondary" disabled={busy} onclick={()=>drive('connect',ui("Аккаунт Google подключён"))}>{ui("Войти в Google для восстановления")}</button>
-        {/if}
+        {#if info?.staged&&info.enabled}<button class="secondary" disabled={busy||syncBusy} onclick={()=>cloudTask('disable')}>{ui("Локальный режим")}</button>{/if}
+        {#if !info?.connected}<button class="secondary" disabled={busy||syncBusy} onclick={()=>restore?.showModal()}>{ui("Восстановить профиль")}</button>{/if}
+        {#if info?.connected}<button class="secondary" disabled={busy||syncBusy} onclick={()=>cloudTask('recovery-export')}><KeyRound size={16}/> {ui("Файл восстановления")}</button>{/if}
       </div>
-      {#if google.connected&&confirmRevoke}
-        <p class="muted">{ui("Для подключения после отзыва потребуется снова войти в Google. Копия профиля остаётся на Диске.")}</p>
+      {#if exported}<div class="quote"><p>{ui("Сохраните код отдельно от файла профиля.")}</p><code>{exported}</code><button class="text-button" onclick={()=>exported=''}>{ui("Скрыть код")}</button></div>{/if}
+      {#if google?.available}
+        <h3>Google Drive</h3>
         <div class="actions">
-          <button class="secondary" disabled={busy} onclick={()=>drive('revoke',ui("Разрешение Google отозвано"))}>{ui("Подтвердить отзыв")}</button>
-          <button class="text-button" disabled={busy} onclick={()=>confirmRevoke=false}>{ui("Отмена")}</button>
+          {#if google.connected}
+            <button class="text-button" disabled={busy||syncBusy} onclick={()=>drive('disconnect',ui("Аккаунт Google отключён на этом компьютере"))}>{ui("Отключить Google")}</button>
+            <button class="text-button" disabled={busy||syncBusy} onclick={()=>drive('connect',ui("Аккаунт Google подключён"))}>{ui("Войти в Google повторно")}</button>
+            <button class="text-button" disabled={busy||syncBusy} onclick={()=>confirmRevoke=true}>{ui("Отозвать доступ Google")}</button>
+          {:else}
+            <button class="secondary" disabled={busy||syncBusy} onclick={()=>drive('connect',ui("Аккаунт Google подключён"))}>{identityText(locale,'signIn')}</button>
+          {/if}
         </div>
+        {#if google.connected&&confirmRevoke}
+          <p class="muted">{ui("Для подключения после отзыва потребуется снова войти в Google. Копия профиля остаётся на Диске.")}</p>
+          <div class="actions">
+            <button class="secondary" disabled={busy||syncBusy} onclick={()=>drive('revoke',ui("Разрешение Google отозвано"))}>{ui("Подтвердить отзыв")}</button>
+            <button class="text-button" disabled={busy||syncBusy} onclick={()=>confirmRevoke=false}>{ui("Отмена")}</button>
+          </div>
+        {/if}
+        {#if google.connected&&info?.connected}
+          <details class="disclosure"><summary>{tr(locale,'drivePull')}</summary>
+            <p class="muted">{tr(locale,'drivePullConfirmHint')}</p>
+            {#if confirmDrivePull}
+              <div class="actions"><button class="secondary" disabled={busy||syncBusy} onclick={()=>drive('pull-finances',tr(locale,'driveApplied'))}>{tr(locale,'confirm')}</button>
+              <button class="text-button" disabled={busy||syncBusy} onclick={()=>confirmDrivePull=false}>{tr(locale,'cancel')}</button></div>
+            {:else}<button class="secondary" disabled={busy||syncBusy} onclick={()=>confirmDrivePull=true}>{tr(locale,'drivePull')}</button>{/if}
+          </details>
+        {/if}
       {/if}
-    {/if}
+    </details>
     {#if info?.connected&&info.enabled}<details class="disclosure"><summary>{ui("Видимость профиля")}</summary>
-      <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(loadVisibility,ui("Видимость загружена"))}>{ui("Обновить настройки")}</button></div>
+      <div class="actions"><button class="secondary" disabled={busy||syncBusy} onclick={()=>run(loadVisibility,ui("Видимость загружена"))}>{ui("Обновить настройки")}</button></div>
       <div class="profile-privacy-grid">{#each Object.entries(privacyOptions) as [key,label]}<label class="privacy-option switch-row"><span>{ui(label)}</span><input type="checkbox" role="switch" bind:checked={visibility[key]}/></label>{/each}</div>
-      <button class="primary privacy-save" disabled={busy} onclick={()=>cloudTask('privacy',{options:visibility})}>{ui("Сохранить видимость")}</button>
+      <button class="primary privacy-save" disabled={busy||syncBusy} onclick={()=>cloudTask('privacy',{options:visibility})}>{ui("Сохранить видимость")}</button>
       <p class="muted">{identityText(locale,'hint')}</p>
     </details>{/if}
   </section>{/if}
@@ -345,29 +360,29 @@
       {/if}
       <div class="field-line"><label for="reconcile-threshold">{ui("Порог сверки, $")}</label><input id="reconcile-threshold" inputmode="numeric" value={String(prefs.reconciliation_threshold??'200')} onchange={(event)=>set('reconciliation_threshold',event.currentTarget.value)}/></div>
       <div class="actions"><button class="secondary" disabled={busy} onclick={()=>run(()=>api.storage('check'))}>{ui("Проверить SQLite")}</button>
-        {#if info?.connected}<button class="secondary" disabled={busy} onclick={()=>cloudTask('rotate')}>{ui("Сменить ключ")}</button>{/if}</div>
+        {#if info?.connected}<button class="secondary" disabled={busy||syncBusy} onclick={()=>cloudTask('rotate')}>{ui("Сменить ключ")}</button>{/if}</div>
     </details>{/if}
   </section>
   <section class="glass card settings-card">
     <h2><Shield size={19}/> {tr(locale,'deleteDataTitle')}</h2>
     <p class="muted">{tr(locale,'deleteDataDescription')}</p>
     <div class="actions">
-      <button class="secondary" disabled={busy} onclick={()=>confirmDeletion('purge-local')}>{tr(locale,'deleteLocal')}</button>
-      {#if info?.connected}<button class="danger" disabled={busy} onclick={()=>confirmDeletion('delete-account')}>{tr(locale,'deleteAccount')}</button>{/if}
+      <button class="secondary" disabled={busy||syncBusy} onclick={()=>confirmDeletion('purge-local')}>{tr(locale,'deleteLocal')}</button>
+      {#if info?.connected}<button class="danger" disabled={busy||syncBusy} onclick={()=>confirmDeletion('delete-account')}>{tr(locale,'deleteAccount')}</button>{/if}
     </div>
   </section>
   <dialog class="dialog glass" bind:this={deletionDialog} oncancel={(event)=>{if(busy)event.preventDefault();}}>
     <form onsubmit={(event)=>{event.preventDefault();void deleteData();}}>
       <header class="dialog-header"><h2>{tr(locale,deletionKind==='delete-account'?'deleteAccount':'deleteLocal')}</h2>
-        <button class="icon-button" type="button" disabled={busy} aria-label={tr(locale,'close')} onclick={()=>deletionDialog?.close()}><X size={20}/></button>
+        <button class="icon-button" type="button" disabled={busy||syncBusy} aria-label={tr(locale,'close')} onclick={()=>deletionDialog?.close()}><X size={20}/></button>
       </header>
       <p>{tr(locale,deletionKind==='delete-account'?'deleteAccountDetails':'deleteLocalDetails')}</p>
       {#if deletionKind==='delete-account'&&!google?.connected}<p class="muted">{tr(locale,'deleteDriveDisconnected')}</p>{/if}
       <label for="deletion-confirmation">{tr(locale,'deleteTypeConfirmation')}</label>
-      <input id="deletion-confirmation" autocomplete="off" bind:value={deletionConfirmation} disabled={busy} placeholder="DELETE"/>
+      <input id="deletion-confirmation" autocomplete="off" bind:value={deletionConfirmation} disabled={busy||syncBusy} placeholder="DELETE"/>
       {#if deletionError}<p class="notice error" role="alert">{deletionError}</p>{/if}
       <div class="dialog-actions">
-        <button class="secondary" type="button" disabled={busy} onclick={()=>deletionDialog?.close()}>{tr(locale,'cancel')}</button>
+        <button class="secondary" type="button" disabled={busy||syncBusy} onclick={()=>deletionDialog?.close()}>{tr(locale,'cancel')}</button>
         <button class="danger" type="submit" disabled={busy||deletionConfirmation!=='DELETE'}>{tr(locale,'deleteConfirm')}</button>
       </div>
     </form>
@@ -386,7 +401,7 @@
     <header class="dialog-header"><h2>{ui("Восстановить профиль")}</h2><button class="icon-button" type="button" aria-label={ui("Закрыть")} onclick={()=>restore?.close()}><X size={20}/></button></header>
     <label for="restore-settings-code">{ui("Код восстановления")}</label><input id="restore-settings-code" type="password" bind:value={recoveryCode} required/>
     {#if error}<p class="notice error" role="alert">{error}</p>{/if}
-    <button class="primary full" disabled={busy}>{ui("Выбрать файл и восстановить")}</button>
+    <button class="primary full" disabled={busy||syncBusy}>{ui("Выбрать файл и восстановить")}</button>
   </form></dialog>
 {/if}
 {#if error}<p class="notice error" role="alert">{error}</p>{/if}

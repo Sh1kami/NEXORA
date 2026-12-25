@@ -7,6 +7,7 @@ use std::{
 };
 
 pub mod actions;
+mod admin_panel;
 pub mod assistant;
 pub mod speech;
 pub mod google_drive;

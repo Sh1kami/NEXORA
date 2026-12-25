@@ -343,7 +343,7 @@ pub async fn native(
     state: tauri::State<'_, State>,
     name: String,
     data: Value,
-) -> Result<()> {
+) -> Result<Value> {
     match name.as_str() {
         "show" => window.show().map_err(err)?,
         "minimize" => window.minimize().map_err(err)?,
@@ -355,6 +355,16 @@ pub async fn native(
             }
         }
         "close" => window.close().map_err(err)?,
+        "window-state" => {
+            if window.label()!="main"{return Err("Состояние главного окна недоступно".into());}
+            #[cfg(windows)]
+            {
+                let on_main=window.clone();
+                window.run_on_main_thread(move||super::backdrop::sync_main_frame(&on_main,true)).map_err(err)?;
+            }
+            #[cfg(not(windows))]
+            window.emit("nexora-window-state",window.is_maximized().map_err(err)?).map_err(err)?;
+        }
         "widget-expanded" => {
             if window.label()!="widget-farm" {return Err("Изменение размера доступно только виджету фарма".into());}
             let layout=layouts(&state).get(2).cloned().unwrap_or_default();
@@ -375,7 +385,8 @@ pub async fn native(
                     let _ = reply.send(super::backdrop::set(&on_main, strength));
                 })
                 .map_err(err)?;
-            blocking(move || result.recv_timeout(Duration::from_secs(3)).map_err(err)?).await?;
+            let outcome=blocking(move || result.recv_timeout(Duration::from_secs(3)).map_err(err)?).await?;
+            return serde_json::to_value(outcome).map_err(err);
         }
         #[cfg(windows)]
         "start-menu" => {
@@ -422,7 +433,7 @@ pub async fn native(
         }
         _ => return Err("Неизвестное действие окна".into()),
     }
-    Ok(())
+    Ok(Value::Null)
 }
 
 const TRAY_ID: &str = "nexora";

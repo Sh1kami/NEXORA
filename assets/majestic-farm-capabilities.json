@@ -1,0 +1,230 @@
+{
+  "Шахтёр": {
+    "mode": "balance_only",
+    "balance": true,
+    "report": null,
+    "reason": "verified_direct_payment",
+    "source": "https://wiki.majestic-rp.ru/ru/posts/shahter",
+    "resources": false
+  },
+  "Строитель": {
+    "mode": "balance_only",
+    "balance": true,
+    "report": null,
+    "reason": "verified_direct_payment",
+    "source": "https://wiki.majestic-rp.ru/ru/posts/stroitel",
+    "resources": false
+  },
+  "Собиратель": {
+    "mode": "manual",
+    "balance": false,
+    "report": null,
+    "reason": "unverified_report",
+    "resources": true,
+    "resourcePresets": [
+      "Ингредиенты"
+    ],
+    "resourceSource": "https://wiki.majestic-rp.ru/ru/posts/sobiratel"
+  },
+  "Рыбак": {
+    "mode": "manual",
+    "balance": false,
+    "report": null,
+    "reason": "unverified_report",
+    "resources": true,
+    "resourcePresets": [
+      "Рыба"
+    ],
+    "resourceSource": "https://wiki.majestic-rp.ru/ru/posts/rybak"
+  },
+  "Таксист": {
+    "mode": "balance_only",
+    "balance": true,
+    "report": null,
+    "reason": "verified_direct_payment",
+    "source": "https://wiki.majestic-rp.ru/ru/posts/taksist",
+    "resources": false
+  },
+  "Кладоискатель": {
+    "mode": "manual",
+    "balance": false,
+    "report": null,
+    "reason": "unverified_report",
+    "resources": true,
+    "resourcePresets": [
+      "Находки"
+    ],
+    "resourceSource": "https://wiki.majestic-rp.ru/ru/posts/klady-2"
+  },
+  "Повар": {
+    "mode": "manual",
+    "balance": false,
+    "report": null,
+    "reason": "unverified_report",
+    "resources": true,
+    "resourcePresets": [
+      "Блюда"
+    ],
+    "resourceSource": "https://wiki.majestic-rp.ru/ru/posts/kulinariya"
+  },
+  "Мусорщик": {
+    "mode": "balance_only",
+    "balance": true,
+    "report": null,
+    "reason": "verified_direct_payment",
+    "source": "https://wiki.majestic-rp.ru/ru/posts/musorshik",
+    "resources": false
+  },
+  "Фермер": {
+    "mode": "manual",
+    "balance": false,
+    "report": null,
+    "reason": "unverified_report",
+    "resources": true,
+    "resourcePresets": [
+      "Урожай"
+    ],
+    "resourceSource": "https://wiki.majestic-rp.ru/ru/posts/fermer"
+  },
+  "Грибник": {
+    "mode": "manual",
+    "balance": false,
+    "report": null,
+    "reason": "unverified_report",
+    "resources": true,
+    "resourcePresets": [
+      "Грибы"
+    ],
+    "resourceSource": "https://wiki.majestic-rp.ru/ru/posts/gribnik"
+  },
+  "Карьерщик": {
+    "mode": "manual",
+    "balance": false,
+    "report": null,
+    "reason": "unverified_report",
+    "resources": true,
+    "resourcePresets": [
+      "Руда"
+    ],
+    "resourceSource": "https://wiki.majestic-rp.ru/ru/posts/karershik"
+  },
+  "Водитель автобуса": {
+    "mode": "balance_only",
+    "balance": true,
+    "report": null,
+    "reason": "verified_direct_payment",
+    "source": "https://wiki.majestic-rp.ru/ru/posts/voditel-avtobusa",
+    "resources": false
+  },
+  "Охотник": {
+    "mode": "hunter_report",
+    "balance": true,
+    "report": "hunter",
+    "reason": "verified_order_report",
+    "source": "https://wiki.majestic-rp.ru/ru/posts/ohota",
+    "resources": true,
+    "resourcePresets": [
+      "Мясо",
+      "Шкуры"
+    ],
+    "resourceSource": "https://wiki.majestic-rp.ru/ru/posts/ohota"
+  },
+  "Лесоруб": {
+    "mode": "manual",
+    "balance": false,
+    "report": null,
+    "reason": "unverified_report",
+    "resources": true,
+    "resourcePresets": [
+      "Древесина",
+      "Шишки"
+    ],
+    "resourceSource": "https://wiki.majestic-rp.ru/ru/posts/lesorub"
+  },
+  "Почтальон": {
+    "mode": "balance_only",
+    "balance": true,
+    "report": null,
+    "reason": "verified_direct_payment",
+    "source": "https://wiki.majestic-rp.ru/ru/posts/pochtalon",
+    "resources": false
+  },
+  "Электрик": {
+    "mode": "balance_only",
+    "balance": true,
+    "report": null,
+    "reason": "verified_direct_payment",
+    "source": "https://wiki.majestic-rp.ru/ru/posts/elektrik",
+    "resources": false
+  },
+  "Инкассатор": {
+    "mode": "balance_only",
+    "balance": true,
+    "report": null,
+    "reason": "verified_direct_payment",
+    "source": "https://wiki.majestic-rp.ru/ru/posts/inkassator",
+    "resources": false
+  },
+  "Пожарный": {
+    "mode": "balance_only",
+    "balance": true,
+    "report": null,
+    "reason": "verified_direct_payment",
+    "source": "https://wiki.majestic-rp.ru/ru/posts/pozharnyj",
+    "resources": false
+  },
+  "Дальнобойщик": {
+    "mode": "truck_report",
+    "balance": true,
+    "report": "truck",
+    "reason": "verified_delivery_report",
+    "source": "https://wiki.majestic-rp.ru/ru/posts/dalnobojshik",
+    "resources": false
+  },
+  "Закладчик": {
+    "mode": "balance_only",
+    "balance": true,
+    "report": null,
+    "reason": "verified_direct_payment",
+    "source": "https://wiki.majestic-rp.ru/ru/posts/zakladchik",
+    "resources": false
+  },
+  "Сыщик": {
+    "mode": "manual",
+    "balance": false,
+    "report": null,
+    "reason": "unverified_report",
+    "resources": true,
+    "resourcePresets": [
+      "Предметы"
+    ],
+    "resourceSource": "https://wiki.majestic-rp.ru/ru/posts/tajniki"
+  },
+  "Грабитель домов": {
+    "mode": "manual",
+    "balance": false,
+    "report": null,
+    "reason": "unverified_report",
+    "resources": true,
+    "resourcePresets": [
+      "Предметы"
+    ],
+    "resourceSource": "https://wiki.majestic-rp.ru/ru/posts/ograblenie-domov"
+  },
+  "Угонщик": {
+    "mode": "balance_only",
+    "balance": true,
+    "report": null,
+    "reason": "verified_direct_payment",
+    "source": "https://wiki.majestic-rp.ru/ru/posts/ugon-avto",
+    "resources": false
+  },
+  "Дальнобой": {
+    "mode": "truck_report",
+    "balance": true,
+    "report": "truck",
+    "reason": "verified_delivery_report",
+    "source": "https://wiki.majestic-rp.ru/ru/posts/dalnobojshik",
+    "resources": false
+  }
+}

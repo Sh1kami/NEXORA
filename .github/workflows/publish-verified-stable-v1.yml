@@ -1,0 +1,94 @@
+name: Independently publish verified NEXORA stable v1.0.0
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Exact successful release-v1.yml signed candidate run ID
+        required: true
+        type: string
+      source_sha:
+        description: Exact main commit with reviewed stable marker
+        required: true
+        type: string
+      stable_marker_sha:
+        description: SHA-256 of the exact reviewed stable marker
+        required: true
+        type: string
+      approval:
+        description: Must exactly equal PUBLISH v1.0.0 (separate final approval)
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: nexora-stable-v1-publish
+  cancel-in-progress: false
+
+jobs:
+  stable:
+    if: github.repository == 'Sh1kami/NEXORA' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      GH_PROMPT_DISABLED: '1'
+      GH_NO_UPDATE_NOTIFIER: '1'
+      PYTHONOPTIMIZE: '0'
+      NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
+      NEXORA_CLOUD_ENDPOINT: ${{ vars.NEXORA_CLOUD_ENDPOINT }}
+      NEXORA_AI_ENDPOINT: ${{ vars.NEXORA_AI_ENDPOINT }}
+      STABLE_RUN: ${{ inputs.run_id }}
+      STABLE_SOURCE: ${{ inputs.source_sha }}
+      STABLE_MARKER_SHA: ${{ inputs.stable_marker_sha }}
+      STABLE_APPROVAL: ${{ inputs.approval }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Independently verify exact stable candidate and signed artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          python packaging/stable_release_v1_gate.py prepare-publish --marker-sha $env:STABLE_MARKER_SHA --source $env:STABLE_SOURCE --run-id $env:STABLE_RUN --approval $env:STABLE_APPROVAL --directory candidate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify signed package with the frozen public RC13 updater
+        shell: pwsh
+        run: |
+          node --test packaging/verify-rc13-compat.test.mjs packaging/verify-v1-compat.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node packaging/verify-rc13-compat.mjs candidate 1.0.0 target/rc13-compatibility.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rc13-v1-compatibility-report
+          path: target/rc13-compatibility.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Rehearse real signed local upgrade from v0.5.3 and RC13
+        shell: pwsh
+        run: |
+          node packaging/verify-stable-upgrade.mjs candidate 1.0.0 target/legacy-upgrade-report.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stable-v1-legacy-upgrade-report
+          path: target/legacy-upgrade-report.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Publish only after final independent stable guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          python packaging/stable_release_v1_gate.py publish --marker-sha $env:STABLE_MARKER_SHA --source $env:STABLE_SOURCE --run-id $env:STABLE_RUN --approval $env:STABLE_APPROVAL --directory candidate --compat-report target/rc13-compatibility.json --legacy-report target/legacy-upgrade-report.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

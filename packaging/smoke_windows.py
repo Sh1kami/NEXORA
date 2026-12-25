@@ -192,6 +192,75 @@ def assert_auxiliary(hwnd):
     return width, height
 
 
+def assert_main_rounded(hwnd):
+    # Do not reuse assert_auxiliary's style restrictions: the resizable main
+    # window deliberately retains its native resize/snap behavior.
+    previous = set_thread_dpi(c.c_void_p(-4))
+    try:
+        bounds = w.RECT()
+        check(get_rect(hwnd, c.byref(bounds)))
+        width, height = bounds.right-bounds.left, bounds.bottom-bounds.top
+        client_rect = bind(user, "GetClientRect", w.BOOL, w.HWND, c.POINTER(w.RECT))
+        client_to_screen = bind(user, "ClientToScreen", w.BOOL, w.HWND, c.POINTER(w.POINT))
+        client, origin = w.RECT(), w.POINT(0,0)
+        check(client_rect(hwnd,c.byref(client)))
+        check(client_to_screen(hwnd,c.byref(origin)))
+        assert (origin.x,origin.y,client.right-client.left,client.bottom-client.top)==(
+            bounds.left,bounds.top,width,height), "Visible non-client shadow/resize strip remains"
+        # Wry owns a direct WRY_WEBVIEW container. Its actual screen extent
+        # must match the main client at the current native DPI too; a stale
+        # inset child can reveal a second frame even with zero nonclient area.
+        parent_for=bind(user,"GetParent",w.HWND,w.HWND)
+        class_name=bind(user,"GetClassNameW",c.c_int,w.HWND,w.LPWSTR,c.c_int)
+        enum_children=bind(user,"EnumChildWindows",w.BOOL,w.HWND,enum_callback,w.LPARAM)
+        webviews=[]
+        @enum_callback
+        def collect_child(child,_):
+            name=c.create_unicode_buffer(128)
+            if parent_for(child)==hwnd and class_name(child,name,len(name)) and name.value=="WRY_WEBVIEW":
+                webviews.append(child)
+            return True
+        enum_children(hwnd,collect_child,0)
+        assert len(webviews)==1, ("Missing exact Wry child",len(webviews))
+        child_box=w.RECT()
+        check(get_rect(webviews[0],c.byref(child_box)))
+        assert (child_box.left,child_box.top,child_box.right,child_box.bottom)==(
+            bounds.left,bounds.top,bounds.right,bounds.bottom), "WebView child does not fill native client"
+        assert window_style(hwnd,-16)&0x00040000, "Native resize frame style was removed"
+        hit_test = bind(user,"SendMessageTimeoutW",w.LPARAM,w.HWND,w.UINT,w.WPARAM,w.LPARAM,
+                        w.UINT,w.UINT,c.POINTER(c.c_size_t))
+        # Shadow-free Tao still exposes all four native resize edges.
+        # WM_NCHITTEST queries only; never inject mouse input.
+        for dx,dy,expected in ((1,height//2,10),(width-2,height//2,11),
+                               (width//2,1,12),(width//2,height-2,15)):
+            point=((bounds.top+dy)&0xffff)<<16|((bounds.left+dx)&0xffff)
+            result=c.c_size_t()
+            check(hit_test(hwnd,0x0084,0,point,0x0002,1000,c.byref(result)))
+            assert result.value==expected, ("Broken resize hit test",expected,result.value)
+        dpi_for_window = bind(user, "GetDpiForWindow", w.UINT, w.HWND)
+        radius = 26 * (dpi_for_window(hwnd) or 96) / 96
+        region = create_region(0,0,0,0)
+        check(region)
+        try:
+            assert get_region(hwnd,region)>1, "Main window missing native rounded region"
+            assert region_contains(region,width//2,height//2), "Center outside main region"
+            assert region_contains(region,width//2,1), "Top straight resize edge clipped"
+            assert region_contains(region,1,height//2), "Side straight resize edge clipped"
+            # A circular 26 DIP quarter-arc crosses the diagonal near r*(1-1/sqrt(2)).
+            diagonal = radius*(1-2**-.5)
+            outside=max(1,int(diagonal)-2);inside=int(diagonal)+3
+            for x,y in ((outside,outside),(width-1-outside,outside),
+                        (outside,height-1-outside),(width-1-outside,height-1-outside)):
+                assert not region_contains(region,x,y),(width,height,radius,x,y)
+            for x,y in ((inside,inside),(width-1-inside,inside),
+                        (inside,height-1-inside),(width-1-inside,height-1-inside)):
+                assert region_contains(region,x,y),(width,height,radius,x,y)
+        finally:
+            delete_gdi(region)
+    finally:
+        if previous:set_thread_dpi(previous)
+
+
 def verify_backdrops(desktop, hwnd):
     def test():
         check(set_thread_desktop(desktop.handle))

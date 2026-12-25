@@ -2,6 +2,8 @@
   import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Archive, Boxes, ChevronLeft, ChevronRight, Clock, Filter, Image, MoreHorizontal, Plus, RefreshCw, Search, Target, Trophy, UserRound, Wallet } from 'lucide-svelte';
   import { api, amount, date, duration, kinds, message, money, net, progress, servers, signed, type Day, type Farm, type Money, type Row, type Workspace } from './api';
   import * as forms from './forms';
+  import {canCapture, farmText, farmJobGuidance, hasResourceCounters} from './farm-mode';
+  import FarmResources from './FarmResources.svelte';
   import type { FormSpec } from './forms';
   import Chart from './Chart.svelte';
   import { type ChartMetric } from './chart';
@@ -14,11 +16,31 @@
   import type { PlayerCosmetics } from './identity-cosmetics';
   import { tr, type Locale } from './i18n';
   import { uiText } from './ui-text';
+  import {friendly,type FriendlyAction} from './friendly-actions';
   let listing=$state<{card:string;title:string}|null>(null);
 
   let {page,w,locale,open,run,revision}:{page:string;w:Workspace;locale:Locale;open:(spec:FormSpec)=>void;run:(name:string,data?:Record<string,unknown>)=>Promise<void>;revision:number}=$props();
   const t=(key:string)=>tr(locale,key);
   const ui=(text:string)=>uiText(locale,text);
+  const f=(key:FriendlyAction)=>friendly(locale,key);
+  let hasStock=$derived(w.stock.some(item=>item.units>0));
+  let copiedNotice=$state('');
+  let captureSession=$state('');
+  let resourceIndex=$state<Set<string>>(new Set());
+  function resourcesChanged(id:string,hasItems:boolean){
+    const next=new Set(resourceIndex);
+    if(hasItems)next.add(id);else next.delete(id);
+    resourceIndex=next;
+  }
+  $effect(()=>{
+    if(page!=='farm')return;
+    const _revision=revision;const _server=w.server;
+    let current=true;
+    void api.farmCapture<{session:string;hasItems:boolean}[]>('resources-index')
+      .then(rows=>{if(current&&Array.isArray(rows))resourceIndex=new Set(rows.filter(row=>row.hasItems).map(row=>row.session));})
+      .catch(()=>{/* Eligible active jobs can still load/retry counters independently. */});
+    return ()=>{current=false;};
+  });
   let search=$state('');
   let sort=$state('newest');
   let jobReport=$derived.by(()=>{
@@ -128,14 +150,18 @@
   }
   function report(name:string,description:string,values:FormSpec['values'],title:string,danger=false){open(forms.confirm(name,title,description,values,danger))}
   function useExisting(name:string,id:string,title:string){
-    open({name,title,fields:[{key:'entry',label:'UUID проводки',placeholder:'Идентификатор из истории'}],values:{id}});
+    open({name,title,description:f('linkExistingHint'),fields:[{key:'entry',label:f('operationId'),placeholder:f('operationIdPlaceholder')}],values:{id}});
+  }
+  async function copyOperationId(id:string){
+    try{await navigator.clipboard.writeText(id);copiedNotice=f('copiedOperationId');error='';}
+    catch(cause){copiedNotice='';error=message(cause);}
   }
 </script>
 
 {#if page==='goals'}
   {@render heading(ui("Цели"),ui("Запланируй то, что действительно важно."))}
   <div class="actions page-actions"><button class="primary" onclick={()=>open(forms.goal(w))}><Plus size={18}/> {ui("Новая цель")}</button>
-    <button class="secondary" onclick={()=>archive=!archive}><Archive size={17}/>{archive?ui("Активные цели"):ui("Архив")}</button></div>
+    <button class="secondary" aria-pressed={archive} onclick={()=>archive=!archive}><Archive size={17} aria-hidden="true"/>{f(archive?'showActiveGoals':'showArchive')}</button></div>
   <div class="stack">
     {#each w.goals.filter(goal=>goal.archived===archive) as goal (goal.id)}
       {@const percent=goal.completed?100:progress(w.available,goal.price)}
@@ -149,8 +175,8 @@
           <div class="between muted"><small>{goal.completed?ui("Куплено"):(ui("Осталось")+" ")+money(amount(goal.price)>amount(w.available)?amount(goal.price)-amount(w.available):0n)}</small><strong class="accent">{percent}%</strong></div>
         </div>
         <div class="row-actions">
-          {#if !goal.archived&&!goal.completed}<button class="primary" onclick={()=>open(forms.purchaseGoal(w,goal))}>{ui("Покупка")}</button>{/if}
-          <RowMenu label={ui("Действия цели")}>
+          {#if !goal.archived&&!goal.completed}<button class="primary" onclick={()=>open(forms.purchaseGoal(w,goal))}>{f('goalPurchase')}</button>{/if}
+          <RowMenu {locale} label={ui("Действия цели")}>
             <button onclick={()=>open(forms.goal(w,goal))}>{ui("Изменить")}</button>
             <button onclick={()=>run('goal-archive',{id:goal.id,enabled:!goal.archived})}>{goal.archived?ui("Восстановить"):ui("В архив")}</button>
             {#if !goal.archived&&!goal.completed}<button onclick={()=>useExisting('goal-link',goal.id,ui("Привязать расход к цели"))}>{ui("Привязать расход")}</button>{/if}
@@ -163,14 +189,15 @@
   {#if !archive}<SharedGoals {locale} connected={w.cloudActive}/>{/if}
 {:else if page==='trade'||page==='stock'}
   {@render heading(page==='stock'?ui("Склад"):ui("Перекуп"),page==='stock'?ui("Партии, остатки и фотографии товаров."):ui("Управляй сделками без лишних действий."))}
-  <div class="actions page-actions"><button class="secondary" onclick={()=>open(forms.stock(w,false))}><Plus size={18}/> {ui("Покупка")}</button>
-    <button class="primary" onclick={()=>open(forms.stock(w,true))}><Plus size={18}/> {ui("Продажа")}</button></div>
+  <div class="actions page-actions"><button class={hasStock?'secondary':'primary'} onclick={()=>open(forms.stock(w,false))}><Plus size={18} aria-hidden="true"/> {f('recordPurchase')}</button>
+    <button class={hasStock?'primary':'secondary'} disabled={!hasStock} title={f(hasStock?'saleHint':'noStock')} aria-describedby={!hasStock?'stock-sale-hint':undefined} onclick={()=>open(forms.stock(w,true))}><Plus size={18} aria-hidden="true"/> {f('recordSale')}</button>
+    {#if !hasStock}<small class="muted" id="stock-sale-hint">{f('noStock')}</small>{/if}</div>
   {#if page==='trade'}
     <section class="glass metrics">
-      {@render metric(ui("Чистая прибыль"),w.trade.profit,'positive')}{@render metric(ui("В товаре"),w.trade.in_stock,'accent')}
+      {@render metric(ui("Чистая прибыль"),w.trade.profit,'positive')}{@render metric(f('investedStock'),w.trade.in_stock,'accent')}
       {@render metric(ui("Выручка"),w.trade.revenue,'')}{@render metric(ui("Комиссии"),w.trade.commission,'')}{@render metric(ui("Убытки"),w.trade.losses,'negative')}
     </section>
-    <div class="segment inline"><button class:active={!legacy} onclick={()=>legacy=false}>{ui("Склад")}</button><button class:active={legacy} onclick={()=>legacy=true}>{ui("Индивидуальные сделки")}</button></div>
+    <div class="segment inline" role="group" aria-label={ui("Перекуп")}><button class:active={!legacy} aria-pressed={!legacy} title={f('stockTabHint')} onclick={()=>legacy=false}>{ui("Склад")}</button><button class:active={legacy} aria-pressed={legacy} title={f('legacyTabHint')} onclick={()=>legacy=true}>{ui("Индивидуальные сделки")}</button></div>
   {/if}
   {#if page==='stock'||!legacy}
     <div class="toolbar"><label class="input-wrap search"><Search size={17}/><input aria-label={ui("Поиск товара")} placeholder={ui("Поиск товара")} bind:value={search}/></label>
@@ -187,9 +214,9 @@
           <Photo {locale} entity="trade" id={item.id} title={item.name}/>
           <div class="item-body"><h3>{item.name}</h3><p class="muted">{item.units} {ui("шт. ·")} {money(item.cost)}</p></div>
           <span class:positive={item.units>0} class="pill">{item.units>0?ui("В наличии"):ui("Продано")}</span>
-          <div class="row-actions"><button class="secondary" onclick={()=>open(forms.stock(w,false,item))}>{ui("Пополнить")}</button>
-            <button class="primary" disabled={item.units<=0} onclick={()=>open(forms.stock(w,true,item))}>{ui("Продать")}</button>
-            <button class="secondary" disabled={item.units<=0} onclick={()=>listing={card:item.id,title:item.name}}>{ui("Объявление")}</button></div>
+          <div class="row-actions"><button class="secondary" onclick={()=>open(forms.stock(w,false,item))}>{f('stockBatch')}</button>
+            <button class="primary" disabled={item.units<=0} onclick={()=>open(forms.stock(w,true,item))}>{f('stockSaleRecord')}</button>
+            <button class="secondary" disabled={item.units<=0} onclick={()=>listing={card:item.id,title:item.name}}>{f('prepareListing')}</button></div>
         </article>
       {:else}{@render empty(Boxes,search||stockFilter!=='all'?ui("Товары не найдены"):ui("Склад пока пуст"),
         search||stockFilter!=='all'?ui("Проверь название и остаток."):ui("Добавь первую партию."),
@@ -204,9 +231,9 @@
         <div class="item-body"><h3>{item.title}</h3><p class="muted">{ui("Закупка")} {money(item.purchase)} {ui("· Расходы")} {money(item.expenses)}</p></div>
         <strong class:positive={Number(item.profit)>0} class:negative={Number(item.profit)<0}>{item.removed?ui("В архиве"):item.sale===null?ui("В продаже"):money(item.profit)}</strong>
         <div class="row-actions">
-          {#if !item.removed&&item.sale===null}<button class="primary" onclick={()=>open(forms.legacyTrade(w,'sell',item))}>{ui("Продать")}</button>{/if}
-          <RowMenu label={ui("Действия сделки")}>
-            <button onclick={()=>open(forms.legacyTrade(w,'edit',item))}>{ui("Изменить")}</button><button onclick={()=>listing={card:item.id,title:item.title}}>{ui("Объявление")}</button>
+          {#if !item.removed&&item.sale===null}<button class="primary" onclick={()=>open(forms.legacyTrade(w,'sell',item))}>{f('stockSaleRecord')}</button>{/if}
+          <RowMenu {locale} label={ui("Действия сделки")}>
+            <button onclick={()=>open(forms.legacyTrade(w,'edit',item))}>{ui("Изменить")}</button><button onclick={()=>listing={card:item.id,title:item.title}}>{f('prepareListing')}</button>
             <button onclick={()=>open(forms.legacyTrade(w,'expense',item))}>{ui("Добавить расход")}</button>
             <button onclick={()=>useExisting('trade-link',item.id,ui("Привязать расход к сделке"))}>{ui("Привязать расход")}</button>
           </RowMenu>
@@ -215,7 +242,7 @@
     {:else}{@render empty(Boxes,ui("Индивидуальных сделок пока нет"),ui("Записывай покупки и продажи в журнале."))}{/each}
   {/if}
 {:else if page==='farm'}
-  {@render heading(ui("Фарм"),ui("Зарабатывай, а NEXORA посчитает."))}
+  {@render heading(ui("Фарм"),farmText(locale,'intro'))}
   <div class="actions page-actions"><button class="primary" onclick={()=>open(forms.startFarm(w))}><Plus size={18}/> {ui("Начать сессию")}</button></div>
   {#each w.farm.filter(item=>item.state==='Running'||item.state==='Paused') as item (item.id)}
     <article class="glass card farm-card">
@@ -227,16 +254,28 @@
 
       <p class={item.state==='Running'?'positive':'muted'}><span class="status-dot"></span> {item.state==='Running'?ui("Активная сессия"):ui("На паузе")} · {forms.jobLabel(locale,item.title)}</p>
       <div class="live-numbers"><strong>{duration(item.active_seconds)}</strong><strong class={Number(item.net)<0?'negative':'positive'}>{signed(item.net)}</strong><span>{item.hourly==null?'—':money(item.hourly)+('/'+ui('ч'))}</span></div>
-      <div class="actions"><button class="secondary" onclick={()=>run('farm-state',{id:item.id,state:item.state==='Running'?1:0})}>{item.state==='Running'?ui("Пауза"):ui("Продолжить")}</button>
-        <button class="primary" onclick={()=>open(forms.finishFarm(w,item))}>{ui("Завершить")}</button>
-        <button class="secondary" onclick={()=>open(forms.editFarm(item))}>{ui("Изменить")}</button>
-        <button class="secondary" onclick={()=>useExisting('farm-link',item.id,ui("Привязать операцию к фарму"))}>{ui("Привязать операцию")}</button>
-        <button class="text-button" onclick={()=>report('farm-state',ui("Отменить игровую сессию?"),{id:item.id,state:'3'},ui("Отменить сессию"),true)}>{ui("Отменить")}</button></div>
+      <div class="farm-job-mode"><span class="pill" class:accent={canCapture(item.title)}>{farmText(locale,!canCapture(item.title)?'manual':item.id===captureSession&&item.state==='Running'?'active':'available')}</span>
+        <p class="muted">{farmJobGuidance(locale,item.title)}</p></div>
+      <div class="actions farm-money-actions">
+        <button class="secondary" onclick={()=>open(forms.farmEntry(w,item,'income'))}><ArrowDownLeft size={16}/> {farmText(locale,'income')}</button>
+        <button class="secondary" onclick={()=>open(forms.farmEntry(w,item,'expense'))}><ArrowUpRight size={16}/> {farmText(locale,'expense')}</button>
+      </div>
+      {#if canCapture(item.title)}<small class="muted">{farmText(locale,'verifyJournal')}</small>{/if}
+      {#if hasResourceCounters(item.title)||resourceIndex.has(item.id)}
+        <FarmResources session={item} {locale} onChanged={resourcesChanged}/>
+      {/if}
+      <div class="actions"><button class="secondary" onclick={()=>run('farm-state',{id:item.id,state:item.state==='Running'?1:0})}>{f(item.state==='Running'?'pauseSession':'resumeSession')}</button>
+        <button class="primary" onclick={()=>open(forms.finishFarm(w,item))}>{f('finishSession')}</button>
+        <RowMenu {locale} label={f('farmActionMenu')}>
+          <button onclick={()=>open(forms.editFarm(item))}>{f('editSession')}</button>
+          <button onclick={()=>useExisting('farm-link',item.id,ui("Привязать операцию к фарму"))}>{ui("Привязать операцию")}</button>
+          <button onclick={()=>report('farm-state',ui("Отменить игровую сессию?"),{id:item.id,state:'3'},ui("Отменить сессию"),true)}>{f('cancelSession')}</button>
+        </RowMenu></div>
       {@render tripDetails(item)}
       {/if}
     </article>
   {:else}{@render empty(Clock,ui("Активной сессии нет"),ui("Начни сессию, чтобы видеть время и доход в час."))}{/each}
-  <FarmCapture {w} {locale}/>
+  <FarmCapture {w} {locale} {open} onCaptureSession={id=>captureSession=id}/>
   {#if jobReport.length}<section class="glass card"><h2>{ui('Отчёт по профессиям')}</h2>
     {#each jobReport as [title,row]}<div class="row-detail"><div class="between"><strong>{forms.jobLabel(locale,title)}</strong><strong class:positive={row.income>=row.expense} class:negative={row.income<row.expense}>{signed(row.income-row.expense)}</strong></div>
       <p class="muted">{ui('Сессий')} {row.count} · {duration(row.seconds)} · {ui('Доходы')} {money(row.income)} · {ui('Расходы')} {money(row.expense)}{#if row.seconds>0} · {money((row.income-row.expense)*3600n/BigInt(row.seconds))}/{ui('ч')}{/if}</p></div>{/each}
@@ -244,52 +283,55 @@
   <h2 class="section-title">{ui("Недавние сессии")}</h2>
   {#each w.farm.filter(item=>item.state==='Finished'||item.state==='Cancelled') as item (item.id)}
     <article class="glass card"><div class="between"><strong>{forms.jobLabel(locale,item.title)}</strong><span class="muted">{duration(item.active_seconds)}</span>
-      <div><small class="muted">{ui('Чистая прибыль')}</small><strong class={Number(item.net)<0?'negative':'positive'} style="display:block">{signed(item.net)}</strong></div><button class="icon-button" aria-label={ui("Изменить сессию")} onclick={()=>open(forms.editFarm(item))}><MoreHorizontal size={20}/></button></div><p class="muted">{ui('Доходы')} {money(item.income)} · {ui('Расходы')} {money(item.expense)}</p>{@render tripDetails(item)}</article>
+      <div><small class="muted">{ui('Чистая прибыль')}</small><strong class={Number(item.net)<0?'negative':'positive'} style="display:block">{signed(item.net)}</strong></div><button class="text-button" title={f('editSession')} onclick={()=>open(forms.editFarm(item))}>{f('editSession')}</button></div><p class="muted">{ui('Доходы')} {money(item.income)} · {ui('Расходы')} {money(item.expense)}</p>{@render tripDetails(item)}
+      {#if resourceIndex.has(item.id)}<FarmResources session={item} {locale} historical onChanged={resourcesChanged}/>{/if}
+    </article>
   {:else}<p class="muted">{ui("Завершённые сессии появятся здесь.")}</p>{/each}
 {:else if page==='accounts'}
   {@render heading(ui("Счета"),ui("Все деньги в одном месте."))}
-  <div class="actions page-actions"><button class="primary" onclick={()=>open(forms.createAccount())}><Plus size={17}/> {ui("Счёт")}</button></div>
+  <div class="actions page-actions"><button class="primary" onclick={()=>open(forms.createAccount())}><Plus size={17} aria-hidden="true"/> {f('addAccount')}</button>
+    <button class="secondary" onclick={()=>open(forms.entry(w,'transfer'))}><ArrowLeftRight size={17} aria-hidden="true"/> {f('transfer')}</button>
+    <button class="secondary" onclick={()=>open(forms.depositAdd())}>{f('addDeposit')}</button></div>
   <div class="account-grid">
     {#each w.accounts as item (item.id)}
       <article class="glass card account-card"><p class="muted"><Wallet size={16}/> {item.name}</p><strong>{money(item.balance)}</strong>
-        <div class="actions"><button class="secondary" onclick={()=>open(forms.reconcile(w,item))}>{ui("Сверить")}</button>
-          <RowMenu label={ui("Действия счёта")}>
-            <button onclick={()=>open(forms.createAccount(item))}>{ui("Изменить")}</button><button onclick={()=>{const operation=forms.entry(w,'opening');operation.values={...operation.values,account:item.id};open(operation)}}>{ui("Начальный баланс")}</button>
-            <button disabled={amount(item.balance)!==0n} onclick={()=>run('account-archive',{id:item.id,enabled:true})}>{ui("В архив")}</button>
+        <div class="actions"><button class="secondary" title={f('balanceCheckHint')} onclick={()=>open(forms.reconcile(w,item))}>{f('checkBalance')}</button>
+          <RowMenu {locale} label={ui("Действия счёта")}>
+            <button onclick={()=>open(forms.createAccount(item))}>{f('editAccount')}</button><button onclick={()=>{const operation=forms.entry(w,'opening');operation.values={...operation.values,account:item.id};open(operation)}}>{f('openingBalance')}</button>
+            <button disabled={amount(item.balance)!==0n} title={amount(item.balance)!==0n?f('archiveAccountBlocked'):f('archiveAccount')} onclick={()=>run('account-archive',{id:item.id,enabled:true})}>{f('archiveAccount')}</button>
           </RowMenu>
         </div></article>
-    {/each}
+    {:else}{@render empty(Wallet,f('noAccountsTitle'),f('noAccountsHint'),f('addAccount'),()=>open(forms.createAccount()))}{/each}
   </div>
-  <div class="actions"><button class="primary" onclick={()=>open(forms.entry(w,'transfer'))}><ArrowLeftRight size={17}/> {ui("Перевести между счетами")}</button>
-    <button class="secondary" onclick={()=>open(forms.depositAdd())}>{ui("Открыть вклад")}</button>
-    <button class="text-button" onclick={()=>archive=!archive}>{archive?ui("Скрыть архив"):ui("Архив счетов")}</button></div>
+  <div class="actions"><button class="text-button" aria-pressed={archive} onclick={()=>archive=!archive}>{archive?ui("Скрыть архив"):ui("Архив счетов")}</button></div>
   {#if archive}{#each w.archived as item}<article class="glass list-row"><strong class="item-body">{item.name}</strong><button class="secondary" onclick={()=>run('account-archive',{id:item.id,enabled:false})}>{ui("Восстановить")}</button></article>{:else}<p class="muted">{ui("Архив пуст.")}</p>{/each}{/if}
   {#each w.deposits as item}
     <article class="glass list-row tall"><div class="item-body"><h3>{item.name}</h3><p class="muted">{ui("Вклад ·")} {item.terms.rate_bps/100}{ui("% за")} {item.terms.period_days} {ui("дн.")}</p></div>
       <strong>{money(item.balance)}</strong>
       {#if item.account in forecast}<small class="positive">{ui("Прогноз")} {money(forecast[item.account])}</small>{/if}
-      <div class="row-actions"><button class="secondary" onclick={()=>open(forms.depositEntry(w,item.account,'in'))}>{ui("Пополнить")}</button><button class="secondary" onclick={()=>open(forms.depositEntry(w,item.account,'out'))}>{ui("Снять")}</button><button class="secondary" onclick={()=>open(forms.depositEntry(w,item.account,'interest'))}>{ui("Проценты")}</button>
+      <div class="row-actions"><button class="secondary" onclick={()=>open(forms.depositEntry(w,item.account,'in'))}>{f('depositIn')}</button><button class="secondary" onclick={()=>open(forms.depositEntry(w,item.account,'out'))}>{f('depositOut')}</button><button class="secondary" onclick={()=>open(forms.depositEntry(w,item.account,'interest'))}>{f('depositInterest')}</button>
         <button class="secondary" onclick={()=>checkForecast(item.account,30)}>{ui("Прогноз на 30 дней")}</button></div>
     </article>
   {/each}
 {:else if page==='history'||page==='income'||page==='expense'}
   {@render heading(page==='history'?ui("История"):page==='income'?ui("Доходы"):ui("Расходы"),ui("Операции, счета и изменения баланса."))}
   <div class="actions page-actions">
-    {#if page==='history'}<button class="secondary" onclick={()=>open(forms.entry(w,'expense'))}>{ui("Расход")}</button>{/if}
-    <button class="primary" onclick={()=>open(forms.entry(w,page==='expense'?'expense':'income'))}><Plus size={17}/>{page==='expense'?ui("Расход"):ui("Доход")}</button>
+    {#if page==='history'}<button class="secondary" onclick={()=>open(forms.entry(w,'expense'))}>{f('recordExpense')}</button>{/if}
+    <button class="primary" onclick={()=>open(forms.entry(w,page==='expense'?'expense':'income'))}><Plus size={17}/>{f(page==='expense'?'recordExpense':'recordIncome')}</button>
   </div>
   {#if page==='expense'}
     <details class="glass card disclosure"><summary>{ui("Шаблоны расходов")}</summary>
-      <button class="secondary" onclick={()=>open({name:'template-add',title:ui("Новый шаблон"),fields:[{key:'title',label:ui("Название")},{key:'amount',label:ui("Сумма"),type:'number'},{key:'category',label:ui("Категория"),required:false},{key:'comment',label:ui("Комментарий"),required:false}]})}>{ui("Сохранить шаблон")}</button>
+      <button class="secondary" onclick={()=>open({name:'template-add',title:ui("Новый шаблон"),fields:[{key:'title',label:ui("Название")},{key:'amount',label:ui("Сумма"),type:'number'},{key:'category',label:ui("Категория"),required:false},{key:'comment',label:ui("Комментарий"),required:false}]})}>{f('newExpenseTemplate')}</button>
       {#each w.templates as item,index}
-        <div class="between row-detail"><button class="text-button" onclick={()=>{const form=forms.entry(w,'expense');form.values={...form.values,...item};open(form)}}>{item.title} · {money(item.amount)}</button>
-          <button class="secondary" onclick={()=>run('template-remove',{index})}>{ui("Удалить")}</button></div>
+        <div class="between row-detail"><button class="text-button" title={f('useExpenseTemplate')} onclick={()=>{const form=forms.entry(w,'expense');form.values={...form.values,...item};open(form)}}>{item.title} · {money(item.amount)}</button>
+          <button class="secondary" onclick={()=>run('template-remove',{index})}>{f('removeExpenseTemplate')}</button></div>
       {/each}
     </details>
   {/if}
   <div class="toolbar"><label class="input-wrap search"><Search size={17}/><input aria-label={ui("Поиск операций")} placeholder={ui("Название, счёт или категория")} bind:value={search} oninput={()=>offset=0}/></label>
     <select aria-label={ui("Порядок операций")} bind:value={sort} onchange={()=>offset=0}><option value="newest">{ui("Сначала новые")}</option><option value="oldest">{ui("Сначала старые")}</option><option value="amount">{ui("По сумме")}</option></select>
   </div>
+  {#if copiedNotice}<p class="notice" role="status">{copiedNotice}</p>{/if}
   <div class="stack">
     {#each rows.slice(0,50) as row (row.id)}
       {@const outgoing=[3,4,8,11].includes(row.kind)}
@@ -300,10 +342,10 @@
           <p class="muted">{ui(kinds[row.kind])}{row.debit||row.credit?' · '+[row.debit,row.credit].filter(Boolean).join(' → '):''} · {date(row.date)}</p></div>
         <strong class:negative={outgoing} class:positive={incoming}>{outgoing?'−':incoming?'+':''}{money(row.amount)}</strong>
         {#if [1,2,3,6,10].includes(row.kind)}
-          <RowMenu label={ui("Действия операции")}>
+          <RowMenu {locale} label={ui("Действия операции")}>
             <button onclick={()=>open(forms.entry(w,'edit',row))}>{ui("Изменить")}</button>
             <button onclick={()=>report('entry-edit',ui("Эффект операции будет снят с баланса."),{id:row.id,version:String(row.version),enabled:true},ui("Отменить операцию"),true)}>{ui("Отменить операцию")}</button>
-            <button onclick={()=>navigator.clipboard.writeText(row.id)}>{ui("Копировать идентификатор")}</button>
+            <button onclick={()=>void copyOperationId(row.id)}>{f('copyOperationId')}</button>
           </RowMenu>
         {/if}
       </article>
@@ -314,7 +356,7 @@
   {@render heading(ui("Аналитика"),ui("Динамика капитала и источники заработка."))}
   <div class="toolbar"><select aria-label={ui("Период")} bind:value={period}><option value="1">{ui("Сегодня")}</option><option value="7">{ui("7 дней")}</option><option value="14">{ui("14 дней")}</option><option value="30">{ui("30 дней")}</option><option value="365">{ui("Год")}</option><option value="all">{ui("Всё время")}</option><option value="custom">{ui("Свой период")}</option></select>
     {#if period==='custom'}<input type="date" aria-label={ui("С")} bind:value={from}/><input type="date" aria-label={ui("По")} bind:value={to}/>{/if}
-    <select aria-label={ui("Показатель")} bind:value={metrics}><option value="capital">{ui("Капитал")}</option><option value="income">{ui("Доходы")}</option><option value="expense">{ui("Расходы")}</option><option value="realized_trade">{ui("Перекуп")}</option><option value="profit">{ui("Чистая прибыль")}</option></select></div>
+    <select aria-label={ui("Показатель")} bind:value={metrics}><option value="capital">{ui("Капитал")}</option><option value="income">{ui("Доходы")}</option><option value="expense">{ui("Расходы")}</option><option value="realized_trade">{f('tradeProfit')}</option><option value="profit">{ui("Чистая прибыль")}</option></select></div>
   <section class="glass metrics">
     {@render metric(ui("Доходы"),(days??w.days).reduce((sum,item)=>sum+amount(item.income),0n).toString(),'positive')}
     {@render metric(ui("Расходы"),(days??w.days).reduce((sum,item)=>sum+amount(item.expense),0n).toString(),'negative')}
@@ -330,17 +372,17 @@
   <div class="actions page-actions"><button class="primary" onclick={()=>open(forms.rentalAsset())}><Plus size={17}/>{ui('Добавить имущество')}</button></div>
   <div class="stack">{#each w.assets as {asset,rentals} (asset.id)}
     <article class="glass list-row"><Photo {locale} entity="rental" id={asset.id} title={asset.title}/><div class="item-body"><h3>{asset.title}</h3><p class="muted">{ui(asset.category||'Другое')}{rentals.some(item=>!item.ended)?' · '+ui('В аренде'):''}</p></div><strong>{money(asset.value)}</strong>
-      <RowMenu label={ui('Действия имущества')}><button onclick={()=>open(forms.rentalAsset(asset))}>{ui('Изменить')}</button>{#if !rentals.some(item=>!item.ended)}<button onclick={()=>open(forms.rentalStart(asset.id))}>{ui('Сдать в аренду')}</button>{/if}</RowMenu>
+      <RowMenu {locale} label={ui('Действия имущества')}><button onclick={()=>open(forms.rentalAsset(asset))}>{ui('Изменить')}</button>{#if !rentals.some(item=>!item.ended)}<button onclick={()=>open(forms.rentalStart(asset.id))}>{f('openRentalRecord')}</button>{/if}</RowMenu>
     </article>
   {:else}{@render empty(Boxes,ui('Имущества пока нет'),ui('Добавьте транспорт, дом или другую собственность.'),ui('Добавить имущество'),()=>open(forms.rentalAsset()))}{/each}</div>
 {:else if page==='rentals'}
   {@render heading(ui("Аренда"),ui("Имущество, действующие договоры и платежи."))}
-  <div class="actions page-actions"><button class="primary" onclick={()=>open(forms.rentalAsset())}><Plus size={17}/> {ui("Имущество")}</button></div>
+  <div class="actions page-actions"><button class="primary" onclick={()=>open(forms.rentalAsset())}><Plus size={17} aria-hidden="true"/> {f('addAsset')}</button></div>
   {#each w.assets as {asset,rentals} (asset.id)}
     <section class="glass card">
       <div class="list-row bare"><Photo {locale} entity="rental" id={asset.id} title={asset.title}/>
         <div class="item-body"><h2>{asset.title}</h2><p class="muted">{asset.category} · {money(asset.value)}</p></div>
-        <button class="primary" disabled={rentals.some(item=>!item.ended)} onclick={()=>open(forms.rentalStart(asset.id))}>{ui("Сдать в аренду")}</button></div>
+        <button class="primary" disabled={rentals.some(item=>!item.ended)} title={f(rentals.some(item=>!item.ended)?'rentalActiveHint':'openRentalRecord')} onclick={()=>open(forms.rentalStart(asset.id))}>{f('openRentalRecord')}</button></div>
       {#each rentals as item (item.id)}
         <article class="row-detail"><div class="between"><strong>{item.renter}</strong><small class="muted">{item.ended?ui("Завершён"):(ui("До")+" ")+date(item.due)}</small></div>
           <p class="muted">{money(item.rate)} {ui("за")} {item.period_days} {ui("дн. · Получено")} {money(item.paid)} {ui("· Расходы")} {money(item.costs)}</p>
@@ -350,10 +392,10 @@
               <strong class={payment.expense?'negative':'positive'}>{payment.expense?'−':'+'}{money(payment.amount)}</strong></div>
             {:else}<p class="muted">{ui("Платежей пока нет.")}</p>{/each}
           </details>
-          {#if !item.ended}<div class="actions"><button class="secondary" onclick={()=>open(forms.rentalEntry(w,item,false))}>{ui("Платёж")}</button>
-            <button class="secondary" onclick={()=>open(forms.rentalEntry(w,item,true))}>{ui("Расход")}</button>
-            <button class="secondary" onclick={()=>open(forms.rentalExtend(item))}>{ui("Продлить")}</button>
-            <button class="text-button" onclick={()=>report('rental-end',item.renter,{id:item.id},ui("Завершить договор"))}>{ui("Завершить")}</button></div>{/if}
+          {#if !item.ended}<div class="actions"><button class="secondary" onclick={()=>open(forms.rentalEntry(w,item,false))}>{f('recordRentalPayment')}</button>
+            <button class="secondary" onclick={()=>open(forms.rentalEntry(w,item,true))}>{f('recordRentalCost')}</button>
+            <button class="secondary" onclick={()=>open(forms.rentalExtend(item))}>{f('extendRental')}</button>
+            <button class="text-button" onclick={()=>report('rental-end',item.renter,{id:item.id},ui("Завершить договор"))}>{f('endRental')}</button></div>{/if}
         </article>
       {/each}
     </section>
@@ -401,7 +443,7 @@
         {#if player.last_sync}<div class="player-detail between"><span>{t('lastSync')}</span><time>{new Date(player.last_sync*1000).toLocaleString(locale)}</time></div>{/if}
         {#each player.goals as goal}<div class="player-detail between"><span>{goal.title}{goal.percent==null?'':' · '+goal.percent+'%'}</span>
           <div class="actions">{#if goal.target}<button class="secondary" onclick={()=>copyGoal(goal)}>{t('copyGoal')}</button>{/if}
-          {#if goal.photo}<button class="icon-button" aria-label={t('goalPhoto')} onclick={()=>showPublic(player.nickname,goal.id)}><Image size={18}/></button>{/if}</div>
+          {#if goal.photo}<button class="icon-button" title={t('goalPhoto')} aria-label={t('goalPhoto')} onclick={()=>showPublic(player.nickname,goal.id)}><Image size={18}/></button>{/if}</div>
         </div>{/each}
         {#if !Object.keys(player.stats).length&&!player.goals.length&&!player.last_work&&!player.last_sync}<p class="muted">{t('privatePlayer')}</p>{/if}
         {#if publicPhotoError}<p class="notice error" role="alert">{publicPhotoError}</p>{/if}

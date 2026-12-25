@@ -100,6 +100,7 @@ pub async fn action(
             | "deposit-forecast"
             | "onboard"
             | "static-confirm"
+            | "static-status"
     );
     let result = blocking(move || {
         let mut ledger = open(&state.path)?;
@@ -177,7 +178,11 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
         {
             return Err("Выберите игровой сервер".into());
         }
-        if enabled && endpoint(ledger)?.is_none() { return Err("Облачный сервис не настроен. Выберите локальный режим или повторите вход позже.".into()); }
+        if enabled {
+            let url=endpoint(ledger)?.ok_or("Облачный сервис не настроен. Выберите локальный режим или повторите вход позже.")?;
+            super::google_drive::ensure_identity_token(ledger)?;
+            ledger.ensure_new_google_profile(&url).map_err(err)?;
+        }
         ledger.confirm_local_static(server,text_at("staticId"),data["staticConfirmed"].as_bool()==Some(true),data["previousStaticId"].as_str()).map_err(err)?;
         let requested = enabled && endpoint(ledger)?.is_some();
         if requested {
@@ -220,7 +225,7 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
             .set_local_setting("ui_advanced", if enabled { "1" } else { "0" })
             .map_err(err)?,
         "reset-appearance" => {
-            ledger.set_local_settings(&[("ui_theme","violet"),("ui_background","gradient"),("ui_neon","0"),("ui_neon_animation","0"),("ui_fx_enabled","1"),("ui_window_opacity","100"),("ui_zoom","1"),("ui_reduced_motion","0"),("ui_effects","balanced"),("ui_experimental_glass","1"),("ui_glass_adaptive","0"),("ui_glass_system_blur",""),("ui_glass_blur","65"),("ui_backdrop_strength","45"),("ui_sidebar_collapsed","0")]).map_err(err)?;
+            ledger.set_local_settings(&[("ui_theme","violet"),("ui_background","gradient"),("ui_neon","0"),("ui_neon_animation","0"),("ui_fx_enabled","1"),("ui_window_opacity","85"),("ui_zoom","1"),("ui_reduced_motion","0"),("ui_effects","balanced"),("ui_experimental_glass","1"),("ui_glass_adaptive","0"),("ui_glass_system_blur","1"),("ui_glass_blur","65"),("ui_backdrop_strength","15"),("ui_sidebar_collapsed","0")]).map_err(err)?;
         }
         "preference" => {
             let key = text_at("key");
@@ -770,6 +775,9 @@ mod tests {
         actions(&mut ledger,"reset-appearance",&json!({}),now())?;
         assert_eq!(setting(&ledger,"ui_fx_enabled")?.as_deref(),Some("1"));
         assert_eq!(setting(&ledger,"ui_experimental_glass")?.as_deref(),Some("1"));
+        assert_eq!(setting(&ledger,"ui_window_opacity")?.as_deref(),Some("85"));
+        assert_eq!(setting(&ledger,"ui_glass_system_blur")?.as_deref(),Some("1"));
+        assert_eq!(setting(&ledger,"ui_backdrop_strength")?.as_deref(),Some("15"));
         Ok(())
     }
 

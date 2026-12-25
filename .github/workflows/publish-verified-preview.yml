@@ -35,9 +35,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-python@v5
+        if: inputs.version == '1.0.0-rc.1'
+        with:
+          python-version: '3.13'
       - name: Check the source of the signed package
         shell: pwsh
         run: |
@@ -52,11 +57,60 @@ jobs:
           run-id: ${{ inputs.run_id }}
           github-token: ${{ github.token }}
           path: candidate
-      - name: Verify the package and publish only the preview
+      - uses: actions/download-artifact@v4
+        if: inputs.version == '1.0.0-rc.1'
+        with:
+          name: nexora-stable-user-native-report
+          repository: Sh1kami/NEXORA
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: rc1-native-proof
+      - uses: actions/download-artifact@v4
+        if: inputs.version == '1.0.0-rc.1'
+        with:
+          name: rc1-existing-profile-cloud-health
+          repository: Sh1kami/NEXORA
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: rc1-cloud-proof
+      - name: Verify exact RC1 source, native and cloud evidence
+        if: inputs.version == '1.0.0-rc.1'
+        run: node packaging/rc1-preview-publish-preflight.mjs candidate rc1-native-proof/stable-user-native-report.json rc1-cloud-proof/rc1-cloud-health.json
+      - name: Verify unsigned-tamper rejection and actual frozen legacy RC14 apply
+        if: inputs.version == '1.0.0-rc.1'
+        env:
+          GH_TOKEN: ''
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          PYTHONOPTIMIZE: '0'
         shell: pwsh
         run: |
           node packaging/verify-release.mjs candidate --version $env:PREVIEW_VERSION --runtime
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node packaging/verify-rc13-compat.mjs candidate $env:PREVIEW_VERSION "$env:RUNNER_TEMP/rc13-preview-proof.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node packaging/verify-rc14-preview-upgrade.mjs candidate $env:PREVIEW_VERSION "$env:RUNNER_TEMP/rc14-preview-proof.json" $env:PREVIEW_SOURCE_SHA
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.version == '1.0.0-rc.1'
+        with:
+          name: rc1-frozen-legacy-upgrade-proof
+          path: |
+            ${{ runner.temp }}/rc13-preview-proof.json
+            ${{ runner.temp }}/rc14-preview-proof.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Verify the package and publish only the preview
+        shell: pwsh
+        run: |
+          if ($env:PREVIEW_VERSION -ceq '1.0.0-rc.1') {
+            node packaging/rc1-preview-publish-preflight.mjs candidate rc1-native-proof/stable-user-native-report.json rc1-cloud-proof/rc1-cloud-health.json
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } else {
+            node packaging/verify-release.mjs candidate --version $env:PREVIEW_VERSION --runtime
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           $tag="v$env:PREVIEW_VERSION"
           $commit=$env:PREVIEW_SOURCE_SHA
           $stableBefore=gh api repos/Sh1kami/NEXORA/releases/latest --jq .tag_name

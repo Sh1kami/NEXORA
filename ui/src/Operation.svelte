@@ -2,7 +2,8 @@
   import { onMount } from 'svelte';
   import { CircleAlert, ImagePlus, X } from 'lucide-svelte';
   import { api, money, message, type Workspace, type Payload, type Money } from './api';
-  import { farmJobs, isFarmJob, type Field, type FormSpec } from './forms';
+  import { farmJobs, isFarmJob, jobLabel, type Field, type FormSpec } from './forms';
+  import { farmCapability, canCapture, farmText, farmJobGuidance } from './farm-mode';
   import type { Locale } from './i18n';
   import { uiText } from './ui-text';
   let { spec, workspace, locale, onClose, onSaved, onMulti }: {spec:FormSpec;workspace:Workspace;locale:Locale;onClose:()=>void;onSaved:()=>Promise<void>;onMulti:()=>void}=$props();
@@ -17,18 +18,41 @@
   let photoFile=$state<File|null>(null);
   let savedProduct=$state<string|null>(null);
   let customJob=$state(false);
+  let captureReady=$state(false);
+  let captureChecking=$state(false);
+  let captureRequest=0;
+  let selectedJob=$derived(String(values.title??''));
+  let selectedCapability=$derived(farmCapability(selectedJob));
+  let finishSession=$derived(spec.name==='farm-state'&&spec.values?.state==='2'?workspace.farm.find(s=>s.id===spec.values?.id):undefined);
+  let linkedSession=$derived(spec.name==='entry'&&spec.values?.session?workspace.farm.find(s=>s.id===spec.values?.session):undefined);
   const id=crypto.randomUUID();
   function initial(field:Field) {return spec.values?.[field.key] ?? field.value ?? (field.type==='check'?false:'')}
   onMount(()=> {
     values=Object.fromEntries([...spec.fields,...(spec.extra??[])].map(field=>[field.key,initial(field)]));
-    if(spec.name==='farm-start')customJob=Boolean(values.title)&&!isFarmJob(String(values.title));
+    if(spec.name==='farm-start'){
+      customJob=Boolean(values.title)&&!isFarmJob(String(values.title))&&!canCapture(String(values.title));
+      void chooseFarmJob(String(values.title??''),true);
+    }
     dialog.showModal();
     queueMicrotask(()=>dialog.querySelector<HTMLElement>("input:not([type=checkbox]),select,textarea")?.focus());
+    return ()=>{captureRequest++;};
   });
   function change() {quoted=null;impacts=null;error=''}
-  async function chooseFarmJob(job:string){
-    values.title=job;values.autoCapture=false;change();
-    if(job){try{const status=await api.farmCapture<{ready:boolean}>('status',{job});if(values.title===job)values.autoCapture=status.ready;}catch(cause){error=message(cause)}}
+  async function chooseFarmJob(job:string,initial=false){
+    const request=++captureRequest;
+    values.title=job;values.autoCapture=false;captureReady=false;captureChecking=false;
+    if(!initial)change();
+    if(customJob||!canCapture(job))return;
+    captureChecking=true;
+    try{
+      const status=await api.farmCapture<{ready:boolean;capability?:{mode:string}}>('status',{job});
+      if(request!==captureRequest||values.title!==job||customJob)return;
+      captureReady=status.ready===true&&status.capability?.mode===farmCapability(job).mode;
+      // Preserve the familiar calibrated trucker default only. Other jobs
+      // require explicit opt-in; merely selecting a job never starts capture.
+      values.autoCapture=captureReady&&farmCapability(job).mode==='truck_report';
+    }catch{/* Manual tracking remains available when capture is unavailable. */}
+    finally{if(request===captureRequest)captureChecking=false;}
   }
   function choosePhoto(file?:File){
     if(!file){photoFile=null;return;}
@@ -69,6 +93,8 @@
     event.preventDefault();if(busy)return;busy=true;error='';
     try {
       const payload:Payload={requestId:id,...spec.values,...values};
+      if(spec.name==='farm-start')payload.autoCapture=!customJob&&canCapture(selectedJob)&&captureReady&&values.autoCapture===true;
+      if(linkedSession)payload.session=linkedSession.id;
       if(spec.name==='reconcile') {
         payload.expected=workspace.accounts.find(account=>account.id===values.account)?.balance;
       }
@@ -96,9 +122,18 @@
     <header class="dialog-header"><div><h2>{t(spec.title)}</h2>{#if spec.description}<p>{spec.name==='reconcile'||(spec.fields.length===0&&['entry-edit','farm-state'].includes(spec.name))?t(spec.description):spec.description}</p>{/if}</div>
       <button type="button" class="icon-button" aria-label={t('Закрыть')} disabled={busy} onclick={onClose}><X size={20}/></button>
     </header>
+    {#if linkedSession}<p class="muted farm-form-hint">{farmText(locale,'linked')} · {jobLabel(locale,linkedSession.title)}</p>{/if}
+    {#if finishSession&&farmCapability(finishSession.title).mode==='manual'}<p class="muted farm-form-hint">{farmText(locale,'finishManual')}</p>{/if}
     {#if !savedProduct}<div class="form-grid">
       {#each spec.fields as field,index (field.key)}
-        {@render renderField(field,index===0)}
+        {#if field.key==='autoCapture'&&spec.name==='farm-start'}
+          {#if !customJob&&selectedCapability.mode!=='manual'}
+            <div class="full-span farm-form-capture">
+              <label class="check"><input type="checkbox" checked={values.autoCapture===true} disabled={busy||captureChecking||!captureReady} onchange={(event)=>{values.autoCapture=event.currentTarget.checked;change()}}/>{farmText(locale,'enableCapture')}</label>
+              <small class="muted">{farmText(locale,captureChecking?'checking':captureReady?'configured':'unconfigured')}</small>
+            </div>
+          {/if}
+        {:else}{@render renderField(field,index===0)}{/if}
       {/each}
     </div>{/if}
     {#if spec.extra?.length&&!savedProduct}
@@ -152,9 +187,17 @@
               {#each group.jobs as [name]}<option value={name}>{t(name)}</option>{/each}
             </optgroup>
           {/each}
+          {#if !customJob&&selectedJob&&!isFarmJob(selectedJob)&&canCapture(selectedJob)}<option value={selectedJob}>{selectedJob}</option>{/if}
           <option value="__custom">{t('Другая работа')}</option>
         </select>
-        {#if customJob}<input aria-label={t('Название работы')} placeholder={t('Название работы')} required value={String(values[field.key]??'')} oninput={(event)=>{values[field.key]=event.currentTarget.value;change()}}/>{/if}
+        {#if customJob}<input aria-label={t('Название работы')} placeholder={t('Название работы')} required value={String(values[field.key]??'')} oninput={(event)=>{values[field.key]=event.currentTarget.value;captureRequest++;captureReady=false;captureChecking=false;values.autoCapture=false;change()}}/>{/if}
+        {#if selectedJob||customJob}
+          <div class="farm-form-mode" data-mode={customJob?'manual':selectedCapability.mode}>
+            <strong>{farmText(locale,customJob||selectedCapability.mode==='manual'?'manual':'available')}</strong>
+            <p class="muted">{customJob?farmText(locale,'custom'):farmJobGuidance(locale,selectedJob)}</p>
+            {#if customJob||selectedCapability.mode==='manual'}<small>{farmText(locale,'noCapture')}</small>{/if}
+          </div>
+        {/if}
       {:else if field.options}
         <select id={fieldId} required={field.required!==false} value={String(values[field.key]??'')}
           onchange={(event)=>{values[field.key]=event.currentTarget.value;change()}}>

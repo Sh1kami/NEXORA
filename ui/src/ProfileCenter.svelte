@@ -4,7 +4,10 @@
   import { CircleUserRound, Github } from 'lucide-svelte';
   import Logo from './Logo.svelte';
   import StaticIdentityEditor from './StaticIdentityEditor.svelte';
+  import SyncBackupPanel from './SyncBackupPanel.svelte';
+  import {syncBackupState} from './sync-backup-state';
   import IdentityCosmeticsEditor from './IdentityCosmeticsEditor.svelte';
+  import OwnerAdminPanel from './OwnerAdminPanel.svelte';
   import { identityText, type StaticText } from './static-identity';
   import { api, message, type Workspace } from './api';
   import { languages, tr, type Locale } from './i18n';
@@ -15,6 +18,8 @@
   const ui=(label:string)=>uiText(locale,label);
   const idText=(key:StaticText)=>identityText(locale,key);
   let google=$state<{available:boolean;connected:boolean}|null>(null);
+  let syncCloud=$state<unknown>(null);
+  let syncBusy=$derived($syncBackupState.busy);
   let loginRequest=$state<string|null>(null);
   let nickname=$state('');
   let editing=$state(false);
@@ -32,13 +37,16 @@
     if(page==='profile'){
       void api.action<{id:string;createdAt:number|null}>('profile_summary').then(value=>profile=value).catch(cause=>error=message(cause));
       void api.googleDrive<{available:boolean;connected:boolean}>('status').then(value=>google=value).catch(()=>{});
+      void api.cloud('status').then(value=>syncCloud=value).catch(()=>{});
     }
   });
+  async function syncDone(){await Promise.allSettled([refresh(),api.cloud('status').then(value=>syncCloud=value),api.googleDrive<{available:boolean;connected:boolean}>('status').then(value=>google=value)]);}
   async function checkUpdate(){
     busy=true;error='';
     try{updateResult=await update('check')}catch(cause){error=message(cause)}finally{busy=false}
   }
   async function rename(){
+    if(busy||syncBusy)return;
     busy=true; error='';toast='';
     try{
       await api.cloud('rename',{nickname});
@@ -47,6 +55,7 @@
     }catch(cause){error=message(cause)}finally{busy=false}
   }
   async function signIn(){
+    if(busy||syncBusy)return;
     busy=true;error='';toast='';
     const request=crypto.randomUUID();loginRequest=request;
     try{
@@ -54,7 +63,12 @@
       if(loginRequest!==request)return;
       loginRequest=null;
       google=await api.googleDrive<{available:boolean;connected:boolean}>('status');
-      await api.cloud('enable');await refresh();toast=idText('googleLinked');
+      const current=await api.cloud<{staged:boolean}>('status');
+      if(!current.staged){
+        const discovered=await api.cloud<{existing:boolean}>('google-profile-status');
+        if(discovered.existing){error=idText('linkedLocal');return;}
+      }
+      await api.cloud('enable');await syncDone();toast=idText('googleLinked');
     }catch(cause){if(loginRequest===request||loginRequest===null)error=message(cause)}
     finally{if(loginRequest===request||loginRequest===null){loginRequest=null;busy=false;}}
   }
@@ -94,28 +108,30 @@
     {#if profile?.createdAt}<p>{t('created')} · {new Date(profile.createdAt*1000).toLocaleDateString(locale)}</p>{/if}
     {#if confirming}
       <p>{w.nickname} → <strong>{nickname.trim()}</strong></p>
-      <div class="actions"><button class="primary" disabled={busy} onclick={rename}>{t('confirm')}</button>
-        <button class="secondary" disabled={busy} onclick={()=>confirming=false}>{t('back')}</button></div>
+      <div class="actions"><button class="primary" disabled={busy||syncBusy} onclick={rename}>{t('confirm')}</button>
+        <button class="secondary" disabled={busy||syncBusy} onclick={()=>confirming=false}>{t('back')}</button></div>
     {:else if editing}
       <form class="field-line" onsubmit={event=>{event.preventDefault();confirming=true}}>
         <label>{t('nickname')}<input bind:value={nickname} minlength="3" maxlength="32" required/></label>
-        <button class="primary" disabled={busy||nickname.trim()===w.nickname}>{t('continue')}</button>
-        <button class="secondary" type="button" disabled={busy} onclick={()=>editing=false}>{t('close')}</button>
+        <button class="primary" disabled={busy||syncBusy||nickname.trim()===w.nickname}>{t('continue')}</button>
+        <button class="secondary" type="button" disabled={busy||syncBusy} onclick={()=>editing=false}>{t('close')}</button>
       </form>
     {:else}
       <button class="secondary" onclick={()=>{nickname=w.nickname??'';editing=true;toast=''}}>{t('changeNickname')}</button>
     {/if}
-    <StaticIdentityEditor server={w.server} cloudActive={w.cloudActive} {locale} onDone={refresh}/>
+    <StaticIdentityEditor server={w.server} cloudActive={w.cloudActive} currentStatus={w.staticIdentity} {locale} onDone={refresh}/>
     <button class="text-button" onclick={openSettings}>{t('settings')}</button>
     {#if toast}<p role="status">{toast}</p>{/if}
   </section>
   <section class="glass card">
     <h2>Google · NEXORA</h2>
     <p class="muted">{google?.connected?idText('googleLinked'):idText('signInHint')}</p>
-    {#if google?.available}<div class="actions"><button class="primary" disabled={busy} onclick={signIn}>{google.connected?idText('googleRetry'):idText('signIn')}</button>
+    {#if w.cloudActive||syncCloud}<SyncBackupPanel {locale} cloud={syncCloud} {google} disabled={busy} onDone={syncDone}/>{/if}
+    {#if google?.available}<div class="actions"><button class={google.connected?'secondary':'primary'} disabled={busy||syncBusy} onclick={signIn}>{google.connected?idText('googleRetry'):idText('signIn')}</button>
       {#if loginRequest}<button class="secondary" onclick={cancelSignIn}>{t('cancel')}</button>{/if}</div>{/if}
     <p class="muted">{idText('recoverHint')}</p>
   </section>
+  <OwnerAdminPanel active={w.cloudActive&&google?.connected===true&&!busy} identityKey={profile?.id??''} {locale}/>
   <IdentityCosmeticsEditor nickname={w.nickname??w.server} {locale} active={w.cloudActive} identityKey={w.server}/>
   <section class="glass card">
     <div class="field-line"><label for="profile-language">{t('language')}</label>

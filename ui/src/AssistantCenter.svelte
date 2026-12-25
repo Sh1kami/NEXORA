@@ -6,7 +6,7 @@
   import VoiceInput from './VoiceInput.svelte';
   type Setup={ram:number;vram?:number;threads:number;running:boolean;cloud:boolean;cloudAuthenticated:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;allowGame:boolean;managedBackend:boolean;backends:Record<string,string>;models:{id:string;gb:number;min:number;installed:boolean;bytes?:number|null}[]};
   type Quota={limit:number;remaining:number;reserved:number;used?:number;cost:number;resetsAt:string;available?:boolean};
-  type Answer={answer:string|null;reference?:boolean;definition?:boolean;exemption?:boolean;general?:boolean;guidance?:string|null;verdict?:'yes'|'no'|'uncertain'|null;missingReference?:string;evidenceQuote?:string|null;sources:{id:number;title:string;section:string;source:string}[]};
+  type Answer={answer:string|null;reference?:boolean;definition?:boolean;exemption?:boolean;general?:boolean;guidance?:string|null;verdict?:'yes'|'no'|'uncertain'|null;missingReference?:string;evidenceQuote?:string|null;archiveFreshness?:{archiveStale:boolean;archiveSuccessful:number}|null;sources:{id:number;title:string;section:string;source:string}[]};
   type Turn={question:string;result:Answer};
   type ModelTest={ok:boolean;loadMs:number|null;contextMs:number|null;firstTokenMs:number|null;elapsedMs:number;tokensPerSecond:number|null};
   let {locale,game,compact=false,voiceOnOpen=false}: {locale:Locale;game:boolean;compact?:boolean;voiceOnOpen?:boolean}=$props();
@@ -213,6 +213,11 @@
     {#if answer.reference}<h2>{t('aiDirectArticle')}</h2>{/if}
     {#if answer.general}<p class="muted">{t('aiGeneralAnswer')}</p>{/if}
     {#if answer.answer}<p>{answer.answer}</p>{:else if !answer.guidance&&!answer.missingReference}<p>{t('noEvidence')}</p>{/if}
+    {#if answer.sources.some(item=>item.source==='https://forum.majestic-rp.ru/')}
+      <p class="muted">{t('aiMirrorNotice')}</p>
+      {#if answer.archiveFreshness?.archiveSuccessful}<p class="muted">{t('rulesArchiveSuccess')} · {new Date(answer.archiveFreshness.archiveSuccessful*1000).toLocaleString(locale)}</p>{/if}
+      {#if answer.archiveFreshness?.archiveStale!==false}<p class="notice">{t('aiMirrorStale')}</p>{/if}
+    {/if}
     {#if answer.evidenceQuote}<p class="muted"><strong>{t('aiEvidencePassage')}</strong></p><blockquote>{answer.evidenceQuote}</blockquote>{/if}
     {#if answer.missingReference}<p class="muted">{t('aiMissingArticle')} · {answer.missingReference}</p>{/if}
     {#if answer.definition}<p class="muted">{t('aiDefinitionNote')}</p>{/if}

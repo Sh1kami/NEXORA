@@ -265,10 +265,33 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('heading',{name:'Добро пожаловать'}).waitFor();
     assert.equal(await page.getByLabel('Игровой сервер').inputValue(),'');
     await onboard('NEXORA_QA_Local');
+    await page.locator('.nexora-workspace .lg-host .lg-view').first().waitFor();
+    assert.deepEqual(await page.evaluate(()=>[
+      getComputedStyle(document.querySelector('#app')).borderTopLeftRadius,
+      getComputedStyle(document.querySelector('.main-glass-frame')).borderTopLeftRadius,
+      document.documentElement.style.getPropertyValue('--window-alpha'),
+    ]),['26px','26px','0.7']);
+    // Native window controls still perform real maximize / restore; the
+    // emitted state synchronizes the optical and client shapes.
+    const maximize=page.getByRole('button',{name:'Развернуть',exact:true});
+    await maximize.click();
+    await page.waitForFunction(()=>document.documentElement.dataset.windowMaximized==='1');
+    assert.deepEqual(await page.evaluate(()=>[
+      getComputedStyle(document.querySelector('#app')).borderTopLeftRadius,
+      getComputedStyle(document.querySelector('.main-glass-frame')).borderTopLeftRadius
+    ]),['0px','0px']);
+    await screenshot('main-window-maximized');
+    await maximize.click();
+    await page.waitForFunction(()=>document.documentElement.dataset.windowMaximized==='0');
+    assert.equal(await page.locator('#app').evaluate(node=>getComputedStyle(node).borderRadius),'26px');
+    await screenshot('main-window-rounded');
     await navigate('Настройки');
     await page.getByLabel('Игровой никнейм').fill('NEXORA_QA_Renamed');
     await page.getByRole('button',{name:'Сохранить никнейм'}).click();
     await page.getByText('Никнейм сохранён',{exact:true}).waitFor();
+    assert.equal(await page.getByLabel('Прозрачность фона окна').isVisible(),true);
+    assert.equal(await page.getByLabel('Прозрачность фона окна').inputValue(),'30');
+    assert.equal(await page.getByRole('switch',{name:'Размытие рабочего стола и окон Windows'}).isChecked(),false);
     await page.getByLabel('Цветовая гамма').selectOption('ocean');
     const extras=page.locator('details.appearance-advanced');
     if(!await extras.evaluate(el=>el.open))await extras.locator('summary').click();
@@ -284,7 +307,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     assert.equal(await page.getByRole('switch',{name:'Сворачивать в трей при закрытии'}).isChecked(),true);
     await page.getByLabel('Прозрачность фона окна').fill('0');
     assert.deepEqual(await page.evaluate(()=>[document.documentElement.dataset.theme,document.documentElement.dataset.background,
-      getComputedStyle(document.body).backgroundColor,getComputedStyle(document.body).backgroundImage]),['ocean','solid','rgb(12, 26, 40)','none']);
+      getComputedStyle(document.querySelector('#app')).backgroundColor,getComputedStyle(document.querySelector('#app')).backgroundImage]),['ocean','solid','rgb(12, 26, 40)','none']);
     await screenshot('settings-ocean-opaque');
     await page.getByLabel('Прозрачность фона окна').fill('35');
     await page.getByLabel('Размытие поверхностей интерфейса').fill('80');
@@ -341,10 +364,15 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.waitForTimeout(3500);
     for(const provider of ['local']){
       const direct=await command('assistant',{name:'ask',data:{provider,consent:true,model:'qwen2.5:1.5b',question:'Может ли госник меня кафать по 2.2 дк если я просто рубил дерево?'}});
-      assert.equal(direct.reference,true);
+      assert.equal(direct.verdict,'uncertain');
       assert.equal(direct.definition,true);
-      assert.match(direct.answer,/Бронированный автомобиль/);
+      assert.notEqual(direct.reference,true);
+      assert.match(direct.evidenceQuote,/Бронированный автомобиль/);
+      assert.match(direct.answer,/не самостоятельное основание задержания/u);
       assert.equal(direct.sources[0].section,'ДК · 2.2');
+      const definition=await command('assistant',{name:'ask',data:{provider,consent:true,model:'qwen2.5:1.5b',question:'ДК 2.2'}});
+      assert.equal(definition.reference,true);
+      assert.equal(definition.answer,direct.evidenceQuote);
       const civil=await command('assistant',{name:'ask',data:{provider,consent:true,model:'qwen2.5:1.5b',question:'гк 21'}});
       assert.equal(civil.sources[0].section,'ГК · 21');
     }
@@ -394,7 +422,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.locator('.workspace').evaluate(node=>node.scrollTop=node.scrollHeight);
     await page.waitForFunction(()=>parseFloat(document.querySelector('.workspace').style.getPropertyValue('--workspace-fade-bottom'))===0&&parseFloat(document.querySelector('.workspace').style.getPropertyValue('--workspace-fade-top'))>0);
     await screenshot('workspace-fade-bottom');
-    await page.locator('.main-glass-frame.lg-host').waitFor();
+    await page.locator('.nexora-workspace .lg-host .lg-view').first().waitFor();
     execFileSync('python',['-c','import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("INSERT OR REPLACE INTO local_settings(key,value) VALUES(\'ui_theme\',\'custom\')"); c.commit()',database],{windowsHide:true});
     assert.equal((await command('preferences')).ui_theme,'violet');
     await assert.rejects(action('preference',{key:'ui_theme',value:'custom'}));
@@ -510,9 +538,12 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
       Array.from(document.querySelectorAll('feDisplacementMap')).some(node=>Number(node.getAttribute('scale'))!==0)&&
       Array.from(document.querySelectorAll('.lg-view')).some(node=>getComputedStyle(node).backdropFilter.includes('url(')));
     const radius=strength=>command('native',{name:'backdrop-radius',data:{strength}});
-    for(const strength of [0,1,2,5,12,20,48,100,0,1,0])await radius(strength);
+    for(const strength of [0,1,2,5,12,20,48,100,0,1,0]){
+      const result=await radius(strength);
+      assert.ok(strength===0?result.state==='clear':['active','fallback'].includes(result.state));
+    }
     await assert.rejects(radius(101));
-    console.log('WebView2 applies the imported optical displacement filter; native host backdrop accepted Gaussian blur strengths and disabled at zero');
+    console.log('WebView2 applies the optical filter; native backdrop requests return active, clear or explicit capability fallback. Actual native blur requires separate pixel proof.');
   }else if(mode==='rc12-reported-bugs'){
     await onboard('NEXORA QA Reported Bugs',true);
     const results=await command('legal',{name:'search',data:{query:'УК5.5',scope:'ooc',title:'Дорожный кодекс',favorites:false}});
@@ -521,15 +552,21 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     const missing=await ask('Меня кафают по 1.12 УК че делать я просто деревья рубил');
     assert.ok(missing.missingReference.includes('1.12')&&missing.guidance.includes('основание задержания'));
     const known=await ask('Меня кафают по УК 5.5 что делать');
-    assert.equal(known.reference,true);assert.ok(known.answer&&known.answer!=='null'&&known.guidance.includes('жалобу'));
+    assert.equal(known.verdict,'uncertain');assert.notEqual(known.reference,true);
+    assert.ok(known.answer&&known.answer!=='null'&&known.guidance.includes('жалоб'));
+    assert.match(known.evidenceQuote,/добровольно сдавшее/u);
+    assert.match(known.answer,/не автоматическое оправдание/u);
     assert.ok(known.sources.some(item=>item.section.endsWith('5.5')));
     const compact=await ask('Меня кафают по УК5.5 что делать');
-    assert.equal(compact.reference,true);assert.ok(compact.sources.some(item=>item.section.endsWith('5.5')));
+    assert.equal(compact.verdict,'uncertain');assert.notEqual(compact.reference,true);
+    assert.equal(compact.evidenceQuote,known.evidenceQuote);
+    assert.ok(compact.sources.some(item=>item.section.endsWith('5.5')));
     await navigate('NEXORA AI');
     await page.getByRole('textbox',{name:'Задать вопрос'}).fill('Меня кафают по УК 5.5 что делать');
     await page.getByRole('button',{name:'Задать вопрос',exact:true}).click();
     await page.getByRole('heading',{name:'Что сделать сейчас'}).waitFor();
-    await page.getByRole('heading',{name:'Точная статья из офлайн-архива'}).waitFor();
+    await page.getByRole('heading',{name:'Недостаточно данных для однозначной оценки'}).waitFor();
+    await page.getByText('Цитата из сохранённой редакции',{exact:true}).waitFor();
     assert.equal(await page.locator('[aria-label="Ответ помощника"]').getByText('null',{exact:true}).count(),0);
     assert.equal(await page.getByRole('switch',{name:'Озвучивать ответы (локальный голос Windows)'}).count(),0);
     assert.equal(await page.getByRole('button',{name:'Установить голос Windows'}).count(),0);
@@ -539,7 +576,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('textbox',{name:'Задать вопрос'}).fill('1.12 УК');
     await page.getByRole('button',{name:'Задать вопрос',exact:true}).click();
     await page.getByRole('heading',{name:'Статья не найдена'}).waitFor();
-    assert.equal(await page.getByRole('heading',{name:'Возможно, но не подтверждено'}).count(),0);
+    assert.equal(await page.getByRole('heading',{name:'Недостаточно данных для однозначной оценки'}).count(),0);
     const gameSwitch=page.getByRole('switch',{name:/Разрешить выбранную модель во время GTA/});
     await gameSwitch.check();
     await page.waitForFunction(()=>[...document.querySelectorAll('input[role="switch"]')].some(input=>input.parentElement.textContent.includes('Разрешить выбранную модель')&&input.checked&&!input.disabled));
@@ -563,12 +600,59 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     const truck=await command('farm_capture',{name:'status',data:{job:'Дальнобойщик'}});
     const taxi=await command('farm_capture',{name:'status',data:{job:'Таксист'}});
     assert.equal(truck.config.delivery,true);assert.equal(taxi.config.delivery,false);assert.equal(taxi.config.interval,7);assert.equal(truck.config.interval,3);
+    assert.equal(truck.capability.report,'truck');
+    assert.equal(taxi.capability.mode,'balance_only');
+    const manual=await command('farm_capture',{name:'status',data:{job:'Рыбак'}});
+    assert.equal(manual.capability.mode,'manual');assert.equal(manual.ready,false);
+    // Preview must reject before hiding the window or reading any pixel.
+    await assert.rejects(command('farm_capture',{name:'preview',data:{job:'Рыбак'}}));
+    await assert.rejects(command('farm_capture',{name:'save',data:{...settings,job:'Рыбак'}}));
+    const hunter=await command('farm_capture',{name:'status',data:{job:'Охотник'}});
+    assert.equal(hunter.capability.report,'hunter');assert.equal(hunter.ready,false);
+    await assert.rejects(command('farm_capture',{name:'save',data:{...settings,job:'Охотник',reportRegion:{x:0,y:0,width:300,height:300}}}));
+    await command('farm_capture',{name:'save',data:{...settings,slots:[],job:'Охотник',reportRegion:{x:0,y:0,width:300,height:300}}});
+    const hunterReport=await command('farm_capture',{name:'status',data:{job:'Охотник'}});
+    assert.equal(hunterReport.config.delivery,false);assert.equal(hunterReport.ready,true);
+
     const chapter=await command('legal',{name:'search',data:{query:'дк 1',scope:'ic'}});
     assert.ok(chapter.some(item=>item.section==='ДК · 1.1')&&chapter.some(item=>item.section==='ДК · 1.2'));
+    // The pinned Phoenix archive has exactly one ДК 2.2, a definition of
+    // an armored vehicle, not an independent ground for detention. It cannot
+    // establish all facts of the reported incident. A bare citation is a
+    // separate extractive lookup, not a situational verdict.
+    const lookup=await command('assistant',{name:'ask',data:{provider:'local',question:'ДК 2.2'}});
+    assert.equal(lookup.reference,true);
+    assert.equal(lookup.sources.length,1);
+    assert.equal(lookup.sources[0].server,'Phoenix');
+    assert.equal(lookup.sources[0].title,'Дорожный кодекс');
+    assert.equal(lookup.sources[0].section,'ДК · 2.2');
+    assert.match(lookup.answer,/Бронированный автомобиль/u);
+    assert.ok(lookup.verdict==null);
     const exact=await command('assistant',{name:'ask',data:{provider:'local',question:'Может ли госник кафать по ДК 2.2, если я рубил дерево?'}});
-    assert.equal(exact.verdict,'no');assert.ok(exact.sources.some(item=>item.section==='ДК · 2.2'));
+    assert.equal(exact.verdict,'uncertain');
+    assert.equal(exact.definition,true);
+    assert.notEqual(exact.reference,true);
+    assert.equal(exact.evidenceQuote,lookup.answer);
+    assert.match(exact.answer,/не самостоятельное основание задержания/u);
+    assert.match(exact.guidance,/основани[ея] задержания/u);
+    assert.ok(exact.sources.some(item=>item.server==='Phoenix'&&item.title==='Дорожный кодекс'&&item.section==='ДК · 2.2'));
+    assert.ok(exact.sources.every(item=>item.server===''||item.server==='Phoenix'));
+    // Real user's contextual NRD question, without article number. The
+    // archived common rule speaks about unrealistic driving, not forestry.
+    const contextual=await command('assistant',{name:'ask',data:{provider:'local',question:'Меня кафают за НРД, хотя я просто рубил деревья'}});
+    assert.equal(contextual.verdict,'uncertain');
+    assert.ok(contextual.missingReference==null);
+    assert.match(contextual.answer,/OOC/u);
+    assert.match(contextual.answer,/неправдоподобному вождению/u);
+    assert.match(contextual.evidenceQuote,/Drive\s*[-–—]\s*вождение/iu);
+    assert.ok(contextual.sources.some(item=>item.server===''&&item.title==='Основные правила проекта'));
+    assert.ok(contextual.sources.every(item=>item.server===''||item.server==='Phoenix'));
     const unknown=await command('assistant',{name:'ask',data:{provider:'local',question:'Меня кафают по 1.12 УК за то, что я рубил дерево'}});
-    assert.equal(unknown.verdict,'uncertain');assert.ok(unknown.missingReference);
+    assert.equal(unknown.verdict,'uncertain');
+    assert.equal(unknown.missingReference,'Уголовный кодекс 1.12');
+    assert.match(unknown.guidance,/основани[ея] задержания/u);
+    assert.ok(unknown.evidenceQuote==null);
+    assert.ok(!unknown.sources.some(item=>item.server==='Phoenix'&&item.title==='Уголовный кодекс'&&item.section.endsWith(' · 1.12')));
     await action('preference',{key:'ui_experimental_glass',value:'1'});
     await action('preference',{key:'ui_effects',value:'high'});
     await navigate('Виджеты');
@@ -661,7 +745,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
   }else if(mode==='offline'){
     assert.equal((await command('bootstrap')).cloudAvailable,true);
     await onboard('NEXORA_QA_Offline');
-    await page.getByRole('button',{name:'Доход',exact:true}).click();
+    await page.getByRole('button',{name:'Записать доход',exact:true}).click();
     await form('Новый доход','Записать',{'Сумма, $':'500'});
     await page.getByText('$500',{exact:true}).waitFor();
     const status=await command('cloud',{name:'status',data:{}});
@@ -934,15 +1018,15 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await page.getByRole('button',{name:'Подтвердить статик',exact:true}).click();
     await page.getByRole('button',{name:'Пропустить обучение',exact:true}).click();
     await page.getByRole('heading',{name:'Привет, Shikami QA!',exact:true}).waitFor();
-    await page.getByRole('button',{ name:'Доход',exact:true}).first().click();
+    await page.getByRole('button',{ name:'Записать доход',exact:true}).first().click();
     await form('Новый доход','Записать',{'Сумма, $':'250000'});
     await page.getByText('$250 000',{exact:true}).first().waitFor();
-    await page.getByRole('button',{ name:'Расход',exact:true}).first().click();
+    await page.getByRole('button',{ name:'Записать расход',exact:true}).first().click();
     await form('Быстрый расход','Записать',{'Сумма, $':'6500','Категория':'Заправка'});
     await page.getByText('$243 500',{exact:true}).waitFor();
     await screenshot('03-today');
     await navigate('Склад');
-    await page.getByRole('button',{name:'Покупка',exact:true}).click();
+    await page.getByRole('button',{name:'Записать покупку',exact:true}).click();
     await page.getByLabel('Добавить фото товара').setInputFiles({
       name:'nexora-test.png', mimeType:'image/png', buffer:Buffer.from(await testImage(),'base64')
     });
@@ -964,7 +1048,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await photo.waitFor({state:'hidden'});
 
     await new Promise(r=>setTimeout(r,1100));
-    await page.getByRole('button',{name:'Продать',exact:true}).click();
+    await page.getByRole('button',{name:'Учесть продажу',exact:true}).click();
     const sale=page.getByRole('dialog').filter({hasText:'Новая продажа'});
     await sale.getByLabel('Цена продажи за штуку, $').fill('1800');
     await sale.getByRole('button',{name:'Проверить расчёт'}).click();
@@ -998,7 +1082,7 @@ with sqlite3.connect(Path(sys.argv[1]).with_name('legal-library.sqlite3')) as db
     await quick.getByRole('button',{name:'Закрыть окно'}).click();
     await closed;
     await navigate('Счета');
-    await page.getByRole('button',{name:'Сверить',exact:true}).first().click();
+    await page.getByRole('button',{name:'Сверить баланс',exact:true}).first().click();
     await page.getByRole('button',{name:'Сверить несколько счетов'}).click();
     await page.getByRole('heading',{name:'Сверка нескольких счетов'}).waitFor();
     await screenshot('23-reconcile');

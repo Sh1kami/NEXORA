@@ -2,7 +2,7 @@ name: NEXORA VEXORA integration QA
 
 on:
   push:
-    branches: ['preview/vexora-integration']
+    branches: ['preview/vexora-integration', 'preview/stable-0.6.0', 'preview/1.0.0-rc.1']
   workflow_dispatch:
 
 permissions:
@@ -15,9 +15,9 @@ concurrency:
 jobs:
   windows:
     # The integration branch produces unsigned test candidates, never a release.
-    if: github.ref == 'refs/heads/preview/vexora-integration'
+    if: github.ref == 'refs/heads/preview/vexora-integration' || github.ref == 'refs/heads/preview/stable-0.6.0' || github.ref == 'refs/heads/preview/1.0.0-rc.1'
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
@@ -85,11 +85,25 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm --prefix ui run check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node --experimental-strip-types --test ui/tests/identity-cosmetics.test.mjs
+          node --experimental-strip-types --test ui/tests/identity-cosmetics.test.mjs ui/tests/service-monitor.test.mjs ui/tests/manual-sync.test.mjs ui/tests/friendly-actions.test.mjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm --prefix ui run build
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+      - name: Verify offline release-control contracts
+        shell: pwsh
+        env:
+          PYTHONOPTIMIZE: '0'
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          GH_TOKEN: ''
+        run: |
+          python -m unittest discover -s packaging -p test_stable_release_gate.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s packaging -p test_stable_upgrade_rehearsal.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test packaging/verify-rc13-compat.test.mjs packaging/verify-stable-upgrade.test.mjs packaging/verify-rc14-preview-upgrade.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test Rust implementation
         run: |
           cargo test --locked --all-targets
@@ -117,6 +131,15 @@ jobs:
           ./packaging/build.ps1 -SkipInstall -VexoraSidecar $env:VEXORA_VERIFIED_PATH -VexoraSha256 $env:VEXORA_VERIFIED_SHA256
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+      - name: Identify stable integration version
+        id: stable_source
+        run: |
+          $version=(Get-Content ui/package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -ceq 'preview/1.0.0-rc.1' -and $version -cne '1.0.0-rc.1') { throw 'Exact RC1 branch version required.' }
+          if ($version -ceq '0.6.0' -or ($env:GITHUB_REF_NAME -ceq 'preview/1.0.0-rc.1' -and $version -ceq '1.0.0-rc.1')) { 'stable=true' | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 }
+          elseif ($version -match '^\d+\.\d+\.\d+-rc\.\d+$') { 'stable=false' | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 }
+          else { throw 'Unexpected integration release version.' }
+
       - name: Run native NEXORA + embedded VEXORA lifecycle smoke
         env:
           VEXORA_VERIFIED_PATH: ${{ steps.vexora.outputs.path }}
@@ -127,6 +150,39 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $report = Get-Content -LiteralPath target/vexora-integration-qa/native-report.json -Raw | ConvertFrom-Json
           if ($report.bundled -ne $true -or $report.standaloneHandoffVerified -ne $true) { throw 'Standalone handoff evidence missing.' }
+
+      - name: Verify stable native user workflows on Windows
+        if: steps.stable_source.outputs.stable == 'true'
+        env:
+          PYTHONOPTIMIZE: '0'
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          GH_TOKEN: ''
+        run: |
+          python -m pip install --only-binary=:all: Pillow==13.0.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/stable_native_user_smoke.py dist/Nexora.exe target/stable-user-qa/stable-user-native-report.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report=Get-Content -LiteralPath target/stable-user-qa/stable-user-native-report.json -Raw | ConvertFrom-Json
+          if ($report.allPassed -ne $true -or $report.sourceSha -cne $env:GITHUB_SHA -or
+              $report.binarySha256 -cne (Get-FileHash -LiteralPath dist/Nexora.exe -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'Stable native user-flow evidence is missing or mismatched.' }
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.stable_source.outputs.stable == 'true'
+        with:
+          name: nexora-stable-user-native-report
+          path: target/stable-user-qa/stable-user-native-report.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.stable_source.outputs.stable == 'true'
+        with:
+          name: nexora-stable-native-visual-proof
+          path: target/stable-user-qa/visual/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - uses: actions/upload-artifact@v4
         if: always()

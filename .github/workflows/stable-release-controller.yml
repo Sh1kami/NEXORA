@@ -1,0 +1,37 @@
+name: One-shot verified NEXORA stable v0.6.0
+on:
+  push:
+    branches: [main]
+    paths: ['packaging/stable-release-request.json']
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: nexora-stable-v0.6.0-one-shot
+  cancel-in-progress: false
+
+jobs:
+  controller:
+    if: github.repository == 'Sh1kami/NEXORA' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 165
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_PROMPT_DISABLED: '1'
+      GH_NO_UPDATE_NOTIFIER: '1'
+      NO_COLOR: '1'
+      PYTHONOPTIMIZE: '0'
+      NEXORA_CLOUD_ENDPOINT: ${{ vars.NEXORA_CLOUD_ENDPOINT }}
+      NEXORA_AI_ENDPOINT: ${{ vars.NEXORA_AI_ENDPOINT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Verify reviewed marker, sign exact candidate and dispatch independent publisher
+        run: python packaging/stable_release_gate.py controller

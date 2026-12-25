@@ -126,6 +126,8 @@ function doPost(event) {
     }
     if(request.action==='ai_grant')return response_(issueAiGrant_(request));
     if(request.action==='google_profile_status')return response_(googleProfileStatus_(request));
+    if(request.action==='admin_panel_status'||request.action==='admin_panel_session')
+      return response_(adminPanelRequest_(request));
     if(request.action==='identity_style_get'||request.action==='identity_style_set')
       return response_(identityStyleRequest_(request));
     const lock = LockService.getScriptLock();
@@ -197,6 +199,92 @@ function googleProfileStatus_(request){
     if(properties.getProperty('DATABASE_ID')!==database)return {ok:false,error:'busy'};
     const users=SpreadsheetApp.openById(database).getSheetByName('Users');
     return {ok:true,existing:rows_(users,6).some(row=>row[5]===linked)};
+  }finally{lock.releaseLock();}
+}
+
+// Privileged authorization is deliberately independent of public cosmetics,
+// supporter tiers, nicknames and client UI. Default is disabled. A separate
+// session key is optional and must never equal any existing service/admin key.
+function adminPanelConfig_(properties, issuing) {
+  const owner=properties.getProperty('NEXORA_ADMIN_PROFILE_ID');
+  const subject=properties.getProperty('NEXORA_ADMIN_GOOGLE_SUBJECT_HASH');
+  const googleKey=properties.getProperty('NEXORA_AI_GRANT_KEY');
+  if(properties.getProperty('NEXORA_ADMIN_PANEL_ENABLED')!=='1'||
+    typeof owner!=='string'||!UUID.test(owner)||owner!==owner.toLowerCase()||
+    typeof subject!=='string'||!SECRET.test(subject)||
+    typeof googleKey!=='string'||!SECRET.test(googleKey))return null;
+  const key=issuing?properties.getProperty('NEXORA_ADMIN_SESSION_KEY'):null;
+  if(issuing&&(properties.getProperty('NEXORA_ADMIN_SESSION_ENABLED')!=='1'||
+    typeof key!=='string'||!SECRET.test(key)||
+    key===googleKey||
+    key===properties.getProperty('SUPPORTERS_ADMIN_KEY')))return null;
+  return {owner,subject,key,googleKey};
+}
+function sameAdminPanelConfig_(a,b){
+  return Boolean(a&&b&&a.owner===b.owner&&a.subject===b.subject&&a.key===b.key&&a.googleKey===b.googleKey);
+}
+function adminPanelProfile_(db,config,profileHash){
+  const users=rows_(db.getSheetByName('Users'),7);
+  // Any duplicate or mismatched owner/subject pairing is corruption, not a
+  // reason to choose the first matching nickname or recover a binding.
+  const matches=users.filter(row=>row[3]===config.owner||row[5]===config.subject);
+  if(matches.length!==1)return false;
+  const person=matches[0];
+  return person[3]===config.owner&&person[5]===config.subject&&
+    typeof person[0]==='string'&&person[0].startsWith('nick:')&&!hiddenQa_(person[0])&&
+    equalDigest_(profileHash,person[4]);
+}
+function adminPanelRequest_(request){
+  const issuing=request.action==='admin_panel_session';
+  const denied=()=>issuing?{ok:false,error:'unauthorized'}:{ok:true,authorized:false};
+  if(typeof request.owner!=='string'||!UUID.test(request.owner)||
+    typeof request.secret!=='string'||!SECRET.test(request.secret)||
+    typeof request.google_token!=='string')return denied();
+  const properties=PropertiesService.getScriptProperties();
+  const database=properties.getProperty('DATABASE_ID');
+  const config=adminPanelConfig_(properties,issuing);
+  if(!database||!config||request.owner!==config.owner||(issuing&&config.key===request.secret))return denied();
+  const profileHash='sha256:'+digest_(request.secret);
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(5000))return {ok:false,error:'busy'};
+  try{
+    if(!sameAdminPanelConfig_(config,adminPanelConfig_(properties,issuing))||
+      properties.getProperty('DATABASE_ID')!==database)return denied();
+    if(!permit_('admin-panel-proof:'+config.owner,60))return {ok:false,error:'quota'};
+    if(!adminPanelProfile_(SpreadsheetApp.openById(database),config,profileHash))return denied();
+    if(!permit_((issuing?'admin-panel-session:':'admin-panel-status:')+config.owner,issuing?6:30))
+      return {ok:false,error:'quota'};
+  }finally{lock.releaseLock();}
+  let identity;
+  // Bypass the ordinary profile-token cache. The Google verifier checks
+  // signature, exact audience, issuer, sub and live expiration afresh.
+  try{identity=googleIdentityProof_(request.google_token,true);}
+  catch(_){return {ok:false,error:'identity_unavailable'};}
+  if(!identity||identity.subject!==config.subject)return denied();
+  if(!lock.tryLock(5000))return {ok:false,error:'busy'};
+  try{
+    const current=adminPanelConfig_(properties,issuing);
+    if(properties.getProperty('DATABASE_ID')!==database||
+      !sameAdminPanelConfig_(config,current)||
+      !adminPanelProfile_(SpreadsheetApp.openById(database),current,profileHash))return denied();
+    const now=Math.floor(Date.now()/1000);
+    if(identity.expires<=now)return denied();
+    // Public-client status is only a launch affordance. No session or
+    // administrative capability is returned or forwarded to the EXE.
+    if(!issuing)return {ok:true,authorized:true};
+    // Future private console, separately disabled by default. This narrow
+    // session cannot mutate user data or payment/supporter records.
+    const scope='supporters-read';
+    const expiry=Math.min(now+120,identity.expires);
+    const id=Utilities.getUuid().toLowerCase();
+    if(expiry<=now||!UUID.test(id))return denied();
+    const proof=['nexora-admin-v1',scope,now,expiry,id].join('.');
+    // Bind the session to both configured identities without exposing either
+    // identifier inside the returned Bearer string.
+    const binding=[proof,current.owner,current.subject].join('.');
+    const mac=Utilities.computeHmacSha256Signature(binding,current.key,Utilities.Charset.UTF_8)
+      .map(byte=>('0'+(byte&255).toString(16)).slice(-2)).join('');
+    return {ok:true,authorized:true,scope,expires:expiry,token:proof+'.'+mac};
   }finally{lock.releaseLock();}
 }
 
@@ -508,15 +596,15 @@ function deleteAccount_(db, owner, secret) {
   return { ok: true, owner };
 }
 
-function googleSubject_(token) {
-  if(typeof token!=='string'||token.length<32||token.length>10000||!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token))return null;
-  const cache=CacheService.getScriptCache();
-  const key='google:'+digest_(token);
-  const cached=cache.get(key);
-  if(cached&&SECRET.test(cached))return cached;
+function validGoogleTokenShape_(token) {
+  return typeof token==='string'&&token.length>=32&&token.length<=10000&&
+    /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token);
+}
+function googleIdentityProof_(token,strict) {
+  if(!validGoogleTokenShape_(token))return null;
   const secret=PropertiesService.getScriptProperties().getProperty('NEXORA_AI_GRANT_KEY');
   if(typeof secret!=='string'||!SECRET.test(secret))return null;
-  const body=JSON.stringify({token});
+  const body=JSON.stringify(strict?{token,strict:true}:{token});
   const now=Math.floor(Date.now()/1000);
   const proof=['nexora-google-v1',now+60,digest_(body)].join('.');
   const mac=Utilities.computeHmacSha256Signature(proof,secret,Utilities.Charset.UTF_8)
@@ -529,8 +617,24 @@ function googleSubject_(token) {
   if(status===401||status===400)return null;
   if(status!==200)throw new Error('Identity verifier unavailable');
   const result=JSON.parse(reply.getContentText());
-  if(!SECRET.test(result.subject||'')||!Number.isSafeInteger(result.expires)||result.expires<=now)return null;
-  cache.put(key,result.subject,Math.min(600,result.expires-now));
+  if(!result||!SECRET.test(result.subject||'')||!Number.isSafeInteger(result.expires)||
+    result.expires<=Math.floor(Date.now()/1000))return null;
+  // Older verifier deployments ignore unknown body keys. Never let admin
+  // silently degrade to ordinary verification against such a deployment.
+  if(strict&&result.strict!==true)return null;
+  return {subject:result.subject,expires:result.expires};
+}
+function googleSubject_(token) {
+  if(!validGoogleTokenShape_(token))return null;
+  const cache=CacheService.getScriptCache();
+  const key='google:'+digest_(token);
+  const cached=cache.get(key);
+  if(cached&&SECRET.test(cached))return cached;
+  const result=googleIdentityProof_(token,false);
+  if(!result)return null;
+  const ttl=Math.min(600,result.expires-Math.floor(Date.now()/1000));
+  if(ttl<=0)return null;
+  cache.put(key,result.subject,ttl);
   return result.subject;
 }
 

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
+  import { createServiceMonitor, emptyServiceSnapshot } from './service-monitor';
   import { ArrowRight, Check, CircleAlert, CircleUserRound, Minus, PanelLeftClose, PanelLeftOpen, Square, X } from 'lucide-svelte';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { api, message, type Boot, type Workspace } from './api';
@@ -17,8 +18,10 @@
   import LiquidOptics from './LiquidOptics.svelte';
   import PointerGlow from './PointerGlow.svelte';
   import { update, type UpdateResult } from './update';
-  import { applyAppearance, backdropStrength } from './appearance';
+  import { applyAppearance, backdropStrength, startupBackdropStrength } from './appearance';
+  import { applyNativeBackdrop } from './native-backdrop';
   import { moreGroups, routeGroups, routes, simpleRoutes } from './routes';
+  import {friendlyRouteHint} from './friendly-actions';
   import { languages, tr, type Locale } from './i18n';
   import { uiText } from './ui-text';
   import LegalCenter from './LegalCenter.svelte';
@@ -122,14 +125,24 @@
   let error=$state('');
   let toast=$state('');
   let sharedPending=$state(0);
-  let services=$state<{storage:boolean|null;ai:boolean|null}>({storage:null,ai:null});
-  let servicesBusy=false;
-  let servicesState=$derived(services.storage===false||services.ai===false?'error':services.storage===true&&services.ai===true?'ready':'unknown');
+  let serviceReport=$state(emptyServiceSnapshot());
+  let services=$derived(serviceReport.values);
+  let servicesState=$derived(serviceReport.state);
   const serviceText=(value:boolean|null)=>t(value===true?'serviceReady':value===false?'serviceError':'serviceUnknown');
-  async function checkServices(){
-    if(view!=='main'||servicesBusy||document.hidden)return;
-    servicesBusy=true;try{services=await api.assistant<typeof services>('services');}catch{services={storage:false,ai:false};}finally{servicesBusy=false;}
-  }
+  let serviceSummary=$derived(servicesState==='stale'?t('serviceStale'):servicesState==='unknown'&&serviceReport.checking?t('serviceChecking'):serviceText(servicesState==='ready'?true:servicesState==='error'?false:null));
+  const serviceMonitor=createServiceMonitor({
+    read:()=>api.assistant<unknown>('services'),
+    onStatus:value=>serviceReport=value,
+    visible:()=>!document.hidden,
+    online:()=>navigator.onLine!==false,
+  });
+  const checkServices=(force=false)=>serviceMonitor.check(force);
+  // Hydrate on initial valid bootstrap or server switch, not only a click or
+  // a later periodic tick. untrack avoids dependencies on monitor state.
+  $effect(()=>{
+    const server=view==='main'&&!boot?.recovery&&boot?.locale?(w?.server??boot.server??''):'';
+    untrack(()=>serviceMonitor.setServer(server));
+  });
   let guide=$state(false);
   let starPrompt=$state(false);
   let sharedPollActive=false;
@@ -149,6 +162,11 @@
   let pending=false;
   let refreshAgain=false;
   async function refresh(){
+    // A visibility event or a global refresh broadcast (including locale
+    // saves and Google sign-in) may arrive before a profile/server exists.
+    // Bootstrap/onboarding initializes the first server-bound workspace;
+    // never turn an expected pre-profile state into a workspace error.
+    if(!boot?.server||boot.recovery)return;
     if(pending){refreshAgain=true;return;}
     pending=true;
     try{
@@ -176,18 +194,35 @@
       locale=next;
       document.documentElement.lang=next;
       error='';
+      void showPreferences().catch(cause=>error=message(cause));
       offerCloud();
       void checkServices();
     }catch(cause){error=message(cause)}
   }
   $effect(()=>{document.documentElement.lang=locale});
+  $effect(()=>{
+    if(view==='main')document.documentElement.dataset.mainStage=w&&boot?.server&&boot.locale&&!boot.recovery?'workspace':'startup';
+  });
   let appearanceRequest=0;
   async function showPreferences(){
-    if(!boot?.server||boot.recovery)return;
     const request=++appearanceRequest;
-    const options=await api.preferences();
+    if(!boot||boot.recovery){
+      if(view==='main')void applyNativeBackdrop(0).catch(()=>{});
+      return;
+    }
+    const startup=view==='main'&&(!boot.server||!boot.locale||!w);
+    if(!startup&&!boot.server)return;
+    let options:Awaited<ReturnType<typeof api.preferences>>;
+    try{options=await api.preferences();}catch(cause){if(startup)return;throw cause;}
     if(request!==appearanceRequest)return;
     applyAppearance(options);
+    if(startup){
+      document.documentElement.dataset.fx='off';
+      // Startup tint is stronger regardless of compositor capability.
+      // This optional native effect is cosmetic, not a login dependency.
+      void applyNativeBackdrop(startupBackdropStrength(options)).catch(()=>{});
+      return;
+    }
     document.documentElement.dataset.liquid=options.ui_experimental_glass==='0'?'off':'on';
     document.documentElement.dataset.glassAdaptive=options.ui_glass_adaptive==='1'?'1':'0';
     updatesNotifications=options.updates_notifications!=='0';
@@ -196,7 +231,9 @@
     document.documentElement.dataset.effects=String(options.ui_effects??'balanced');
     document.documentElement.classList.toggle('reduce-motion',options.ui_reduced_motion==='1');
     if(view!=='widget'){
-      void api.native('backdrop-radius',{strength:backdropStrength(options)}).catch(cause=>error=message(cause));
+      // Automatic main-window appearance is optional, never an auth or
+      // finance error. Settings exposes the genuine native failure status.
+      void applyNativeBackdrop(backdropStrength(options)).catch(cause=>{if(view!=='main')error=message(cause)});
     }
     if(view==='main'){
       document.documentElement.style.setProperty('--ui-scale',String(options.ui_zoom??'1'));
@@ -220,6 +257,12 @@
     let disposed=false;
     function keep(unlisten:UnlistenFn){if(disposed)unlisten();else teardown.push(unlisten)}
     void listen('nexora-refresh',()=>void refresh()).then(keep).catch(()=>{});
+    if(view==='main')void listen<boolean>('nexora-window-state',event=>{
+      if(typeof event.payload==='boolean')document.documentElement.dataset.windowMaximized=event.payload?'1':'0';
+    }).then(stop=>{
+      keep(stop);
+      if(!disposed)void api.native('window-state').catch(()=>{});
+    }).catch(()=>{});
     void listen('nexora-appearance-changed',()=>void showPreferences().catch(cause=>error=message(cause))).then(keep).catch(()=>{});
     if(view==='main')void listen<UpdateResult>('nexora-update-result',event=>{
       if(event.payload.status==='update_available'&&event.payload.latest_version!==dismissed)offer=event.payload;
@@ -233,9 +276,10 @@
       }
     },1000);
     const sharedTicker=view==='main'?setInterval(()=>void pollShared(),60000):null;
-    const serviceTicker=view==='main'?setInterval(()=>void checkServices(),120000):null;
+    // Cheap state/expiry heartbeat: native requests stay throttled to two minutes.
+    const serviceTicker=view==='main'?setInterval(()=>void checkServices(),30_000):null;
     const autoClose=view==='notice'?setTimeout(()=>api.native('close'),8500):null;
-    return()=>{disposed=true;teardown.forEach(fn=>fn());clearInterval(ticker);if(sharedTicker)clearInterval(sharedTicker);if(serviceTicker)clearInterval(serviceTicker);if(autoClose)clearTimeout(autoClose);clearTimeout(toastTimer)};
+    return()=>{disposed=true;teardown.forEach(fn=>fn());clearInterval(ticker);if(sharedTicker)clearInterval(sharedTicker);if(serviceTicker)clearInterval(serviceTicker);serviceMonitor.dispose();if(autoClose)clearTimeout(autoClose);clearTimeout(toastTimer)};
   });
   function notify(text:string){
     clearTimeout(toastTimer);toast=ui(text);toastTimer=setTimeout(()=>toast='',2800);
@@ -345,14 +389,14 @@
   }
   async function saved(){ await refresh();revision++;notify('Операция сохранена') }
   async function recover(name:string,backup?:string){
-    try{error='';await api.storage(name,{confirmed,backup});confirmed=false;await initialize();}
+    try{error='';await api.storage(name,{confirmed,backup});confirmed=false;await initialize();void showPreferences().catch(cause=>error=message(cause));}
     catch(cause){error=message(cause)}
   }
 </script>
-<svelte:window onfocus={()=>focused=true} onblur={()=>focused=false} onpointerdown={mouseHistory} onpointerup={mouseHistory} onkeydown={event=>{if(view==='assistant'&&event.key==='Escape'&&!document.querySelector('dialog[open]'))void api.native('close');}} onauxclick={event=>{if([3,4].includes(event.button))event.preventDefault();}}/>
-<svelte:document onvisibilitychange={()=>{visible=!document.hidden;if(visible){void refresh();void pollShared()}}}/>
+<svelte:window onfocus={()=>{focused=true;if(view==='main')void checkServices()}} onblur={()=>focused=false} ononline={()=>{if(view==='main')serviceMonitor.connectionChanged()}} onoffline={()=>{if(view==='main')serviceMonitor.connectionChanged()}} onpointerdown={mouseHistory} onpointerup={mouseHistory} onkeydown={event=>{if(view==='assistant'&&event.key==='Escape'&&!document.querySelector('dialog[open]'))void api.native('close');}} onauxclick={event=>{if([3,4].includes(event.button))event.preventDefault();}}/>
+<svelte:document onvisibilitychange={()=>{visible=!document.hidden;if(visible){void refresh();void pollShared()}if(view==='main')void checkServices()}}/>
 <LiquidOptics/>
-{#if view==='main'}<PointerGlow/><div class="main-glass-frame" hidden={activeApp==='vexora'} aria-hidden="true"></div>{/if}
+{#if view==='main'}<PointerGlow/><div class="main-glass-frame" aria-hidden="true"></div>{/if}
 {#if view==='main'}
   <dialog class="dialog glass" bind:this={cloudPrompt} oncancel={(event)=>{event.preventDefault();void decideCloud(false)}}>
     <header class="dialog-header"><div><h2>{t('cloudPrompt')}</h2><p>{t('cloudPromptText')}</p></div></header>
@@ -388,10 +432,10 @@
       </div>
     {/if}
     <div class="window-controls">
-      {#if boot?.server&&boot.locale&&activeApp==='nexora'}<button class="icon-button service-indicator" aria-label={t('services')+' · '+serviceText(servicesState==='ready'?true:servicesState==='error'?false:null)} title={'Apps Script · '+serviceText(services.storage)+'\nCloudflare AI · '+serviceText(services.ai)} onclick={()=>void checkServices()}><span class="server-dot" data-state={servicesState}></span></button>{/if}
+      {#if boot?.server&&boot.locale&&activeApp==='nexora'}<button class="icon-button service-indicator" aria-label={t('services')+' · '+serviceSummary} aria-busy={serviceReport.checking} title={'Apps Script · '+serviceText(services.storage)+'\nCloudflare AI · '+serviceText(services.ai)+'\n'+serviceSummary} onclick={()=>void checkServices(true)}><span class="server-dot" data-state={servicesState}></span></button>{/if}
       {#if boot?.server&&boot.locale&&activeApp==='nexora'}<button class="icon-button window-profile" title={t('profile')} aria-label={t('profile')} onclick={()=>go('profile')}><CircleUserRound size={17}/></button>{/if}
       <button class="icon-button" aria-label={t('minimize')} onclick={()=>api.native('minimize')}><Minus size={16}/></button>
-      <button class="icon-button" aria-label={t('maximize')} onclick={()=>api.native('maximize')}><Square size={13}/></button>
+      <button class="icon-button" aria-label={t('maximize')} onclick={()=>api.native('maximize')}><Square size={15}/></button>
       <button class="icon-button window-close" aria-label={t('close')} onclick={()=>api.native('close')}><X size={17}/></button></div>
   </header>
   {#if boot?.recovery}
@@ -433,11 +477,14 @@
           onclick={()=>void toggleSidebar()}>{#if sidebarCollapsed}<PanelLeftOpen size={17}/>{:else}<PanelLeftClose size={17}/>{/if}</button>
         <nav aria-label={ui("Разделы NEXORA")}>
           {#each routeGroups as group (group.title)}
-            <div class="nav-group" role="group" aria-label={group.title}>
+            <div class="nav-group" role="group" aria-label={t(group.id)}>
               <small>{t(group.id)}</small>
               {#each group.items as route (route.id)}
-                <button class:active={route.id===page} aria-current={route.id===page?'page':undefined} title={route.id==='assistant'?'NEXORA AI':t(route.id)} onclick={()=>go(route.id)}>
-                  <route.icon size={16}/><span>{route.id==='assistant'?'NEXORA AI':t(route.id)}</span>
+                {@const routeName=route.id==='assistant'?'NEXORA AI':t(route.id)}
+                {@const hint=friendlyRouteHint(locale,route.id)}
+                <button class:active={route.id===page} aria-current={route.id===page?'page':undefined} aria-label={routeName}
+                  title={hint?routeName+' · '+hint:routeName} onclick={()=>go(route.id)}>
+                  <route.icon size={16} aria-hidden="true"/><span>{routeName}</span>
                 </button>
               {/each}
             </div>
@@ -462,8 +509,13 @@
                 <section class="glass card" class:simple-priority-group={group.id==='simpleEssentials'}>
                   <h2>{t(group.id)}</h2>
                   {#each group.items as route (route.id)}
-                    <button class="more-link" onclick={()=>go(route.id)}>
-                      <route.icon size={17}/><span>{route.id==='assistant'?'NEXORA AI':t(route.id)}</span><ArrowRight size={15}/>
+                    {@const routeName=route.id==='assistant'?'NEXORA AI':t(route.id)}
+                    {@const hint=friendlyRouteHint(locale,route.id)}
+                    <button class="more-link friendly-more-link" aria-label={routeName} aria-describedby={hint?'more-hint-'+route.id:undefined}
+                      title={hint?routeName+' · '+hint:routeName} onclick={()=>go(route.id)}>
+                      <route.icon size={17} aria-hidden="true"/>
+                      <span class="more-link-copy"><strong>{routeName}</strong>{#if hint}<small id={'more-hint-'+route.id}>{hint}</small>{/if}</span>
+                      <ArrowRight size={15} aria-hidden="true"/>
                     </button>
                   {/each}
                 </section>
@@ -483,8 +535,8 @@
         <nav class="bottom-nav glass" aria-label={ui("Разделы NEXORA")} style:--tab={Math.max(0,simpleRoutes.findIndex(item=>item.id===page||item.id==='more'&&!simpleRoutes.some(route=>route.id===page)))}>
           {#each simpleRoutes as route (route.id)}
             {@const selected=route.id===page||(route.id==='more'&&!simpleRoutes.some(item=>item.id===page))}
-            <button class:active={selected} aria-current={route.id===page?'page':undefined} onclick={()=>go(route.id)}>
-              <route.icon size={19}/><span>{t(route.id)}</span>
+            <button class:active={selected} aria-current={route.id===page?'page':undefined} aria-label={t(route.id)} title={t(route.id)+' · '+friendlyRouteHint(locale,route.id)} onclick={()=>go(route.id)}>
+              <route.icon size={19} aria-hidden="true"/><span>{t(route.id)}</span>
             </button>
           {/each}
         </nav>
@@ -545,3 +597,11 @@
 {/if}
 </div>
 {/if}
+
+
+<style>
+  .friendly-more-link{align-items:center;gap:9px;padding-block:8px;min-height:46px}
+  .more-link-copy{display:grid;gap:3px;min-width:0;line-height:1.25}
+  .more-link-copy strong{font-weight:610;overflow-wrap:anywhere}
+  .more-link-copy small{font-size:.76rem;color:var(--muted);font-weight:400;overflow-wrap:anywhere}
+</style>

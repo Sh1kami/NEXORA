@@ -6,13 +6,13 @@ use windows::{
     },
     System::{DispatcherQueue, DispatcherQueueController},
     UI::Composition::{
-        CompositionEffectBrush, CompositionEffectSourceParameter, CompositionGetValueStatus,
-        Compositor, Desktop::DesktopWindowTarget, SpriteVisual,
+        CompositionCapabilities, CompositionEffectBrush, CompositionEffectSourceParameter, CompositionGetValueStatus,
+        CompositionRoundedRectangleGeometry, Compositor, Desktop::DesktopWindowTarget, SpriteVisual,
     },
     UI::ViewManagement::UISettings,
     Win32::{
         Foundation::{E_INVALIDARG, HWND},
-        Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute},
+        Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmIsCompositionEnabled, DwmSetWindowAttribute},
         System::WinRT::{
             Composition::ICompositorDesktopInterop,
             CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT,
@@ -110,6 +110,249 @@ struct Backdrop {
     _target: DesktopWindowTarget,
     brush: CompositionEffectBrush,
     visual: SpriteVisual,
+    // The native host brush is behind WebView2; CSS clipping cannot clip it.
+    main_clip: Option<CompositionRoundedRectangleGeometry>,
+}
+
+// Keep the same DIP radius as --main-window-radius in ui/src/liquid.css.
+const MAIN_CORNER_DIP: f32 = 26.0;
+
+#[derive(Clone, Copy, PartialEq)]
+struct MainFrame {
+    handle: isize,
+    width: i32,
+    height: i32,
+    client_x: i32,
+    client_y: i32,
+    client_width: i32,
+    client_height: i32,
+    radius: f32,
+    maximized: bool,
+}
+
+impl MainFrame {
+    fn read(window: &tauri::WebviewWindow) -> Option<Self> {
+        use windows_sys::Win32::{Foundation::{RECT,POINT}, Graphics::Gdi::ClientToScreen,
+            UI::WindowsAndMessaging::{GetClientRect, GetWindowRect, IsIconic, IsZoomed}};
+        if window.label() != "main" { return None; }
+        let hwnd=window.hwnd().ok()?.0.cast();
+        let scale=window.scale_factor().ok().filter(|value|value.is_finite()&&*value>0.0).unwrap_or(1.0) as f32;
+        unsafe {
+            // A minimized HWND can have off-screen/sentinel dimensions.
+            if IsIconic(hwnd)!=0 { return None; }
+            let mut outer=RECT{left:0,top:0,right:0,bottom:0};
+            let mut client=RECT{left:0,top:0,right:0,bottom:0};
+            let mut origin=POINT{x:0,y:0};
+            if GetWindowRect(hwnd,&mut outer)==0||GetClientRect(hwnd,&mut client)==0||ClientToScreen(hwnd,&mut origin)==0 {return None;}
+            let (client_x,client_y)=(origin.x-outer.left,origin.y-outer.top);
+            let (width,height)=(outer.right-outer.left,outer.bottom-outer.top);
+            let (client_width,client_height)=(client.right-client.left,client.bottom-client.top);
+            if width<2||height<2||client_width<2||client_height<2{return None;}
+            let maximized=IsZoomed(hwnd)!=0;
+            let radius=if maximized{0.0}else{(MAIN_CORNER_DIP*scale).min(width.min(height).min(client_width).min(client_height) as f32/2.0)};
+            Some(Self{handle:hwnd as isize,width,height,client_x,client_y,client_width,client_height,radius,maximized})
+        }
+    }
+
+    // Main config uses shadow:false: Tao keeps its native resize hit testing
+    // but WM_NCCALCSIZE no longer reserves a painted non-client shadow strip.
+    // The restored HWND, WebView client and native visual then share one frame.
+    // GDI region gives transparent corners without changing window styles.
+    fn set_region(self) -> bool {
+        use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
+        let hwnd=self.handle as windows_sys::Win32::Foundation::HWND;
+        unsafe {
+            if self.maximized{
+                return SetWindowRgn(hwnd,std::ptr::null_mut(),1)!=0;
+            }
+            let diameter=(2.0*self.radius).round().max(1.0) as i32;
+            // External desktop shells can reintroduce a non-client margin
+            // even for a shadow-free window. Clip the actual translated
+            // client, not that foreign decorative strip.
+            let left=self.client_x.max(0);
+            let top=self.client_y.max(0);
+            let right=(self.client_x+self.client_width).min(self.width);
+            let bottom=(self.client_y+self.client_height).min(self.height);
+            if right-left<2||bottom-top<2{return false;}
+            let region=CreateRoundRectRgn(left,top,right,bottom,diameter,diameter);
+            if region.is_null(){return false;}
+            if SetWindowRgn(hwnd,region,1)==0{
+                DeleteObject(region);return false;
+            }
+            // Windows owns the region after successful SetWindowRgn.
+            true
+        }
+    }
+}
+
+// Tao already uses this documented frameless WM_NCCALCSIZE contract.
+// Reassert it for this window if a desktop shell alters non-client styling.
+unsafe extern "system" fn main_frame_subclass(
+    hwnd:windows_sys::Win32::Foundation::HWND,msg:u32,wparam:usize,lparam:isize,id:usize,_:usize
+)->isize{
+    use windows_sys::Win32::{Foundation::{POINT,RECT},Graphics::Gdi::ClientToScreen,
+        UI::{Shell::{DefSubclassProc,RemoveWindowSubclass},
+            HiDpi::{GetDpiForWindow,GetSystemMetricsForDpi},
+            WindowsAndMessaging::*}};
+    if msg==WM_NCDESTROY{
+        RemoveWindowSubclass(hwnd,Some(main_frame_subclass),id);
+    }
+    if IsZoomed(hwnd)==0&&IsIconic(hwnd)==0{
+        // Leave maximized/snap work-area handling with Tao/Windows.
+        if msg==WM_NCCALCSIZE{return 0;}
+        // The main window is entirely custom client chrome, including its
+        // resize handles. Do not let an extra restored non-client GDI frame
+        // paint through the translucent canvas.
+        if msg==WM_NCPAINT{return 0;}
+        if msg==WM_NCHITTEST&&GetWindowLongPtrW(hwnd,GWL_STYLE)&WS_THICKFRAME as isize!=0{
+            let(mut outer,mut client)=(std::mem::zeroed::<RECT>(),std::mem::zeroed::<RECT>());
+            let mut origin=POINT{x:0,y:0};
+            if GetWindowRect(hwnd,&mut outer)!=0&&GetClientRect(hwnd,&mut client)!=0&&ClientToScreen(hwnd,&mut origin)!=0{
+                let right=origin.x+client.right-client.left;
+                let bottom=origin.y+client.bottom-client.top;
+                // Usually Tao owns all resize hit testing. Only if a third
+                // party actually inset the client, keep resize handles just
+                // inside the visible client that our region retains.
+                if (origin.x,origin.y,right,bottom)!=(outer.left,outer.top,outer.right,outer.bottom){
+                    let x=(lparam as u16 as i16) as i32;
+                    let y=((lparam>>16) as u16 as i16) as i32;
+                    let dpi=GetDpiForWindow(hwnd).max(96);
+                    let bx=GetSystemMetricsForDpi(SM_CXFRAME,dpi).max(4);
+                    let by=GetSystemMetricsForDpi(SM_CYFRAME,dpi).max(4);
+                    if x>=origin.x&&x<right&&y>=origin.y&&y<bottom{
+                        let (l,r,t,b)=(x-origin.x<bx,right-x<=bx,y-origin.y<by,bottom-y<=by);
+                        let hit=match(l,r,t,b){
+                            (true,_,true,_)=>HTTOPLEFT,(_,true,true,_)=>HTTOPRIGHT,
+                            (true,_,_,true)=>HTBOTTOMLEFT,(_,true,_,true)=>HTBOTTOMRIGHT,
+                            (true,_,_,_)=>HTLEFT,(_,true,_,_)=>HTRIGHT,
+                            (_,_,true,_)=>HTTOP,(_,_,_,true)=>HTBOTTOM,_=>HTCLIENT,
+                        };
+                        if hit!=HTCLIENT{return hit as isize;}
+                    }
+                }
+            }
+        }
+    }
+    DefSubclassProc(hwnd,msg,wparam,lparam)
+}
+
+fn suppress_system_frame(handle:isize){
+    use windows::Win32::Graphics::Dwm::{DWMWA_ALLOW_NCPAINT,DWMWA_BORDER_COLOR,DWMWA_NCRENDERING_POLICY,
+        DWMWA_WINDOW_CORNER_PREFERENCE,DWMNCRP_DISABLED,DWMWCP_DONOTROUND};
+    let none:u32=0xfffffffe;
+    let ncpaint:i32=0;
+    let policy=DWMNCRP_DISABLED;
+    let hwnd=HWND(handle as *mut _);
+    unsafe{
+        // Border color NONE alone only removes the thin system border.
+        // A translucent fully client-owned window can still expose a tinted
+        // non-client resize-frame behind the WebView on some Windows shells.
+        // Disable DWM's non-client rendering for this HWND, not composition
+        // or the independent client HostBackdropBrush. Keep WS_THICKFRAME
+        // and Tao's native hit-testing/maximize behavior intact.
+        let _=DwmSetWindowAttribute(hwnd,DWMWA_NCRENDERING_POLICY,(&raw const policy).cast(),4);
+        let _=DwmSetWindowAttribute(hwnd,DWMWA_ALLOW_NCPAINT,(&raw const ncpaint).cast(),4);
+        let _=DwmSetWindowAttribute(hwnd,DWMWA_BORDER_COLOR,(&raw const none).cast(),4);
+        // Our explicit 26 DIP region is the sole outer corner shape.
+        let corner=DWMWCP_DONOTROUND;
+        let _=DwmSetWindowAttribute(hwnd,DWMWA_WINDOW_CORNER_PREFERENCE,(&raw const corner).cast(),4);
+    }
+}
+
+// The pinned Wry WebView2 container resizes using ASYNCWINDOWPOS. If a
+// desktop shell or DPI transition leaves that *actual child* inset, correct
+// only the verified direct child and its documented controller bounds.
+fn align_main_webview(window:&tauri::WebviewWindow){
+    let Ok(hwnd)=window.hwnd() else{return;};
+    let main=hwnd.0 as isize;
+    let _=window.with_webview(move|webview|{
+        use windows_sys::Win32::{Foundation::{POINT,RECT as SysRect},Graphics::Gdi::ClientToScreen,
+            UI::WindowsAndMessaging::*};
+        use windows::Win32::Foundation::RECT;
+        let parent=main as windows_sys::Win32::Foundation::HWND;
+        let controller=webview.controller();
+        let mut container=HWND::default();
+        unsafe{
+            if IsIconic(parent)!=0||controller.ParentWindow(&mut container).is_err(){return;}
+            let child:windows_sys::Win32::Foundation::HWND=container.0.cast();
+            if child.is_null()||GetParent(child)!=parent||GetWindowLongPtrW(child,GWL_STYLE)&WS_CHILD as isize==0{return;}
+            let(mut client,mut actual)=(std::mem::zeroed::<SysRect>(),std::mem::zeroed::<SysRect>());
+            let mut origin=POINT{x:0,y:0};
+            if GetClientRect(parent,&mut client)==0||GetWindowRect(child,&mut actual)==0||ClientToScreen(parent,&mut origin)==0{return;}
+            let(w,h)=(client.right-client.left,client.bottom-client.top);
+            if w<2||h<2{return;}
+            let inset=(actual.left,actual.top,actual.right,actual.bottom)!=(origin.x,origin.y,origin.x+w,origin.y+h);
+            let mut bounds=RECT::default();
+            let wrong_bounds=controller.Bounds(&mut bounds).is_err()||(bounds.left,bounds.top,bounds.right,bounds.bottom)!=(0,0,w,h);
+            if inset||wrong_bounds{
+                let _=controller.SetBounds(RECT{left:0,top:0,right:w,bottom:h});
+                if inset{
+                    let _=SetWindowPos(child,std::ptr::null_mut(),0,0,w,h,SWP_NOACTIVATE|SWP_NOZORDER);
+                }
+                let _=controller.NotifyParentWindowPositionChanged();
+            }
+        }
+    });
+}
+
+pub fn sync_main_frame(window:&tauri::WebviewWindow,notify:bool) {
+    use tauri::Emitter;
+    let Some(frame)=MainFrame::read(window) else{return;};
+    // Set the cache before SetWindowRgn, which can synchronously deliver
+    // another window-position notification for the same size.
+    let (changed,maximized_changed)=MAIN_FRAME.with(|entry|{
+        let mut stored=entry.borrow_mut();
+        let changed=stored.as_ref()!=Some(&frame);
+        let maximized_changed=stored.is_none_or(|previous|previous.maximized!=frame.maximized||previous.handle!=frame.handle);
+        if changed{*stored=Some(frame);}
+        (changed,maximized_changed)
+    });
+    if changed {
+        if !frame.set_region(){ MAIN_FRAME.with(|entry|{*entry.borrow_mut()=None;}); }
+        WINDOWS.with(|slot|{
+            if let Ok(windows)=slot.try_borrow(){
+                if let Some((handle,backdrop))=windows.get("main"){
+                    if *handle==frame.handle{let _=backdrop.clip_frame(frame);}
+                }
+            }
+        });
+    }
+    if changed||notify{
+        align_main_webview(window);
+        // SetWindowRgn/child bounds updates can repopulate the thin system
+        // border on customized shells; always finish by suppressing it.
+        suppress_system_frame(frame.handle);
+    }
+    if notify||maximized_changed {
+        let _=window.emit("nexora-window-state",frame.maximized);
+    }
+}
+
+pub fn install_main_frame(window:&tauri::WebviewWindow){
+    use windows_sys::Win32::UI::{Shell::SetWindowSubclass,WindowsAndMessaging::{
+        SetWindowPos,SWP_FRAMECHANGED,SWP_NOMOVE,SWP_NOSIZE,SWP_NOACTIVATE,SWP_NOZORDER}};
+    // The config also specifies shadow:false. Apply it at runtime before
+    // showing the WebView and recalculate the native frame.
+    let _=window.set_shadow(false);
+    if let Ok(hwnd)=window.hwnd(){
+        let raw=hwnd.0.cast();
+        unsafe{
+            if SetWindowSubclass(raw,Some(main_frame_subclass),0x4e5801,0)!=0{
+                let _=SetWindowPos(raw,std::ptr::null_mut(),0,0,0,0,
+                    SWP_FRAMECHANGED|SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
+            }
+        }
+    }
+    let owned=window.clone();
+    window.on_window_event(move|event|{
+        if matches!(event,tauri::WindowEvent::Focused(true)){
+            // Some desktop customizers repaint the edge on activation.
+            sync_main_frame(&owned,true);
+        }else if matches!(event,tauri::WindowEvent::Resized(_)|tauri::WindowEvent::ScaleFactorChanged{..}){
+            sync_main_frame(&owned,false);
+        }
+    });
+    sync_main_frame(window,true);
 }
 
 fn blur_curve(strength: u8) -> (f32, f32) {
@@ -123,8 +366,68 @@ fn blur_curve(strength: u8) -> (f32, f32) {
     )
 }
 
+// The host brush can silently return black even after successful API
+// calls. Never give that optional main-window visual the entire backdrop.
+fn visual_opacity(opacity:f32,main:bool)->f32{
+    if main{opacity*0.55}else{opacity}
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag="state",rename_all="kebab-case")]
+pub enum BackdropOutcome{
+    Clear,
+    Active,
+    Fallback{reason:&'static str},
+}
+
+fn server_edition()->bool{
+    use windows_sys::Win32::System::SystemInformation::{GetVersionExW,OSVERSIONINFOEXW};
+    let mut version=unsafe{std::mem::zeroed::<OSVERSIONINFOEXW>()};
+    version.dwOSVersionInfoSize=std::mem::size_of::<OSVERSIONINFOEXW>() as u32;
+    // Real product type: server (3) or domain controller (2).
+    (unsafe{GetVersionExW((&mut version as *mut OSVERSIONINFOEXW).cast())})!=0
+        && matches!(version.wProductType,2|3)
+}
+
+fn remote_session()->bool{
+    use windows_sys::Win32::{System::RemoteDesktop::{
+        WTSQuerySessionInformationW,WTSFreeMemory,WTSClientProtocolType,
+        WTS_CURRENT_SERVER_HANDLE,WTS_CURRENT_SESSION},
+        UI::WindowsAndMessaging::{GetSystemMetrics,SM_REMOTESESSION}};
+    if unsafe{GetSystemMetrics(SM_REMOTESESSION)}!=0{return true;}
+    let mut buffer=std::ptr::null_mut::<u16>();
+    let mut bytes=0u32;
+    let ok=unsafe{WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE,WTS_CURRENT_SESSION,
+        WTSClientProtocolType,&mut buffer,&mut bytes)};
+    let remote=ok!=0&&!buffer.is_null()&&bytes>=2&&matches!(unsafe{*buffer},1|2);
+    if !buffer.is_null(){unsafe{WTSFreeMemory(buffer.cast());}}
+    remote
+}
+
+fn clear_only_reason()->Option<&'static str>{
+    // Explicit NEXORA support policy: real hosted Server pixels returned
+    // opaque black despite API success. Do not claim Windows disables all
+    // effects there; choose usable transparent glass on that product type.
+    if server_edition(){return Some("server-policy");}
+    if remote_session(){return Some("remote-session");}
+    if unsafe{DwmIsCompositionEnabled()}.is_ok_and(|enabled|!enabled.as_bool()){
+        return Some("compositor-disabled");
+    }
+    if UISettings::new().and_then(|settings|settings.AdvancedEffectsEnabled()).is_ok_and(|enabled|!enabled){
+        return Some("policy-disabled");
+    }
+    // GetForCurrentView can be unavailable in Win32. API errors are not
+    // evidence of unsupported hardware; only explicit false qualifies.
+    if let Ok(capabilities)=CompositionCapabilities::GetForCurrentView(){
+        if capabilities.AreEffectsSupported().is_ok_and(|supported|!supported){return Some("effects-unsupported");}
+        if capabilities.AreEffectsFast().is_ok_and(|fast|!fast){return Some("effects-slow");}
+    }
+    None
+}
+
 thread_local! {
     static QUEUE: RefCell<Option<DispatcherQueueController>> = const { RefCell::new(None) };
+    static MAIN_FRAME: RefCell<Option<MainFrame>> = const { RefCell::new(None) };
     static WINDOWS: RefCell<HashMap<String, (isize, Backdrop)>> = RefCell::new(HashMap::new());
 }
 
@@ -141,7 +444,7 @@ fn enable_host_brush(hwnd: HWND, enable: bool) -> windows::core::Result<()> {
 }
 
 impl Backdrop {
-    fn new(hwnd: HWND) -> windows::core::Result<Self> {
+    fn new(hwnd: HWND, main:bool) -> windows::core::Result<Self> {
         if DispatcherQueue::GetForCurrentThread().is_err() {
             let dispatcher = unsafe {
                 CreateDispatcherQueueController(DispatcherQueueOptions {
@@ -168,6 +471,17 @@ impl Backdrop {
         visual.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
         visual.SetIsVisible(false)?;
         visual.SetBrush(&brush)?;
+        // Geometry clips are optional on older Windows. The HWND region
+        // still clips the actual window; never disable ordinary backdrop
+        // support solely because a newer composition API is unavailable.
+        let main_clip=if main {
+            (|| -> windows::core::Result<CompositionRoundedRectangleGeometry> {
+                let shape=compositor.CreateRoundedRectangleGeometry()?;
+                let clip=compositor.CreateGeometricClipWithGeometry(&shape)?;
+                visual.SetClip(&clip)?;
+                Ok(shape)
+            })().ok()
+        }else{None};
         // A non-topmost target composites underneath the windowed WebView2 child.
         let target = unsafe {
             compositor
@@ -180,10 +494,19 @@ impl Backdrop {
             _target: target,
             brush,
             visual,
+            main_clip,
         })
     }
 
-    fn radius(&self, strength: u8) -> windows::core::Result<()> {
+    fn clip_frame(&self,frame:MainFrame)->windows::core::Result<()>{
+        if let Some(shape)=&self.main_clip{
+            shape.SetSize(Vector2{X:frame.client_width as f32,Y:frame.client_height as f32})?;
+            shape.SetCornerRadius(Vector2{X:frame.radius,Y:frame.radius})?;
+        }
+        Ok(())
+    }
+
+    fn radius(&self, strength: u8, main:bool) -> windows::core::Result<()> {
         if strength == 0 {
             self.visual.SetOpacity(0.0)?;
             self.visual.SetIsVisible(false)?;
@@ -195,6 +518,7 @@ impl Backdrop {
         }
         let property = HSTRING::from("Blur.BlurAmount");
         let (radius, opacity) = blur_curve(strength);
+        let opacity=visual_opacity(opacity,main);
         let properties = self.brush.Properties()?;
         properties.InsertScalar(&property, radius)?;
         let mut actual = 0.0;
@@ -213,7 +537,7 @@ impl Backdrop {
 
 #[cfg(test)]
 mod tests {
-    use super::blur_curve;
+    use super::{blur_curve,visual_opacity};
     #[test]
     fn native_blur_starts_gently_and_increases_monotonically() {
         assert_eq!(blur_curve(0), (0.0, 0.0));
@@ -223,12 +547,27 @@ mod tests {
             let (previous_radius, previous_opacity) = blur_curve(strength - 1);
             let (radius, opacity) = blur_curve(strength);
             assert!(radius > previous_radius && opacity >= previous_opacity && opacity <= 1.0);
+            assert!(visual_opacity(opacity,true)<=0.55);
+            assert!(visual_opacity(opacity,true)>=visual_opacity(previous_opacity,true));
+            assert_eq!(visual_opacity(opacity,false),opacity);
         }
     }
 }
 
-pub fn set(window: &tauri::WebviewWindow, strength: u8) -> Result<(), String> {
+fn clear(layer: &mut HashMap<String,(isize,Backdrop)>,label:&str,hwnd:HWND)->Result<(),String>{
+    if let Some((_,backdrop))=layer.remove(label){
+        let _=backdrop.radius(0,label=="main");
+        // Drop the target even if hiding its visual failed.
+        drop(backdrop);
+        enable_host_brush(hwnd,false).map_err(|error|error.to_string())?;
+        if label=="main"{suppress_system_frame(hwnd.0 as isize);}
+    }
+    Ok(())
+}
+
+pub fn set(window: &tauri::WebviewWindow, strength: u8) -> Result<BackdropOutcome, String> {
     let hwnd = HWND(window.hwnd().map_err(|error| error.to_string())?.0.cast());
+    let main_frame=MainFrame::read(window);
     WINDOWS.with(|slot| {
         let mut windows = slot.borrow_mut();
         let label = window.label();
@@ -239,38 +578,45 @@ pub fn set(window: &tauri::WebviewWindow, strength: u8) -> Result<(), String> {
         {
             windows.remove(label);
         }
-        if !windows.contains_key(label) && strength == 0 {
-            return Ok(());
+        if strength==0{
+            clear(&mut windows,label,hwnd)?;
+            return Ok(BackdropOutcome::Clear);
         }
-        if strength==0 {
-            if let Some((_,backdrop))=windows.remove(label){let _=backdrop.radius(0);}
-            return enable_host_brush(hwnd,false).map_err(|error|error.to_string());
-        }
-        // Windows may render a solid host backdrop when its transparency policy is off.
-        // Keep the ordinary transparent window usable instead of drawing that opaque layer.
-        if UISettings::new().and_then(|settings|settings.AdvancedEffectsEnabled()).is_ok_and(|enabled|!enabled){
-            if let Some((_,backdrop))=windows.remove(label){let _=backdrop.radius(0);}
-            let _=enable_host_brush(hwnd,false);
-            return Err("В Windows отключены эффекты прозрачности. Включите их в системных настройках для размытия фона.".into());
+        if let Some(reason)=clear_only_reason(){
+            clear(&mut windows,label,hwnd)?;
+            return Ok(BackdropOutcome::Fallback{reason});
         }
         if !windows.contains_key(label) {
-            enable_host_brush(hwnd, true).map_err(|error| error.to_string())?;
-            match Backdrop::new(hwnd) {
+            if let Err(error)=enable_host_brush(hwnd,true){
+                let _=enable_host_brush(hwnd,false);
+                return Err(error.to_string());
+            }
+            match Backdrop::new(hwnd,label=="main") {
                 Ok(backdrop) => {
                     windows.insert(label.to_owned(), (handle, backdrop));
                 }
                 Err(error) => {
-                    let _ = enable_host_brush(hwnd, false);
+                    enable_host_brush(hwnd,false).map_err(|cleanup|cleanup.to_string())?;
                     return Err(error.to_string());
                 }
             }
         }
         let (_, backdrop) = windows.get(label).expect("initialized backdrop");
-        backdrop.radius(strength).map_err(|error| error.to_string())
+        if let Some(frame)=main_frame{let _=backdrop.clip_frame(frame);}
+        let result=backdrop.radius(strength,label=="main");
+        if let Err(error)=result{
+            clear(&mut windows,label,hwnd)?;
+            return Err(error.to_string());
+        }
+        // Activating the host backdrop changes DWM attributes. Reassert
+        // our client-only frame afterwards so there is no tinted system rim.
+        if label=="main"{suppress_system_frame(handle);}
+        Ok(BackdropOutcome::Active)
     })
 }
 
 pub fn remove(label: &str) {
+    if label=="main"{MAIN_FRAME.with(|entry|{*entry.borrow_mut()=None;});}
     WINDOWS.with(|slot| {
         slot.borrow_mut().remove(label);
     });
