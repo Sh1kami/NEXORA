@@ -34,9 +34,21 @@ FIXTURE_PREFS = {"theme":"lagoon", "interface_mode":"advanced", "optical":"minim
                  "glass_opacity":65, "glass_blur":80, "glass_glow":False, "visual_fx":False}
 
 
-def verified_standalone(source):
+def verified_standalone(source, qa_artifact_proof=None):
     path = source.resolve(strict=True)
-    pin = json.loads((ROOT / "packaging/vexora-pin.json").read_text(encoding="utf-8"))
+    if qa_artifact_proof is not None:
+        assert os.environ.get("GITHUB_REF") == "refs/heads/preview/marketplace-sidecar-native-qa"
+        pin = json.loads(qa_artifact_proof.resolve(strict=True).read_text(encoding="utf-8"))
+        assert pin.get("artifact_source") == "github-actions-preview" and pin.get("verified_artifact") is True
+        assert pin.get("nexora_source") == os.environ.get("GITHUB_SHA")
+        assert pin.get("artifact_id") == 17849922836 and pin.get("workflow_run_id") == 51788388690
+        assert pin.get("source_commit") == "1815e1df34893a5a94ae45d4a1aa2738e7202fa7"
+        assert pin.get("source_tree") == "01dfbc76889ba610f43999e2c3156781da18889f"
+        assert pin.get("size_bytes") == 52476423 and pin.get("sha256") == "e532de9a242d2eb2bc343bffcc68577f43f0ca6aa20871e18feedbdd1452a432"
+        assert pin.get("zip_sha256") == "1bd431a7da49ec7000c43847e373b1651e4c0d918b97009d7af937cea2d046e8"
+        assert pin.get("release_published") is False and pin.get("physical_game_validation") is False
+    else:
+        pin = json.loads((ROOT / "packaging/vexora-pin.json").read_text(encoding="utf-8"))
     assert path.name == ARTIFACT_NAME and path.is_file() and not source.is_symlink()
     assert path.stat().st_size == pin["size_bytes"], "Standalone artifact size differs from release pin"
     with path.open("rb") as stream:
@@ -572,10 +584,13 @@ def main():
     parser.add_argument("--unbundled", action="store_true")
     parser.add_argument("--private-desktop", action="store_true", help="Diagnostic: reproduce startup on a private Win32 desktop")
     parser.add_argument("--standalone", type=Path, help="Exact SHA-pinned RC4+ portable VEXORA EXE")
+    parser.add_argument("--qa-artifact-proof", type=Path, help="Only isolated marketplace preview QA provenance")
     args = parser.parse_args()
     if args.unbundled and args.standalone:
         parser.error("--standalone requires a bundled NEXORA candidate")
-    standalone_source = verified_standalone(args.standalone) if args.standalone else None
+    if args.qa_artifact_proof and (not args.standalone or os.environ.get("GITHUB_REF") != "refs/heads/preview/marketplace-sidecar-native-qa"):
+        parser.error("Artifact proof is only available to the isolated QA branch with standalone fixture")
+    standalone_source = verified_standalone(args.standalone, args.qa_artifact_proof) if args.standalone else None
     candidate = args.nexora_exe.resolve(strict=True)
     report_path = args.report.resolve()
     report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -732,7 +747,7 @@ def main():
             standalone_dir.mkdir()
             standalone_exe = standalone_dir / ARTIFACT_NAME
             shutil.copy2(standalone_source, standalone_exe)
-            verified_standalone(standalone_exe)
+            verified_standalone(standalone_exe, args.qa_artifact_proof)
             vexora_database.parent.mkdir(exist_ok=False)
             # Disposable fixture preferences only: close the GUI rather than
             # hiding in the tray. No standalone app settings on the real PC.
