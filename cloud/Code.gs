@@ -1521,17 +1521,125 @@ function publicTotals_(changes, since) {
   return result;
 }
 
-// Run separately when configuring private image storage for this deployment.
+// Private image storage is deployment-owned, not per NEXORA user. No
+// request path or initializer creates Drive folders. The deployment owner
+// provisions one private child under their existing NEXORA parent, binds
+// its ID explicitly, and can recover an old binding from the media index.
+const IMAGE_STORAGE_MARKER_PREFIX = 'NEXORA image storage v1:';
+
+function imageStorageMarker_(databaseId) {
+  return IMAGE_STORAGE_MARKER_PREFIX + digest_('NEXORA image storage v1:' + databaseId);
+}
+
+// Read-only setup diagnostic for the owner in the Apps Script editor. Set
+// the chosen private folder's description to this exact value only when
+// creating a new empty storage location. Different QA DBs have different
+// markers, so a copied candidate property cannot bind a production folder.
+function imageStorageBindingLabel() {
+  const databaseId = PropertiesService.getScriptProperties().getProperty('DATABASE_ID');
+  if (!databaseId) throw new Error('Сначала запустите initialize.');
+  const marker = imageStorageMarker_(databaseId);
+  console.log(marker);
+  return marker;
+}
+
+function privateImageFolder_(id, marker, requireMarker) {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(id)) {
+    throw new Error('Некорректный ID папки изображений.');
+  }
+  const root = DriveApp.getRootFolder();
+  const folder = DriveApp.getFolderById(id);
+  // Root owner is the executing Drive account (no extra OAuth identity
+  // scope). Do not silently adopt the root, Shared Drive or shared folder.
+  const rootOwner = root.getOwner();
+  const owner = folder.getOwner();
+  const expected = rootOwner && rootOwner.getEmail();
+  const actual = owner && owner.getEmail();
+  if (id === root.getId() || folder.isTrashed() || !expected ||
+      !actual || actual.toLowerCase() !== expected.toLowerCase() ||
+      folder.getSharingAccess() !== DriveApp.Access.PRIVATE ||
+      folder.getViewers().length || folder.getEditors().some(user => {
+        const email = user.getEmail();
+        return !email || email.toLowerCase() !== expected.toLowerCase();
+      })) {
+    throw new Error('Выберите свою закрытую папку NEXORA без общего доступа.');
+  }
+  const description = folder.getDescription() || '';
+  if ((description.startsWith(IMAGE_STORAGE_MARKER_PREFIX) && description !== marker) ||
+      (requireMarker && description !== marker)) {
+    throw new Error('Папка относится к другой базе NEXORA или не подтверждена. Проверьте imageStorageBindingLabel.');
+  }
+  return folder;
+}
+
+function legacyImageFolder_(databaseId) {
+  const images = SpreadsheetApp.openById(databaseId).getSheetByName('Images');
+  if (!images) throw new Error('Сначала запустите initialize.');
+  const records = rows_(images, 4);
+  // An unknown/huge or interrupted migration must not trigger creation.
+  // The existing configured ID/owner's backup remains authoritative.
+  if (records.length > 2000) {
+    throw new Error('Слишком много старых записей. Восстановите прежний IMAGE_FOLDER_ID из настроек развёртывания.');
+  }
+  let id = null;
+  for (const record of records) {
+    if (!UUID.test(record[0] || '') || !UUID.test(record[1] || '') ||
+        typeof record[2] !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(record[2])) {
+      throw new Error('Некорректная запись изображения. Папка не изменена.');
+    }
+    const file = DriveApp.getFileById(record[2]);
+    if (!file || file.isTrashed() || file.getName() !== record[0] + '-' + record[1] + '.jpg') {
+      throw new Error('Старое изображение недоступно или не подтверждено. Папка не изменена.');
+    }
+    const parents = file.getParents();
+    if (!parents.hasNext()) throw new Error('У старого изображения нет папки. Папка не изменена.');
+    const parent = parents.next().getId();
+    if (parents.hasNext() || (id !== null && id !== parent)) {
+      throw new Error('Найдены разные старые папки NEXORA. Восстановите исходный IMAGE_FOLDER_ID вручную; файлы не перемещены.');
+    }
+    id = parent;
+  }
+  return id;
+}
+
+// Run separately in the Apps Script editor as deployment owner. Existing
+// explicit IDs are authoritative; no name-based Drive searching, creation,
+// sharing, relocation or deletion occurs even if initialization is retried.
 function initializeImageStorage() {
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
     const properties = PropertiesService.getScriptProperties();
-    if (!properties.getProperty('DATABASE_ID')) throw new Error('Сначала запустите initialize.');
-    if (properties.getProperty('IMAGE_FOLDER_ID')) return;
-    const folder = DriveApp.createFolder('NEXORA private images');
-    folder.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
-    properties.setProperty('IMAGE_FOLDER_ID', folder.getId());
+    const databaseId = properties.getProperty('DATABASE_ID');
+    if (!databaseId) throw new Error('Сначала запустите initialize.');
+    const marker = imageStorageMarker_(databaseId);
+    const previousBinding = properties.getProperty('NEXORA_IMAGE_STORAGE_DB');
+    if (previousBinding && previousBinding !== marker) {
+      throw new Error('Хранилище изображений привязано к другой базе NEXORA. Проверьте настройки QA.');
+    }
+    const configured = properties.getProperty('IMAGE_FOLDER_ID');
+    const candidate = properties.getProperty('NEXORA_IMAGE_FOLDER_CANDIDATE_ID');
+    if (configured) {
+      if (candidate && candidate !== configured) {
+        throw new Error('IMAGE_FOLDER_ID уже установлен. Автоматическая смена папки запрещена.');
+      }
+      privateImageFolder_(configured, marker, false);
+      properties.setProperties({IMAGE_FOLDER_ID: configured, NEXORA_IMAGE_STORAGE_DB: marker});
+      return;
+    }
+    const legacy = legacyImageFolder_(databaseId);
+    if (legacy && candidate && legacy !== candidate) {
+      throw new Error('Выбранная папка не совпадает с папкой старых изображений. Файлы не перемещены.');
+    }
+    const id = legacy || candidate;
+    if (!id) {
+      throw new Error('Укажите ID одной своей закрытой папки в NEXORA_IMAGE_FOLDER_CANDIDATE_ID и её описание из imageStorageBindingLabel. Новая папка автоматически не создаётся.');
+    }
+    // Legacy rows prove the previously used parent; a new/empty database
+    // requires the owner to mark its candidate explicitly. Never change
+    // folder description or access from this initializer.
+    privateImageFolder_(id, marker, !legacy);
+    properties.setProperties({IMAGE_FOLDER_ID: id, NEXORA_IMAGE_STORAGE_DB: marker});
   } finally {
     lock.releaseLock();
   }

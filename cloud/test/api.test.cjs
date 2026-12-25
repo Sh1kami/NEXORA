@@ -10,8 +10,18 @@ function fixture(options = {}) {
   const files = new Map();
   const cache = new Map();
   let scriptLocked=false;
+  const ownerUser={getEmail:()=>options.folderOwner||'owner@example.invalid'};
+  const rootUser={getEmail:()=> 'owner@example.invalid'};
+  const rootFolder={getId:()=> 'mock-root',getOwner:()=>rootUser};
   const folder = {
-    setSharing() {}, getId: () => 'test-drive-folder',
+    description:'',
+    getId: () => 'test-drive-folder',
+    getOwner:()=>ownerUser,
+    isTrashed:()=>Boolean(options.folderTrashed),
+    getSharingAccess:()=>options.folderPublic?'public':'private',
+    getViewers:()=>options.folderViewer?[{getEmail:()=> 'viewer@example.invalid'}]:[],
+    getEditors:()=>options.folderEditor?[{getEmail:()=> 'editor@example.invalid'}]:[],
+    getDescription(){return this.description;},
     getFilesByName(name) {
       const file = [...files.values()].find(value => value.name === name && !value.isTrashed());
       return { hasNext: () => Boolean(file), next: () => file };
@@ -24,7 +34,8 @@ function fixture(options = {}) {
       const id = randomUUID();
       let trashed = false;
       const file = { name: blob.name, getId: () => id, getName: () => blob.name, getBlob: () => blob,
-        isTrashed: () => trashed, setTrashed: value => { trashed = value; } };
+        isTrashed: () => trashed, setTrashed: value => { trashed = value; },
+        getParents(){const parents=[folder];return {hasNext:()=>parents.length>0,next:()=>parents.shift()};} };
       files.set(id, file);
       return file;
     }
@@ -94,15 +105,19 @@ function fixture(options = {}) {
       })};
     }},
     ScriptApp:{getOAuthToken:()=>'fixture-token'},
-    DriveApp: { createFolder: () => folder, getFolderById: () => folder,
+    DriveApp: {
+      createFolder: () => {throw new Error('Automatic folder creation is forbidden');},
+      getRootFolder:()=>rootFolder,
+      getFolderById: id => {if(id!==folder.getId())throw new Error('unknown folder');return folder;},
       getFileById: id => files.get(id), Access: { PRIVATE: 'private' }, Permission: { NONE: 'none' } },
     PropertiesService: {
       getScriptProperties: () => ({
         getProperty: name => properties.get(name),
-        setProperty: (name, value) => properties.set(name, value)
+        setProperty: (name, value) => properties.set(name, value),
+        setProperties: values => Object.entries(values).forEach(([name,value])=>properties.set(name,value))
       })
     },
-    LockService: { getScriptLock: () => ({tryLock(){if(options.locked||scriptLocked)return false;scriptLocked=true;return true;},waitLock(){scriptLocked=true;},releaseLock(){scriptLocked=false;}}) },
+    LockService: { getScriptLock: () => ({tryLock(){if(options.locked||scriptLocked)return false;scriptLocked=true;return true;},waitLock(){if(options.imageStorageLocked||scriptLocked)throw new Error('storage lock busy');scriptLocked=true;},releaseLock(){scriptLocked=false;}}) },
     Utilities: {
       getUuid: randomUUID,
       DigestAlgorithm: { SHA_256: 'sha256' },
@@ -122,7 +137,13 @@ function fixture(options = {}) {
   });
   vm.runInContext(readFileSync(require('node:path').join(__dirname, '../Code.gs'), 'utf8'), context);
   context.initialize();
-  context.initializeImageStorage();
+  // Explicit fixture provisioning (the real owner creates/selects one
+  // private folder, never the app). No folder creation by initialization.
+  folder.description=context.imageStorageMarker_(spreadsheet.getId());
+  if(!options.unboundImageStorage){
+    properties.set('NEXORA_IMAGE_FOLDER_CANDIDATE_ID',folder.getId());
+    context.initializeImageStorage();
+  }
   function call(action, fields) {
     return JSON.parse(context.doPost({ postData: { contents: JSON.stringify({ action, version: 1, ...fields }) } }));
   }
@@ -130,6 +151,7 @@ function fixture(options = {}) {
   call.files = files;
   call.properties = properties;
   call.cache = cache;
+  call.folder = folder;
   return call;
 }
 
@@ -182,6 +204,75 @@ test('health reports database and image initialization without exposing identifi
   assert.equal(down.initialized,false);
   assert.equal(down.ai_profile_grants,false);
   assert.equal(call('authenticate',alice).error,'not_initialized');
+});
+
+test('private image storage never creates folders; explicit binding is isolated, locked, and repeatable',()=>{
+  const options={unboundImageStorage:true};
+  const call=fixture(options), ctx=call.context, props=call.properties;
+  const bind=()=>ctx.initializeImageStorage();
+  assert.throws(bind,/NEXORA_IMAGE_FOLDER_CANDIDATE_ID/);
+  assert.ok(!props.has('IMAGE_FOLDER_ID'));
+  assert.ok(call('register',alice).ok);
+  assert.equal(call('image_put',{...alice,id:randomUUID(),data:'/9j/2Q=='}).error,'image_storage_not_initialized');
+  assert.ok(!props.has('IMAGE_FOLDER_ID'));
+  props.set('NEXORA_IMAGE_FOLDER_CANDIDATE_ID',call.folder.getId());
+  const original=call.folder.description;
+  call.folder.description=ctx.imageStorageMarker_('different-qa-db');
+  assert.throws(bind,/другой базе/);
+  assert.ok(!props.has('IMAGE_FOLDER_ID'));
+  call.folder.description=original;
+  for(const flag of ['folderPublic','folderViewer','folderEditor','folderTrashed']){
+    options[flag]=true;
+    assert.throws(bind,/закрытую папку/);
+    assert.ok(!props.has('IMAGE_FOLDER_ID'));
+    options[flag]=false;
+  }
+  options.folderOwner='other@example.invalid';
+  assert.throws(bind,/закрытую папку/);
+  options.folderOwner=undefined;
+  options.imageStorageLocked=true;
+  assert.throws(bind,/storage lock busy/);
+  assert.ok(!props.has('IMAGE_FOLDER_ID'));
+  options.imageStorageLocked=false;
+  bind();bind();bind();
+  assert.equal(props.get('IMAGE_FOLDER_ID'),call.folder.getId());
+  assert.equal(props.get('NEXORA_IMAGE_STORAGE_DB'),original);
+  assert.equal(call.folder.description,original);
+  // Simulated cloned properties into a different database cannot change
+  // the original deployment's binding, even with the original candidate.
+  props.set('DATABASE_ID','different-qa-db');
+  assert.throws(bind,/другой базе/);
+  assert.equal(props.get('IMAGE_FOLDER_ID'),call.folder.getId());
+});
+
+test('missing legacy image-folder ID recovers unique indexed parent but rejects ambiguous migration',()=>{
+  const call=fixture(), ctx=call.context, props=call.properties;
+  assert.ok(call('register',alice).ok);
+  const id=randomUUID(), id2=randomUUID(), data='/9j/2Q==';
+  assert.ok(call('image_put',{...alice,id,data}).ok);
+  assert.ok(call('image_put',{...alice,id:id2,data}).ok);
+  const oldIds=[...call.files.keys()];
+  call.folder.description=''; // old deployments predate the DB marker
+  for(const key of ['IMAGE_FOLDER_ID','NEXORA_IMAGE_STORAGE_DB','NEXORA_IMAGE_FOLDER_CANDIDATE_ID'])props.delete(key);
+  ctx.initializeImageStorage();
+  assert.equal(props.get('IMAGE_FOLDER_ID'),call.folder.getId());
+  assert.deepEqual([...call.files.keys()],oldIds);
+  assert.equal(call('image_get',{...alice,id}).data,data);
+  for(const key of ['IMAGE_FOLDER_ID','NEXORA_IMAGE_STORAGE_DB'])props.delete(key);
+  const file=call.files.get(oldIds[1]), parentReader=file.getParents;
+  file.getParents=()=>{const parents=[{getId:()=> 'different-legacy-parent'}];return {hasNext:()=>parents.length>0,next:()=>parents.shift()};};
+  assert.throws(()=>ctx.initializeImageStorage(),/разные старые папки/);
+  assert.ok(!props.has('IMAGE_FOLDER_ID'));
+  assert.deepEqual([...call.files.keys()],oldIds);
+  file.getParents=parentReader;
+  props.set('NEXORA_IMAGE_FOLDER_CANDIDATE_ID','wrong-candidate');
+  assert.throws(()=>ctx.initializeImageStorage(),/не совпадает/);
+  assert.ok(!props.has('IMAGE_FOLDER_ID'));
+  props.delete('NEXORA_IMAGE_FOLDER_CANDIDATE_ID');
+  ctx.initializeImageStorage();
+  assert.equal(props.get('IMAGE_FOLDER_ID'),call.folder.getId());
+  assert.deepEqual([...call.files.keys()],oldIds);
+  assert.equal(call('image_get',{...alice,id:id2}).data,data);
 });
 
 test('AI grants require a real profile, expire, and bind the exact request digest', () => {

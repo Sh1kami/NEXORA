@@ -483,11 +483,96 @@ fn verified_finance_batches(key:&[u8;32],name:&str,revision:u64,bytes:&[u8])->Re
     Ok(batches)
 }
 
+// Drive names are not unique. A generated ID makes retries of a single
+// creation idempotent (Google returns 409 when that ID already exists).
+// It does not establish a cross-device unique-name lock. Never regenerate
+// a fresh ID inside the retry or delete another device's existing archive.
+enum DriveCreateReply {
+    Created(Value),
+    Conflict,
+    Retry,
+}
+
+fn retry_drive_create(id:&str,mut create:impl FnMut(&str)->Result<DriveCreateReply>,
+    mut read_metadata:impl FnMut(&str)->Result<Value>) -> Result<Value> {
+    for _ in 0..2 {
+        let metadata=match create(id)? {
+            DriveCreateReply::Created(metadata)=>metadata,
+            DriveCreateReply::Conflict=>read_metadata(id)?,
+            DriveCreateReply::Retry=>continue,
+        };
+        if drive_file_id(&metadata)?!=id {
+            return Err("Google Drive вернул другой идентификатор новой копии".into());
+        }
+        return Ok(metadata);
+    }
+    // The last request could have reached Drive despite its failed reply.
+    // Read the very same ID; never issue another create with a new ID.
+    let metadata=read_metadata(id)?;
+    if drive_file_id(&metadata)?!=id {
+        return Err("Google Drive вернул другой идентификатор новой копии".into());
+    }
+    Ok(metadata)
+}
+
+fn reusable_finance_revision(current:u64,revision:u64,saved:&[u8],expected:&[u8])->Result<bool> {
+    if current>revision {
+        return Err("На Google Drive журнал новее полученных данных. Повторите синхронизацию.".into());
+    }
+    let identical=saved==expected;
+    if current==revision&&!identical {
+        return Err("Журнал той же ревизии Google Drive не совпадает. Копия не изменена.".into());
+    }
+    // Global sync cursors also advance for unrelated owners. Reuse the
+    // exact already-verified archive when the owner's finance bytes match.
+    Ok(identical)
+}
+
 struct Drive<'a> {
     client: &'a Client,
     token: &'a str,
 }
 impl Drive<'_> {
+    fn generated_appdata_id(&self)->Result<String> {
+        let response=self.client.get(format!("{DRIVE}/generateIds")).bearer_auth(self.token)
+            .query(&[("count","1"),("space","appDataFolder"),("type","files")])
+            .send().and_then(Response::error_for_status)
+            .map_err(|_|"Google Drive не выдал идентификатор новой копии")?;
+        let value:Value=serde_json::from_slice(&limited(response,LIMIT)?).map_err(err)?;
+        let ids=value["ids"].as_array().filter(|ids|ids.len()==1)
+            .ok_or("Google Drive не подтвердил идентификатор новой копии")?;
+        Ok(drive_file_id(&json!({"id":ids[0]}))?.to_owned())
+    }
+
+    fn created_metadata(&self,id:&str)->Result<Value> {
+        let response=self.client.get(format!("{DRIVE}/{id}")).bearer_auth(self.token)
+            .query(&[("fields","id,name,appProperties,spaces,trashed")])
+            .send().and_then(Response::error_for_status)
+            .map_err(|_|"Google Drive не подтвердил создание копии. Повторите синхронизацию позже.")?;
+        let value:Value=serde_json::from_slice(&limited(response,LIMIT)?).map_err(err)?;
+        if value["trashed"].as_bool()!=Some(false) ||
+            !value["spaces"].as_array().is_some_and(|spaces|spaces.iter().any(|space|space.as_str()==Some("appDataFolder"))) {
+            return Err("Google Drive вернул копию вне хранилища NEXORA".into());
+        }
+        Ok(value)
+    }
+
+    fn create_retry(&self,id:&str,boundary:&str,body:&[u8])->Result<Value> {
+        retry_drive_create(id,|_same_id|{
+            let response=self.client.post(UPLOAD)
+                .query(&[("uploadType","multipart"),("fields","id,name,appProperties")])
+                .header(reqwest::header::CONTENT_TYPE,format!("multipart/related; boundary={boundary}"))
+                .bearer_auth(self.token).body(body.to_vec()).send();
+            let response=match response {Ok(value)=>value,Err(_)=>return Ok(DriveCreateReply::Retry)};
+            if response.status()==reqwest::StatusCode::CONFLICT {return Ok(DriveCreateReply::Conflict);}
+            if response.status().is_server_error() {return Ok(DriveCreateReply::Retry);}
+            let response=response.error_for_status().map_err(|_|"Не удалось сохранить копию в Google Drive")?;
+            let metadata=serde_json::from_slice(&limited(response,LIMIT)?)
+                .map_err(|_|"Google Drive не подтвердил метаданные новой копии")?;
+            Ok(DriveCreateReply::Created(metadata))
+        },|same_id|self.created_metadata(same_id))
+    }
+
     fn delete_profile_files(&self, owner: Uuid) -> Result<()> {
         let owner = owner.to_string();
         let prefix = format!("nexora-finances-v1-{owner}-");
@@ -544,19 +629,32 @@ impl Drive<'_> {
         limited(response,FINANCE_LIMIT)
     }
 
-    fn upload_finances(&self,prefix:&str,name:&str,bytes:Vec<u8>)->Result<()> {
+    fn upload_finances(&self,prefix:&str,name:&str,revision:u64,key:&[u8;32],
+        data:&[u8],bytes:Vec<u8>)->Result<Option<u64>> {
         let expected:[u8;32]=Sha256::digest(&bytes).into();
         let boundary=format!("nexora-{}",Uuid::new_v4());
-        let metadata=json!({"name":name,"parents":["appDataFolder"],"mimeType":"application/octet-stream"});
+        let id=self.generated_appdata_id()?;
+        // The ID allocation is another round trip. Recheck the latest copy
+        // before creating so a now-visible concurrent archive is reused.
+        if let Some(current)=self.reusable_finances(prefix,key,revision,data)?{return Ok(Some(current));}
+        let metadata=json!({"id":id,"name":name,"parents":["appDataFolder"],"mimeType":"application/octet-stream"});
         let mut body=format!("--{boundary}\r\nContent-Type: application/json\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
         body.extend(bytes);
         body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());
-        let response=self.client.post(UPLOAD).query(&[("uploadType","multipart"),("fields","id,name")]).bearer_auth(self.token)
-            .header(reqwest::header::CONTENT_TYPE,format!("multipart/related; boundary={boundary}"))
-            .body(body).send().and_then(Response::error_for_status).map_err(|_|"Не удалось сохранить журнал финансов")?;
-        let metadata:Value=serde_json::from_slice(&limited(response,LIMIT)?).map_err(|_|"Google Drive не подтвердил метаданные журнала")?;
+        let metadata=self.create_retry(&id,&boundary,&body)?;
         verify_finance_upload(name,expected,&metadata,|id|self.download_finances(id),||self.latest_finances(prefix),
-            |attempt|std::thread::sleep(Duration::from_millis(500*(attempt as u64+1))))
+            |attempt|std::thread::sleep(Duration::from_millis(500*(attempt as u64+1))))?;
+        Ok(None)
+    }
+
+    fn reusable_finances(&self,prefix:&str,key:&[u8;32],revision:u64,data:&[u8])->Result<Option<u64>> {
+        let Some((id,name,current))=self.latest_finances(prefix)? else{return Ok(None);};
+        if current>revision {
+            return Err("На Google Drive журнал новее полученных данных. Повторите синхронизацию.".into());
+        }
+        let saved=verified_finance_batches(key,&name,current,&self.download_finances(&id)?)?;
+        let saved=Zeroizing::new(serde_json::to_vec(&saved).map_err(err)?);
+        Ok(reusable_finance_revision(current,revision,&saved,data)?.then_some(current))
     }
 
     fn list_page(&self,filter:&str,order:&str,page:&str,deadline:Instant)->Result<Value> {
@@ -592,38 +690,43 @@ impl Drive<'_> {
     fn write(&self, recovery: &Recovery) -> Result<()> {
         let content = Zeroizing::new(serde_json::to_string(recovery).map_err(err)?);
         if content.len() as u64>LIMIT {return Err("Копия профиля превышает допустимый размер. Копии не изменены.".into());}
-        let current = self.file()?;
+        let mut current = self.file()?;
+        // A second device may have created its first copy while we requested
+        // the generated ID. Recheck fully before the create; only the same
+        // bucket/owner is accepted. Drive has no globally unique file names.
+        let generated=if current.is_none(){
+            let id=self.generated_appdata_id()?;
+            current=self.file()?;
+            Some(id)
+        }else{None};
         if let Some(id) = current.as_deref() {
             let previous = self.read(id)?;
             if previous.owner != recovery.owner {
                 return Err("Google Drive уже связан с другим профилем NEXORA".into());
             }
+            // Identical already-discoverable recovery material needs no
+            // extra Drive revision. Legacy owner-less metadata remains
+            // readable; actual body ownership was checked above.
+            if previous.code==recovery.code&&previous.data==recovery.data {return Ok(());}
         }
-        let response = {
-            let boundary = format!("nexora-{}", Uuid::new_v4());
-            let mut metadata = json!({"name":FILE,"mimeType":"application/json","appProperties":{"owner":recovery.owner.to_string()}});
-            let request = if let Some(id) = current.as_deref() {
-                self.client.patch(format!("{UPLOAD}/{id}"))
-            } else {
-                metadata["parents"] = json!(["appDataFolder"]);
-                self.client.post(UPLOAD)
-            };
-            let body = Zeroizing::new(format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/json\r\n\r\n{content}\r\n--{boundary}--\r\n",content=content.as_str()));
-            request
-                .query(&[("uploadType", "multipart"),("fields","id,name,appProperties")])
-                .header(
-                    reqwest::header::CONTENT_TYPE,
-                    format!("multipart/related; boundary={boundary}"),
-                )
-                .bearer_auth(self.token)
-                .body(body.to_string())
-                .send()
-        };
-        let response=response.and_then(Response::error_for_status)
-            .map_err(|_| "Не удалось сохранить копию в Google Drive")?;
-        let metadata:Value=serde_json::from_slice(&limited(response,LIMIT)?)
-            .map_err(|_|"Google Drive не подтвердил метаданные новой копии")?;
-        verify_recovery_upload(recovery,&metadata,current.as_deref(),|id|self.read(id),||self.file(),
+        let id=current.as_deref().or(generated.as_deref()).ok_or("Google Drive не выдал идентификатор новой копии")?;
+        let boundary = format!("nexora-{}", Uuid::new_v4());
+        let mut metadata = json!({"name":FILE,"mimeType":"application/json","appProperties":{"owner":recovery.owner.to_string()}});
+        if current.is_none(){
+            metadata["id"]=json!(id);
+            metadata["parents"]=json!(["appDataFolder"]);
+        }
+        let body = Zeroizing::new(format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{content}\r\n--{boundary}--\r\n",content=content.as_str()));
+        let metadata=if current.is_some(){
+            let response=self.client.patch(format!("{UPLOAD}/{id}"))
+                .query(&[("uploadType","multipart"),("fields","id,name,appProperties")])
+                .header(reqwest::header::CONTENT_TYPE,format!("multipart/related; boundary={boundary}"))
+                .bearer_auth(self.token).body(body.to_string()).send()
+                .and_then(Response::error_for_status).map_err(|_|"Не удалось сохранить копию в Google Drive")?;
+            serde_json::from_slice(&limited(response,LIMIT)?)
+                .map_err(|_|"Google Drive не подтвердил метаданные новой копии")?
+        }else{self.create_retry(id,&boundary,body.as_bytes())?};
+        verify_recovery_upload(recovery,&metadata,Some(id),|id|self.read(id),||self.file(),
             |attempt|std::thread::sleep(Duration::from_millis(500*(attempt as u64+1))))
     }
 }
@@ -748,7 +851,6 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
         if matches!(name.as_str(),"publish-finances"|"pull-finances") {
             let (owner,key)=ledger.drive_finance_key().map_err(err)?;
             let prefix=finance_prefix(owner,&key);
-            let latest=drive.latest_finances(&prefix)?;
             if name=="publish-finances" {
                 let (revision,batches)=ledger.capture_drive_finances(100).map_err(err)?;
                 // revision is a global log cursor, not necessarily a change
@@ -757,20 +859,18 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
                 let finance_revision=batches.last().map_or(0,|batch|batch.revision);
                 let data=Zeroizing::new(serde_json::to_vec(&batches).map_err(err)?);
                 if data.len() as u64 > FINANCE_LIMIT-40 {return Err("Журнал превышает 8 МБ. Копия не изменена".into());}
-                if let Some((id,name,current))=latest {
-                    if current>revision {return Err("На Google Drive журнал новее полученных данных. Повторите синхронизацию.".into());}
-                    if current==revision {
-                        let saved=verified_finance_batches(&key,&name,current,&drive.download_finances(&id)?)?;
-                        let saved=Zeroizing::new(serde_json::to_vec(&saved).map_err(err)?);
-                        if saved.as_slice()!=data.as_slice(){return Err("Журнал той же ревизии Google Drive не совпадает. Копия не изменена.".into());}
-                        return Ok(json!({"revision":revision,"finance_revision":finance_revision,"unchanged":true,"verified":true}));
-                    }
+                // Discover after the full cloud capture, not before it:
+                // another device may already have backed up these bytes.
+                if let Some(current)=drive.reusable_finances(&prefix,&key,revision,&data)? {
+                    return Ok(json!({"revision":current,"finance_revision":finance_revision,"unchanged":true,"verified":true}));
                 }
                 let name=format!("{prefix}{revision:020}");
-                drive.upload_finances(&prefix,&name,finance_box(&key,&name,&data)?)?;
+                if let Some(current)=drive.upload_finances(&prefix,&name,revision,&key,&data,finance_box(&key,&name,&data)?)? {
+                    return Ok(json!({"revision":current,"finance_revision":finance_revision,"unchanged":true,"verified":true}));
+                }
                 return Ok(json!({"revision":revision,"finance_revision":finance_revision,"verified":true}));
             }
-            let (id,name,revision)=latest.ok_or("Для этого профиля нет журнала финансов на Google Drive")?;
+            let (id,name,revision)=drive.latest_finances(&prefix)?.ok_or("Для этого профиля нет журнала финансов на Google Drive")?;
             let batches=verified_finance_batches(&key,&name,revision,&drive.download_finances(&id)?)?;
             let applied=ledger.apply_drive_finances(owner,&batches).map_err(err)?;
             use tauri::Emitter;
@@ -915,6 +1015,35 @@ mod verified_drive_tests {
         json!({"id":id,"name":FILE,"appProperties":{"owner":owner.to_string()}})
     }
     fn recovery(owner:Uuid)->Recovery { Recovery{owner,code:"fixture-code".into(),data:"fixture-data".into()} }
+
+    #[test]
+    fn retries_reuse_exact_preallocated_id_after_lost_create_response() {
+        let mut attempts=0;
+        let mut ids=Vec::new();
+        let metadata=retry_drive_create("one_id",|id|{
+            ids.push(id.to_owned()); attempts+=1;
+            Ok(if attempts==1 {DriveCreateReply::Retry}else {DriveCreateReply::Conflict})
+        },|id|Ok(json!({"id":id,"name":FILE}))).unwrap();
+        assert_eq!(ids,["one_id","one_id"]);
+        assert_eq!(metadata["id"],"one_id");
+        assert!(retry_drive_create("one_id",|_|Ok(DriveCreateReply::Conflict),
+            |_|Ok(json!({"id":"foreign_id"}))).is_err());
+        assert!(retry_drive_create("one_id",|_|Ok(DriveCreateReply::Created(json!({"id":"foreign_id"}))),
+            |_|panic!("wrong acknowledgement must fail")).is_err());
+        let mut retries=0;
+        assert!(retry_drive_create("one_id",|_|{retries+=1;Ok(DriveCreateReply::Retry)},
+            |_|Err("copy unconfirmed".into())).is_err());
+        assert_eq!(retries,2);
+    }
+
+    #[test]
+    fn global_cursor_change_without_new_personal_finance_bytes_reuses_verified_file() {
+        assert!(reusable_finance_revision(17,17,b"same",b"same").unwrap());
+        assert!(reusable_finance_revision(17,99,b"same",b"same").unwrap());
+        assert!(!reusable_finance_revision(17,99,b"old",b"new").unwrap());
+        assert!(reusable_finance_revision(17,17,b"old",b"new").is_err());
+        assert!(reusable_finance_revision(99,17,b"same",b"same").is_err());
+    }
 
     #[test]
     fn drive_recovery_follows_empty_pages_and_checks_all_duplicate_owners() {
