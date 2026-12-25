@@ -151,14 +151,24 @@ def main():
     reqfile(boot,[r for r in rows if r["name"] in BOOTSTRAP])
     reqfile(deps,[r for r in rows if r["name"] not in BOOTSTRAP])
     pillow_req=stage/"nexora-pillow.txt";reqfile(pillow_req,[lock["nexora_pillow"]])
-    venv=stage/"venv";run([sys.executable,"-m","venv",venv],source,env)
-    python=venv/"Scripts/python.exe"
-    # PATH is altered only for these sanitized subprocesses; NEXORA later uses
-    # independent setup-python/setup-node exact versions.
+    # The Windows venv Scripts/python.exe is a redirector process. VEXORA's
+    # embedded lifecycle test deliberately checks exact launched process PID.
+    # Copy the exact hosted CPython distribution instead, excluding all
+    # toolcache packages/scripts. A normal copied python.exe preserves PID
+    # semantics and discovers its adjacent standard library, not host packages.
+    runtime=stage/"python-runtime"
+    base=Path(sys.base_prefix).resolve()
+    need((base/"python.exe").resolve()==Path(sys.executable).resolve(),"Expected direct hosted CPython executable")
+    shutil.copytree(base,runtime,ignore=shutil.ignore_patterns("site-packages","Scripts","__pycache__","*.pyc","*.pyo"))
+    python=runtime/"python.exe"
     old=env.get("PATH",env.get("Path",""))
-    env["PATH"]=str(venv/"Scripts")+os.pathsep+old
-    env["VIRTUAL_ENV"]=str(venv)
+    env["PATH"]=str(runtime)+os.pathsep+str(runtime/"Scripts")+os.pathsep+old
+    env["PYTHONNOUSERSITE"]="1"
     env["PLAYWRIGHT_BROWSERS_PATH"]=str(stage/"playwright-browsers")
+    prefixes=json.loads(run([python,"-c","import json,sys;print(json.dumps([sys.executable,sys.prefix,sys.base_prefix]))"],source,env,capture=True))
+    need(Path(prefixes[0]).resolve()==python.resolve() and all(Path(p).resolve()==runtime.resolve() for p in prefixes[1:]),
+         "Copied CPython must not use host Python prefix")
+    run([python,"-m","ensurepip","--upgrade"],source,env)
     install=[python,"-m","pip","install","--no-index","--no-deps","--require-hashes",
              "--no-build-isolation","--no-cache-dir","--find-links",wheelhouse]
     run(install+["-r",boot],source,env)
@@ -198,6 +208,7 @@ def main():
         "artifact_source":"source-build-qa","verified_build":True,"source_commit":COMMIT,"source_tree":TREE,
         "dependency_lock_sha256":locksha,"installed_distributions":observed,
         "toolchain":tools,"size_bytes":target.stat().st_size,"sha256":actual,
+        "python_isolation":"private CPython copy, no host site-packages",
         "runner_image":os.environ.get("ImageOS",""),"runner_image_version":os.environ.get("ImageVersion",""),
         "nexora_base":BASE,"nexora_source":os.environ["GITHUB_SHA"],
         "release_published":False,"physical_game_validation":False,"bit_reproducible_claim":False,
