@@ -37,6 +37,40 @@ jobs:
           $text=[Text.UTF8Encoding]::new($false,$true).GetString($raw).Replace("`r`n","`n")
           $lockHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text))).ToLowerInvariant()
           if ($lockHash -cne 'da963f2489762bc1c2e6eec2459409ff974e9fdb94cc0c89e114a4617e40dba8') { throw 'Source dependency lock changed' }
+      - name: Verify actual pinned Inno Setup compiler engine before source build
+        run: |
+          $iscc=Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            $command=Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if (-not $command) { throw 'Required hosted Inno Setup missing' }
+            $iscc=$command.Source
+          }
+          $compiler=Get-Item -LiteralPath $iscc
+          Write-Host "Runner Inno Setup file metadata: $($compiler.VersionInfo.FileVersion)"
+          # The wrapper's Windows file resource is not the compiler engine
+          # version. Compile an empty synthetic setup without ever running it.
+          $probeRoot=New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP ('nexora-inno-probe-'+[Guid]::NewGuid().ToString('N')))
+          $iss=Join-Path $probeRoot.FullName 'engine-probe.iss'
+          try {
+            @"
+          [Setup]
+          AppName=NEXORA QA engine probe
+          AppVersion=0.0.0
+          CreateAppDir=no
+          DefaultDirName={tmp}
+          Uninstallable=no
+          PrivilegesRequired=lowest
+          OutputDir=$($probeRoot.FullName)
+          OutputBaseFilename=engine-probe
+          Compression=none
+          "@ | Set-Content -LiteralPath $iss -Encoding ascii
+            $banner=(& $iscc $iss 2>&1 | Out-String)
+            Write-Host $banner
+            if ($LASTEXITCODE -ne 0 -or $banner -notmatch '(?m)^Compiler engine version:\s*Inno Setup 6\.7\.1[ \t]*\r?$') { throw 'Unexpected Inno Setup engine; require audited refresh' }
+            Write-Host "Verified compiler EXE SHA256: $((Get-FileHash -LiteralPath $iscc -Algorithm SHA256).Hash.ToLowerInvariant())"
+          } finally {
+            Remove-Item -LiteralPath $probeRoot.FullName -Recurse -Force
+          }
       - name: Checkout reviewed VEXORA source at exact commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -115,17 +149,6 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked --all-targets
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Ensure Inno Setup 6 from runner
-        run: |
-          $iscc=Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
-          if (-not (Test-Path -LiteralPath $iscc)) {
-            $command=Get-Command ISCC.exe -ErrorAction SilentlyContinue
-            if (-not $command) { throw 'Required hosted Inno Setup missing' }
-            $iscc=$command.Source
-          }
-          $compiler=Get-Item -LiteralPath $iscc
-          if ("$($compiler.VersionInfo.FileMajorPart).$($compiler.VersionInfo.FileMinorPart).$($compiler.VersionInfo.FileBuildPart)" -cne '6.7.1') { throw 'Unexpected Inno Setup version; require audited refresh' }
-          Write-Host "Runner Inno Setup: $($compiler.VersionInfo.FileVersion)"
       - name: Bundle source-built sidecar into unsigned NEXORA QA binary
         env:
           VEXORA_VERIFIED_PATH: ${{ steps.vexora.outputs.path }}
@@ -184,6 +207,7 @@ jobs:
             vexora_sha256=$env:VEXORA_VERIFIED_SHA256
             native_lifecycle=$true
             stable_native_users=$true
+            inno_engine_version='6.7.1'
             standalone_sidecar_uploaded=$false
             published=$false
             bit_reproducible_claim=$false
