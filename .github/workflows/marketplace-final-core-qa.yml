@@ -1,0 +1,221 @@
+name: NEXORA exact reviewed marketplace final core QA
+on:
+  push:
+    branches: ['preview/marketplace-final-core-qa']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: nexora-marketplace-final-core-qa
+  cancel-in-progress: false
+jobs:
+  final-core-candidate:
+    if: github.repository == 'Sh1kami/NEXORA' && github.ref == 'refs/heads/preview/marketplace-final-core-qa'
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Assert exact latest RC2 base and unchanged release pin
+        run: |
+          $base = 'dfbe3bc147aa6a4e592aee4123f8388bb6f6cba2'
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Checkout mismatch' }
+          if ((git merge-base HEAD $base).Trim() -cne $base) { throw 'Unexpected RC2 base' }
+          $allowed = @('.github/workflows/marketplace-final-core-qa.yml','packaging/prepare-vexora-final-core-qa.py','packaging/vexora_native_smoke.py')
+          $changed = @(git diff --name-only $base HEAD)
+          if (@($changed | Where-Object { $_ -cnotin $allowed }).Count -gt 0) { throw 'Unexpected source changes on QA branch' }
+          git diff --exit-code $base HEAD -- packaging/vexora-pin.json
+          if ($LASTEXITCODE -ne 0) { throw 'Production VEXORA pin changed' }
+          if ((Get-Content ui/package.json -Raw | ConvertFrom-Json).version -cne '1.0.0-rc.2') { throw 'RC2 required' }
+      - name: Verify actual pinned Inno Setup compiler engine before source build
+        run: |
+          $iscc=Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            $command=Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if (-not $command) { throw 'Required hosted Inno Setup missing' }
+            $iscc=$command.Source
+          }
+          $compiler=Get-Item -LiteralPath $iscc
+          Write-Host "Runner Inno Setup file metadata: $($compiler.VersionInfo.FileVersion)"
+          # The wrapper's Windows file resource is not the compiler engine
+          # version. Compile an empty synthetic setup without ever running it.
+          $probeRoot=New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP ('nexora-inno-probe-'+[Guid]::NewGuid().ToString('N')))
+          $iss=Join-Path $probeRoot.FullName 'engine-probe.iss'
+          try {
+            @"
+          [Setup]
+          AppName=NEXORA QA engine probe
+          AppVersion=0.0.0
+          CreateAppDir=no
+          DefaultDirName={tmp}
+          Uninstallable=no
+          PrivilegesRequired=lowest
+          OutputDir=$($probeRoot.FullName)
+          OutputBaseFilename=engine-probe
+          Compression=none
+          "@ | Set-Content -LiteralPath $iss -Encoding ascii
+            $banner=(& $iscc $iss 2>&1 | Out-String)
+            Write-Host $banner
+            if ($LASTEXITCODE -ne 0 -or $banner -notmatch '(?m)^Compiler engine version:\s*Inno Setup 6\.7\.1[ \t]*\r?$') { throw 'Unexpected Inno Setup engine; require audited refresh' }
+            Write-Host "Verified compiler EXE SHA256: $((Get-FileHash -LiteralPath $iscc -Algorithm SHA256).Hash.ToLowerInvariant())"
+          } finally {
+            Remove-Item -LiteralPath $probeRoot.FullName -Recurse -Force
+          }
+      - name: Set exact NEXORA CPython
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+      - name: Download and verify exact prior bundled EXE + proof archives
+        env:
+          QA_ARTIFACT_TOKEN: ${{ github.token }}
+        run: |
+          $stage=Join-Path $env:RUNNER_TEMP 'nexora-vexora-exact-source-artifact'
+          python packaging/prepare-vexora-final-core-qa.py download --stage $stage
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Recover verified sidecar without executing prior bundle or retaining token
+        id: vexora
+        env:
+          GH_TOKEN: ''
+          GITHUB_TOKEN: ''
+          QA_ARTIFACT_TOKEN: ''
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+        run: |
+          $stage=Join-Path $env:RUNNER_TEMP 'nexora-vexora-exact-source-artifact'
+          python packaging/prepare-vexora-final-core-qa.py extract --stage $stage
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe=Join-Path $stage 'VEXORA-0.1.0-Portable.exe'
+          $proof=Get-Content -LiteralPath (Join-Path $stage 'verified-source-sidecar.json') -Raw | ConvertFrom-Json
+          if ($proof.sha256 -cne '9f46ad698fd1514b201f5f80cef84f3375db04213aa430e0a97ef069cc2c02e6' -or $proof.sha256 -cne (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -or $proof.size_bytes -ne 52477584 -or $proof.size_bytes -ne (Get-Item -LiteralPath $exe).Length) { throw 'Staged exact artifact digest mismatch' }
+          "path=$exe" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          "sha256=$($proof.sha256)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          "stage=$stage" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          $reports=New-Item -ItemType Directory -Force target/marketplace-source-qa
+          Copy-Item -LiteralPath (Join-Path $stage 'verified-source-sidecar.json') -Destination $reports.FullName
+      - name: Set exact NEXORA Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.24.0'
+      - name: Set exact Rust, verify NEXORA UI and release-control contracts
+        env:
+          PYTHONOPTIMIZE: '0'
+          GH_TOKEN: ''
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+        run: |
+          if ((node --version).Trim() -cne 'v22.24.0' -or (npm --version).Trim() -cne '10.9.9') { throw 'NEXORA Node/npm mismatch' }
+          python -c "import sys; assert sys.version_info[:3] == (3,13,17)"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup toolchain install 1.101.0 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:RUSTUP_TOOLCHAIN='1.101.0'
+          'RUSTUP_TOOLCHAIN=1.101.0' | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+          if ((rustc --version) -notmatch '^rustc 1\.101\.0 ') { throw 'NEXORA Rust version mismatch' }
+          npm --prefix ui ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm --prefix ui run check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --experimental-strip-types --test ui/tests/identity-cosmetics.test.mjs ui/tests/service-monitor.test.mjs ui/tests/manual-sync.test.mjs ui/tests/friendly-actions.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm --prefix ui run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s packaging -p test_stable_release_gate.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s packaging -p test_stable_upgrade_rehearsal.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test packaging/verify-rc13-compat.test.mjs packaging/verify-stable-upgrade.test.mjs packaging/verify-rc14-preview-upgrade.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --all-targets
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Bundle source-built sidecar into unsigned NEXORA QA binary
+        env:
+          VEXORA_VERIFIED_PATH: ${{ steps.vexora.outputs.path }}
+          VEXORA_VERIFIED_SHA256: ${{ steps.vexora.outputs.sha256 }}
+          NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          GH_TOKEN: ''
+        run: |
+          if (-not $env:VEXORA_VERIFIED_PATH -or $env:VEXORA_VERIFIED_SHA256 -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Source-built sidecar proof required' }
+          ./packaging/build.ps1 -SkipInstall -VexoraSidecar $env:VEXORA_VERIFIED_PATH -VexoraSha256 $env:VEXORA_VERIFIED_SHA256
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Native embedded lifecycle and standalone transfer smoke
+        env:
+          VEXORA_VERIFIED_PATH: ${{ steps.vexora.outputs.path }}
+          PYTHONOPTIMIZE: '0'
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          GH_TOKEN: ''
+        run: |
+          python packaging/vexora_native_smoke.py dist/Nexora.exe target/marketplace-source-qa/native-report.json --standalone $env:VEXORA_VERIFIED_PATH --qa-source-proof target/marketplace-source-qa/verified-source-sidecar.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $report=Get-Content target/marketplace-source-qa/native-report.json -Raw | ConvertFrom-Json
+          if ($report.bundled -ne $true -or $report.standaloneHandoffVerified -ne $true) { throw 'Native embedded handoff evidence missing' }
+      - name: Stable native user workflows with locked Pillow
+        env:
+          VEXORA_STAGE: ${{ steps.vexora.outputs.stage }}
+          PYTHONOPTIMIZE: '0'
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          GH_TOKEN: ''
+        run: |
+          python -m pip install --no-index --no-deps --require-hashes --no-cache-dir --force-reinstall --find-links (Join-Path $env:VEXORA_STAGE 'wheelhouse') -r (Join-Path $env:VEXORA_STAGE 'nexora-pillow.txt')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python packaging/stable_native_user_smoke.py dist/Nexora.exe target/stable-user-qa/stable-user-native-report.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $report=Get-Content -LiteralPath target/stable-user-qa/stable-user-native-report.json -Raw | ConvertFrom-Json
+          if ($report.allPassed -ne $true -or $report.sourceSha -cne $env:GITHUB_SHA -or $report.binarySha256 -cne (Get-FileHash -LiteralPath dist/Nexora.exe -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'Stable native user evidence missing/mismatched' }
+      - name: Record bundled candidate provenance (no release)
+        env:
+          VEXORA_VERIFIED_SHA256: ${{ steps.vexora.outputs.sha256 }}
+        run: |
+          $nexora=Get-Item -LiteralPath dist/Nexora.exe
+          if ($nexora.Length -gt 120000000) { throw 'Bundled candidate exceeds updater limit' }
+          [ordered]@{
+            nexora_source=$env:GITHUB_SHA
+            nexora_base='dfbe3bc147aa6a4e592aee4123f8388bb6f6cba2'
+            nexora_sha256=(Get-FileHash -LiteralPath $nexora.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            nexora_size=$nexora.Length
+            vexora_source='1815e1df34893a5a94ae45d4a1aa2738e7202fa7'
+            vexora_tree='01dfbc76889ba610f43999e2c3156781da18889f'
+            vexora_dependency_lock_sha256='da963f2489762bc1c2e6eec2459409ff974e9fdb94cc0c89e114a4617e40dba8'
+            vexora_sha256=$env:VEXORA_VERIFIED_SHA256
+            vexora_prior_outer_artifact=17852601623
+            vexora_prior_proof_artifact=17852224705
+            vexora_prior_source_bundle_commit='56b38743b864fbd5f9382d7642e6d82247431534'
+            vexora_prior_outer_sha256='30a695a3c2b79043351d9a5a191914ad402d216fb4696f5ad343df741a0ff41b'
+            native_lifecycle=$true
+            stable_native_users=$true
+            inno_engine_version='6.7.1'
+            standalone_sidecar_uploaded=$false
+            published=$false
+            bit_reproducible_claim=$false
+            physical_game_validation=$false
+          } | ConvertTo-Json | Set-Content -Encoding utf8 target/marketplace-source-qa/integration-proof.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: nexora-marketplace-final-core-qa-proof
+          path: |
+            target/marketplace-source-qa/
+            target/stable-user-qa/stable-user-native-report.json
+            target/stable-user-qa/visual/
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nexora-marketplace-final-core-unsigned-QA-NOT-A-RELEASE
+          path: dist/Nexora.exe
+          if-no-files-found: error
+          retention-days: 7
