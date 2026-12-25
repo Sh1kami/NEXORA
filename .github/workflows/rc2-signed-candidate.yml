@@ -80,6 +80,11 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Verify exact source checkout and version
+        env:
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          GH_TOKEN: ''
+          GITHUB_TOKEN: ''
         shell: pwsh
         run: |
           $plan=$env:PLAN_JSON | ConvertFrom-Json
@@ -87,9 +92,39 @@ jobs:
           $allow=Get-Content packaging/rc2-reviewed-inputs.json -Raw|ConvertFrom-Json
           if ($plan.controller_sha -cne $env:GITHUB_SHA -or $allow.production_release_authorized -ne $true -or $allow.candidate_source -cne $plan.source -or (git -C candidate-src rev-parse 'HEAD^{tree}').Trim() -cne $allow.candidate_tree) { throw 'Unapproved candidate or tree' }
           $iscc=Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
-          if (-not (Test-Path -LiteralPath $iscc)) { throw 'Reviewed Inno Setup compiler missing' }
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw 'Reviewed Inno Setup compiler missing' }
           $compiler=Get-Item -LiteralPath $iscc
-          if ("$($compiler.VersionInfo.FileMajorPart).$($compiler.VersionInfo.FileMinorPart).$($compiler.VersionInfo.FileBuildPart)" -cne '6.7.1') { throw 'Unexpected Inno Setup compiler' }
+          $iscc=$compiler.FullName
+          $compilerSha=(Get-FileHash -LiteralPath $iscc -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($compilerSha -cne 'eb6f4410c8db367a5f74127e8025ad2ccacc0afabbe783959d237df3050f97fb') { throw 'Unexpected Inno Setup compiler bytes; require audited refresh' }
+          Write-Host "Runner Inno Setup file metadata: $($compiler.VersionInfo.FileVersion)"
+          # Wrapper file metadata is 0.0.0.0 on the audited hosted image. Compile
+          # an empty synthetic setup to verify the exact compiler engine, never run it.
+          $probeRoot=New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP ('nexora-inno-probe-'+[Guid]::NewGuid().ToString('N')))
+          $iss=Join-Path $probeRoot.FullName 'engine-probe.iss'
+          try {
+            @"
+          [Setup]
+          AppName=NEXORA QA engine probe
+          AppVersion=0.0.0
+          CreateAppDir=no
+          DefaultDirName={tmp}
+          Uninstallable=no
+          PrivilegesRequired=lowest
+          OutputDir=$($probeRoot.FullName)
+          OutputBaseFilename=engine-probe
+          Compression=none
+          "@ | Set-Content -LiteralPath $iss -Encoding ascii
+            $banner=(& $iscc $iss 2>&1 | Out-String)
+            $probeExit=$LASTEXITCODE
+            Write-Host $banner
+            if ($probeExit -ne 0 -or $banner -notmatch '(?m)^Compiler engine version:\s*Inno Setup 6\.7\.1[ \t]*\r?$') { throw 'Unexpected Inno Setup engine; require audited refresh' }
+            if ((Get-FileHash -LiteralPath $iscc -Algorithm SHA256).Hash.ToLowerInvariant() -cne $compilerSha) { throw 'Compiler bytes changed during probe' }
+            Write-Host "Verified compiler EXE SHA256: $compilerSha"
+          } finally {
+            Remove-Item -LiteralPath $probeRoot.FullName -Recurse -Force
+          }
+          "NEXORA_VERIFIED_ISCC=$iscc" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
           $version=(Get-Content candidate-src/ui/package.json -Raw|ConvertFrom-Json).version
           if ($version -cne '1.0.0-rc.2' -or (Get-Content candidate-src/tauri.conf.json -Raw|ConvertFrom-Json).version -cne $version) { throw 'Exact RC2 required' }
           rustup toolchain install 1.101.0 --profile minimal --target x86_64-pc-windows-msvc
@@ -116,7 +151,8 @@ jobs:
           $keyId=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Convert]::FromBase64String($env:NEXORA_UPDATE_PUBLIC_KEY))).ToLowerInvariant()
           if ($keyId -cne '33b352b0c266a14a5beb08093937f6f06f772e7cccff01ca12a163ffad803b86') { throw 'Frozen production public key differs' }
           $pin=Get-Content ../qa-proof/marketplace-source-qa/verified-vehicle-sidecar.json -Raw | ConvertFrom-Json
-          ./packaging/build.ps1 -VexoraSidecar $env:SIDECAR_PATH -VexoraSha256 $pin.sha256
+          if (-not $env:NEXORA_VERIFIED_ISCC -or -not (Test-Path -LiteralPath $env:NEXORA_VERIFIED_ISCC -PathType Leaf) -or (Get-FileHash -LiteralPath $env:NEXORA_VERIFIED_ISCC -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'eb6f4410c8db367a5f74127e8025ad2ccacc0afabbe783959d237df3050f97fb') { throw 'Verified Inno Setup compiler missing or changed' }
+          ./packaging/build.ps1 -Iscc $env:NEXORA_VERIFIED_ISCC -VexoraSidecar $env:SIDECAR_PATH -VexoraSha256 $pin.sha256
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # Build receipt created only after successful exact source build.
           $receipt=[ordered]@{source_sha=(git rev-parse HEAD).Trim(); version='1.0.0-rc.2'; cloud_desktop_oauth_configured=$true; vexora_sha256=$pin.sha256; source_qa_sha=$pin.nexora_source}
