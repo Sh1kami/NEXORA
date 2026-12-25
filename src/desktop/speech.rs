@@ -243,13 +243,7 @@ fn install(app: &tauri::AppHandle, state: &State, dir: &Path) -> Result<()> {
             .arg("-xf")
             .arg(&archive)
             .arg("-C")
-            .arg(&output);
-        // b5907 supports an initial vocabulary prompt. The short Russian RP context
-        // biases decoding but never hardcodes an article number or an answer.
-        if locale == "ru" {
-            command.args(["--prompt", "Majestic RP, госник, кафает, кафнуть, наручники, статик, УК, ДК, НРП, метагейминг."]);
-        }
-        let mut child = command
+            .arg(&output)
             .creation_flags(0x08000000)
             .status()
             .map_err(err)?;
