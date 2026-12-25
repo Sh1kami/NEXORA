@@ -1,0 +1,226 @@
+name: Signed unpublished NEXORA v1.0.0 candidate
+on:
+  workflow_dispatch:
+    inputs:
+      stable_marker_sha:
+        description: SHA-256 of the exact reviewed schema-2 v1 candidate marker
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: nexora-stable-v1-signed-candidate
+  cancel-in-progress: false
+
+env:
+  NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
+
+jobs:
+  build:
+    if: github.repository == 'Sh1kami/NEXORA' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    env:
+      NEXORA_CLOUD_ENDPOINT: ${{ vars.NEXORA_CLOUD_ENDPOINT }}
+      NEXORA_AI_ENDPOINT: ${{ vars.NEXORA_AI_ENDPOINT }}
+      NEXORA_GOOGLE_CLIENT_ID: ${{ vars.NEXORA_GOOGLE_CLIENT_ID }}
+      NEXORA_GOOGLE_DESKTOP_SECRET: ${{ secrets.NEXORA_GOOGLE_DESKTOP_SECRET }}
+      NEXORA_CANDIDATE_CHANNEL: 'stable-v1'
+      NEXORA_STABLE_MARKER_SHA: ${{ inputs.stable_marker_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Check release configuration
+        env:
+          GOOGLE_OAUTH_CONFIGURED: ${{ vars.NEXORA_GOOGLE_CLIENT_ID != '' && secrets.NEXORA_GOOGLE_DESKTOP_SECRET != '' }}
+        shell: pwsh
+        run: |
+          $version = (Get-Content ui/package.json -Raw | ConvertFrom-Json).version
+          $tauriVersion = (Get-Content tauri.conf.json -Raw | ConvertFrom-Json).version
+          $cargoVersion = (cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($tauriVersion -cne $version -or $cargoVersion -cne $version) { throw 'Release versions differ.' }
+          if ($env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF_NAME -cne 'main') { throw 'Unpublished main candidates only.' }
+          if ($version -cne '1.0.0' -or $env:NEXORA_CANDIDATE_CHANNEL -cne 'stable-v1' -or $env:NEXORA_STABLE_MARKER_SHA -cnotmatch '^\A[0-9a-f]{64}\z' -or $env:GOOGLE_OAUTH_CONFIGURED -ne 'true' -or -not $env:NEXORA_CLOUD_ENDPOINT -or -not $env:NEXORA_AI_ENDPOINT) { throw 'Incomplete exact 1.0 release configuration or approval.' }
+          python packaging/stable_release_v1_gate.py validate-source
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ([Convert]::FromBase64String($env:NEXORA_UPDATE_PUBLIC_KEY).Length -ne 32) { throw 'Missing or invalid Ed25519 public key.' }
+          Write-Host "Google OAuth configured: $env:GOOGLE_OAUTH_CONFIGURED"
+      - name: Verify reviewed stable gate before build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONOPTIMIZE: '0'
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+        shell: pwsh
+        run: python packaging/stable_release_v1_gate.py preflight --marker-sha $env:NEXORA_STABLE_MARKER_SHA
+      - name: Verify offline release-control contracts
+        shell: pwsh
+        env:
+          PYTHONOPTIMIZE: '0'
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          GH_TOKEN: ''
+        run: |
+          python -m unittest discover -s packaging -p 'test_stable*.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test packaging/verify-rc13-compat.test.mjs packaging/verify-stable-upgrade.test.mjs packaging/verify-v1-compat.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - run: rustup update stable --no-self-update
+      - name: Prepare the pinned VEXORA sidecar when integrated
+        id: vexora
+        shell: pwsh
+        env:
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+        run: |
+          $pin = Join-Path $env:GITHUB_WORKSPACE 'packaging/vexora-pin.json'
+          $tracked = @(git ls-files -- 'packaging/vexora-pin.json')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $entry = Get-Item -LiteralPath $pin -Force -ErrorAction SilentlyContinue
+          if ($tracked.Count -ne 1 -or $null -eq $entry -or $entry.PSIsContainer) { throw '1.0 requires the committed independently pinned VEXORA sidecar.' }
+          # A declared or present pin is mandatory, even if malformed or missing.
+          $stage = Join-Path $env:RUNNER_TEMP 'nexora-vexora-pinned'
+          $verified = ./packaging/prepare-vexora.ps1 -PinFile $pin -StageRoot $stage
+          if (-not $verified.Path -or $verified.Sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or -not (Test-Path -LiteralPath $verified.Path -PathType Leaf)) {
+            throw 'Pinned VEXORA verification did not produce an executable and SHA-256.'
+          }
+          "path=$($verified.Path)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          "sha256=$($verified.Sha256)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          'enabled=true' | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+      - name: Build Windows package
+        shell: pwsh
+        run: |
+          if ($env:VEXORA_EMBED_REQUIRED -cne 'true' -or -not $env:VEXORA_VERIFIED_PATH -or $env:VEXORA_VERIFIED_SHA256 -cnotmatch '\A[0-9a-f]{64}\z') { throw '1.0 requires verified VEXORA input.' }
+          ./packaging/build.ps1 -VexoraSidecar $env:VEXORA_VERIFIED_PATH -VexoraSha256 $env:VEXORA_VERIFIED_SHA256
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        env:
+          VEXORA_EMBED_REQUIRED: ${{ steps.vexora.outputs.enabled }}
+          VEXORA_VERIFIED_PATH: ${{ steps.vexora.outputs.path }}
+          VEXORA_VERIFIED_SHA256: ${{ steps.vexora.outputs.sha256 }}
+      - name: Verify 1.0 packaged application and updater identity
+        env:
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          GH_TOKEN: ''
+        run: python packaging/verify_v1_package.py dist target/v1-package-contract.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stable-v1-package-contract
+          path: target/v1-package-contract.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Check interface types
+        run: npm --prefix ui run check
+      - name: Check identity cosmetics
+        run: node --experimental-strip-types --test ui/tests/identity-cosmetics.test.mjs ui/tests/service-monitor.test.mjs ui/tests/manual-sync.test.mjs ui/tests/friendly-actions.test.mjs
+      - run: npm --prefix cloud ci --no-audit --no-fund
+      - name: Test Cloudflare Worker
+        run: node --test cloud/worker/*.test.mjs
+      - name: Test Apps Script cloud contracts
+        run: npm --prefix cloud test
+      - name: Test Rust implementation
+        run: cargo test --locked --all-targets
+      - name: Verify packaged NEXORA and standalone VEXORA lifecycle on Windows
+        if: steps.vexora.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          VEXORA_VERIFIED_PATH: ${{ steps.vexora.outputs.path }}
+          PYTHONOPTIMIZE: '0'
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+        run: |
+          if (-not $env:VEXORA_VERIFIED_PATH) { throw 'Missing pinned VEXORA for native smoke.' }
+          $nativeBefore = (Get-FileHash -LiteralPath dist/Nexora.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          python packaging/vexora_native_smoke.py dist/Nexora.exe target/vexora-release-qa/native-report.json --standalone $env:VEXORA_VERIFIED_PATH
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath target/vexora-release-qa/native-report.json -PathType Leaf)) { throw 'Native VEXORA smoke report missing.' }
+          $report = Get-Content -LiteralPath target/vexora-release-qa/native-report.json -Raw | ConvertFrom-Json
+          if ($report.bundled -ne $true -or $report.standaloneHandoffVerified -ne $true) { throw 'Standalone handoff evidence missing.' }
+          if ((Get-FileHash -LiteralPath dist/Nexora.exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $nativeBefore) { throw 'Tested executable was changed.' }
+          $nativeBefore | Set-Content -LiteralPath target/vexora-release-qa/native-binary.sha256 -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.vexora.outputs.enabled == 'true'
+        with:
+          name: vexora-native-lifecycle-report
+          path: target/vexora-release-qa/native-report.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Verify stable native user workflows on Windows
+        shell: pwsh
+        env:
+          PYTHONOPTIMIZE: '0'
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          GH_TOKEN: ''
+        run: |
+          python -m pip install --only-binary=:all: Pillow==13.0.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/stable_native_user_smoke.py dist/Nexora.exe target/stable-user-qa/stable-user-native-report.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report=Get-Content -LiteralPath target/stable-user-qa/stable-user-native-report.json -Raw | ConvertFrom-Json
+          if ($report.allPassed -ne $true -or $report.sourceSha -cne $env:GITHUB_SHA -or
+              $report.binarySha256 -cne (Get-FileHash -LiteralPath dist/Nexora.exe -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'Stable native user-flow evidence is missing or mismatched.' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nexora-stable-user-native-report
+          path: target/stable-user-qa/stable-user-native-report.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nexora-stable-native-visual-proof
+          path: target/stable-user-qa/visual/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Sign the update and distribution checksums
+        env:
+          NEXORA_UPDATE_SIGNING_KEY: ${{ secrets.NEXORA_UPDATE_SIGNING_KEY }}
+        run: |
+          node packaging/sign-update.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item dist/update-package/update-manifest.json,dist/update-package/update-manifest.sig dist
+          node packaging/sign-update.mjs dist --checksums
+      - name: Verify production signature and reject a different signing key
+        env:
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+        run: node packaging/verify-release.mjs dist --runtime
+      - name: Bind stable candidate evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONOPTIMIZE: '0'
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+        shell: pwsh
+        run: |
+          python packaging/stable_release_v1_gate.py evidence --marker-sha $env:NEXORA_STABLE_MARKER_SHA --directory dist --report target/vexora-release-qa/native-report.json --native-binary-hash target/vexora-release-qa/native-binary.sha256 --user-report target/stable-user-qa/stable-user-native-report.json --package-report target/v1-package-contract.json --output target/stable-v1-candidate-proof.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stable-v1-candidate-proof
+          path: target/stable-v1-candidate-proof.json
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-stable-v1-candidate
+          if-no-files-found: error
+          path: |
+            dist/*.exe
+            dist/update-manifest.*
+            dist/SHA256SUMS.*
