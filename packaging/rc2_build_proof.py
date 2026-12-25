@@ -14,6 +14,10 @@ PORTABLE=f"NEXORA-Portable-{VERSION}.zip"
 RAW=(*EXES,PORTABLE)
 MAX_APP=120_000_000
 MAX_SIDECAR=80_000_000
+# Exact OAuth-configured RC2 build artifact 17871615100, native installer smoke passed.
+# Inno Setup 6.7.1 emits an I386 PE32 bootstrap for the AMD64 application.
+SETUP_SIZE=134_299_235
+SETUP_SHA256="14d4248d2d48e22398712c7abfdf5c3e048bcdbb3ede9e8e3a310de633edb4c5"
 
 def need(value,message):
     if not value: raise ValueError(message)
@@ -47,6 +51,20 @@ def is_pe(data,offset=0):
         opt,chars=struct.unpack_from("<HH",data,pe+20)
         magic=struct.unpack_from("<H",data,pe+24)[0]
         return machine==0x8664 and opt>=2 and chars&2 and not chars&0x2000 and magic==0x20b
+    except (struct.error,IndexError):return False
+
+def is_reviewed_setup(data):
+    # Exact approved immutable setup bytes only: no generic x86 allowance.
+    if len(data)!=SETUP_SIZE or digest(data)!=SETUP_SHA256:return False
+    try:
+        if data[:2]!=b"MZ":return False
+        pe=struct.unpack_from("<I",data,0x3c)[0]
+        if pe<0x40 or data[pe:pe+4]!=b"PE\0\0":return False
+        machine,sections=struct.unpack_from("<HH",data,pe+4)
+        opt,chars=struct.unpack_from("<HH",data,pe+20)
+        magic=struct.unpack_from("<H",data,pe+24)[0]
+        return (machine==0x14c and magic==0x10b and sections==11 and opt==224
+                and chars==0x102 and chars&2 and not chars&0x2000)
     except (struct.error,IndexError):return False
 
 def extract_sidecar(bundle, expected_sha, size):
@@ -90,7 +108,8 @@ def inspect_unsigned(dist, sidecar_sha, sidecar_size):
     files={}
     for name in RAW:
         files[name]=read_file(dist/name,250_000_000 if name in (EXES[-1],PORTABLE) else MAX_APP)
-    need(all(is_pe(files[name]) for name in EXES),"Not x64 PE executable")
+    need(all(is_pe(files[name]) for name in EXES[:3]),"Application or updater is not AMD64 PE32+ executable")
+    need(is_reviewed_setup(files["Nexora-Setup.exe"]),"Setup differs from exact reviewed Inno PE32 installer")
     need(files["update.exe"]==files["update-recovery.exe"],"Recovery updater differs")
     extract_sidecar(files["Nexora.exe"],sidecar_sha,sidecar_size)
     with zipfile.ZipFile(dist/PORTABLE) as z:
