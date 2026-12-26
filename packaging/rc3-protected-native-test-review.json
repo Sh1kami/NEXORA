@@ -30,6 +30,13 @@
   },
   "candidate_source": "7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf",
   "candidate_tree": "c4cc1868642b58714f6478b0fd4c55e48a771880",
+  "diagnostic_retry_of": {
+    "attempt": 1,
+    "controller_sha": "20b891636b27a56ae4f8e4770f139430e763af98",
+    "gate": "external-sizing-equality",
+    "job": 160619810170,
+    "run": 51950077810
+  },
   "oauth_build_approved": false,
   "production_release_authorized": false,
   "publish_approved": false,

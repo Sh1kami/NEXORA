@@ -238,7 +238,31 @@ def external_probe_outcome(before, after, request, ok):
 
 
 
+def external_probe_differences(prior, candidate):
+    """Only differences in the existing strict synthetic external sizing gate."""
+    fields = [("before", k) for k in
+              ("size", "dpi", "monitor", "workArea", "monitorFlags")]
+    fields += [("after", "size"), ("final", "size")]
+    fields += [(phase, key) for phase in ("before", "after", "final")
+               for key in ("style", "extendedStyle")]
+    differences = {}
+    for phase, key in fields:
+        old, new = prior[phase][key], candidate[phase][key]
+        if old != new:
+            differences[phase + "." + key] = [old, new]
+    for key in ("outcome", "finalOutcome"):
+        old, new = prior[key], candidate[key]
+        if old != new:
+            differences[key] = [old, new]
+    return differences
+
+
 def require_same_external(prior, candidate):
+    differences = external_probe_differences(prior, candidate)
+    if differences:
+        # Existing synthetic geometry only; stderr survives redirected success JSON.
+        print("RC3_EXTERNAL_SIZING_DIFF " + json.dumps(differences, sort_keys=True),
+              file=sys.stderr, flush=True)
     require(prior["before"]["size"]==candidate["before"]["size"] and same_widget_context(prior["before"],candidate["before"])
             and prior["outcome"]==candidate["outcome"] and prior["after"]["size"]==candidate["after"]["size"]
             and prior["finalOutcome"]==candidate["finalOutcome"] and prior["final"]["size"]==candidate["final"]["size"]

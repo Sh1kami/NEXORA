@@ -13,7 +13,7 @@
       "source_path": "packaging/rc3-run-installer-smoke.py",
       "source_sha256": "ceea0d7fe7883e80b26bd98e2fe2d601798409e166ab4b442390262ac34bc1a6",
       "source_blob": "fb11fe8221d201235004f845d7b57a2bf46f194a",
-      "overlay_sha256": "3f0cb0e9d310950476e55104de7e81f5aea9dc2a500813a1cbf06e3f5f52734c"
+      "overlay_sha256": "a79928d046f9859be744cd6eeadb8228845881b172b4fef7d90c905904b64fc3"
     },
     "rc3-main-native-user-cases.mjs": {
       "source_path": "packaging/stable_native_user_cases.mjs",
