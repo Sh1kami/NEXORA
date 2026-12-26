@@ -35,6 +35,7 @@ try {
     const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     window.__TAURI_INTERNALS__={transformCallback:()=>1,invoke:async(command,args)=>{
       if(command==='bootstrap')return {locale:new URLSearchParams(location.search).get('syncLocale')??'ru',server:'Phoenix',nickname:workspace.nickname,cloudActive:true,cloudAvailable:true,cloudPromptDismissed:true};
+      if(command==='cloud'&&args?.name==='session')return {state:'online'};
       if(command==='workspace')return structuredClone(workspace);
       if(command==='preferences')return {ui_experimental_glass:'0',ui_fx_enabled:'1',ui_window_opacity:'100'};
       if(command==='action'&&args?.name==='profile_summary')return {id:owner,createdAt:1};

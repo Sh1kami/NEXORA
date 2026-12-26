@@ -12,8 +12,9 @@
   import { api, message, type Workspace } from './api';
   import { languages, tr, type Locale } from './i18n';
   import { update, messages, type UpdateResult } from './update';
+  import { sessionLabel, type CloudSession } from './cloud-session';
   import { uiText } from './ui-text';
-  let {page,w,locale,saveLocale,refresh,openSettings}:{page:string;w:Workspace;locale:Locale;saveLocale:(next:Locale)=>Promise<void>;refresh:()=>Promise<void>;openSettings:()=>void}=$props();
+  let {page,w,locale,cloudSession,saveLocale,refresh,openSettings}:{page:string;w:Workspace;locale:Locale;cloudSession:CloudSession;saveLocale:(next:Locale)=>Promise<void>;refresh:()=>Promise<void>;openSettings:()=>void}=$props();
   const t=(key:string)=>tr(locale,key);
   const ui=(label:string)=>uiText(locale,label);
   const idText=(key:StaticText)=>identityText(locale,key);
@@ -69,7 +70,7 @@
         if(discovered.existing){error=idText('linkedLocal');return;}
       }
       await api.cloud('enable');await syncDone();toast=idText('googleLinked');
-    }catch(cause){if(loginRequest===request||loginRequest===null)error=message(cause)}
+    }catch(cause){if(loginRequest===request||loginRequest===null){error=message(cause);void refresh();}}
     finally{if(loginRequest===request||loginRequest===null){loginRequest=null;busy=false;}}
   }
   async function cancelSignIn(){
@@ -104,7 +105,7 @@
 {:else}
   <section class="glass card">
     <div class="actions"><CircleUserRound size={36}/><h2>{w.nickname??w.server}</h2></div>
-    <p>Majestic RP · {w.server} · {t(w.cloudActive?'cloud':'local')}</p>
+    <p>Majestic RP · {w.server} · {sessionLabel(locale,cloudSession)}</p>
     {#if profile}<p class="muted">ID <code>{profile.id}</code></p>{/if}
     {#if profile?.createdAt}<p>{t('created')} · {new Date(profile.createdAt*1000).toLocaleDateString(locale)}</p>{/if}
     {#if confirming}
@@ -126,14 +127,14 @@
   </section>
   <section class="glass card">
     <h2>Google · NEXORA</h2>
-    <p class="muted">{google?.connected?idText('googleLinked'):idText('signInHint')}</p>
-    {#if w.cloudActive||syncCloud}<SyncBackupPanel {locale} cloud={syncCloud} {google} disabled={busy} onDone={syncDone}/>{/if}
-    {#if google?.available}<div class="actions"><button class={google.connected?'secondary':'primary'} disabled={busy||syncBusy} onclick={signIn}>{google.connected?idText('googleRetry'):idText('signIn')}</button>
+    <p class="muted">{cloudSession==='online'?idText('googleLinked'):sessionLabel(locale,cloudSession)}</p>
+    {#if google?.available}<div class="actions">{#if cloudSession==='offline'||cloudSession==='unconfirmed'}<button class="secondary" disabled={busy||syncBusy} onclick={refresh}>{t('refresh')}</button>{/if}<button class={cloudSession==='online'?'secondary':'primary'} disabled={busy||syncBusy} onclick={signIn}>{cloudSession==='online'?idText('googleRetry'):idText('signIn')}</button>
       {#if loginRequest}<button class="secondary" onclick={cancelSignIn}>{t('cancel')}</button>{/if}</div>{/if}
+    {#if w.cloudActive||syncCloud}<SyncBackupPanel {locale} cloud={syncCloud} {google} disabled={busy||cloudSession!=='online'} onDone={syncDone}/>{/if}
     <p class="muted">{idText('recoverHint')}</p>
   </section>
-  <OwnerAdminPanel active={w.cloudActive&&google?.connected===true&&!busy} identityKey={profile?.id??''} {locale}/>
-  <IdentityCosmeticsEditor nickname={w.nickname??w.server} {locale} active={w.cloudActive} identityKey={w.server}/>
+  <OwnerAdminPanel active={cloudSession==='online'&&google?.connected===true&&!busy} identityKey={profile?.id??''} {locale}/>
+  <IdentityCosmeticsEditor nickname={w.nickname??w.server} {locale} active={cloudSession==='online'} identityKey={w.server}/>
   <section class="glass card">
     <div class="field-line"><label for="profile-language">{t('language')}</label>
       <select id="profile-language" value={locale} onchange={event=>saveLocale(event.currentTarget.value as Locale)}>

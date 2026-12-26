@@ -41,7 +41,8 @@ try{
       const staticIdentity={state:'locked',id:'1234',legacy:null,server:'Phoenix'};
       const workspace={server:'Phoenix',nickname:'Fixture AI',staticIdentity,accounts:[],archived:[],capital:'0',available:'0',deposits:[],goals:[],stock:[],trades:[],trade:{in_stock:'0',revenue:'0',commission:'0',profit:'0',losses:'0',sales:0,profitable:0},farm:[],assets:[],days:[],achievements:[],game:false,advanced:true,templates:[],cloudActive:true,lastReconciliation:null,lastAccount:null};
       window.fixture={captureCalls:0,askCalls:0,deviceMode:scenario.devices,allowSetup:false,allowQuota:false,allowDevices:false};
-      const f=window.fixture;
+      const f=window.fixture;f.online=true;
+      Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>f.online});
       const media=navigator.mediaDevices;
       const getUserMedia=media.getUserMedia.bind(media);
       media.getUserMedia=(...args)=>{f.captureCalls++;return getUserMedia(...args)};
@@ -59,10 +60,11 @@ try{
         if(command==='preferences')return {ui_experimental_glass:'0',ui_fx_enabled:'0',ui_window_opacity:'100'};
         if(command==='action'&&args?.name==='profile_summary')return {id:'synthetic-profile',createdAt:1};
         if(command==='action'&&args?.name==='static-status')return staticIdentity;
+        if(command==='cloud'&&args?.name==='session'){f.sessionCalls=(f.sessionCalls??0)+1;return {state:f.session??'online'};}
         if(command==='cloud'&&args?.name==='static-identity')return staticIdentity;
         if(command==='cloud'&&args?.name==='shared')return {pending:0};
         if(command==='assistant'&&args?.name==='services')return {storage:true,ai:true};
-        if(command==='assistant'&&args?.name==='history')return f.askCalls?[{question:suggestion,result:{answer:'Synthetic answer',sources:[]}}]:[];
+        if(command==='assistant'&&args?.name==='history')return [{question:'Historical question',result:{answer:'Historical answer',sources:[]}}, ...(f.askCalls?[{question:suggestion,result:{answer:'Synthetic answer',sources:[]}}]:[])];
         if(command==='assistant'&&args?.name==='setup'){
           while(!f.allowSetup)await new Promise(r=>setTimeout(r,20));
           if(scenario.mode==='failed')throw Error('synthetic setup failure');
@@ -89,6 +91,10 @@ try{
       const pick=selector=>{const el=document.querySelector(selector),r=el.getBoundingClientRect();return {x:Math.round(r.x),y:Math.round(r.y),width:Math.round(r.width),height:Math.round(r.height),bottom:Math.round(r.bottom)}};
       return {local:pick('[data-testid=ai-local-setup]'),quota:pick('[data-testid=ai-quota-setup]'),form:pick('form.glass.card'),device:pick('[data-testid=voice-device-row]')};
     });
+    await page.getByText('Historical question',{exact:true}).count();
+    assert.equal(await page.locator('section.legal-article').count(),0,'opening AI must not render a persisted answer');
+    assert.equal(await page.locator('textarea').inputValue(),'','opening AI starts with an empty composer');
+    assert.equal(await page.evaluate(()=>window.fixture.askCalls),0);
     const initial=await dims();
     assert.ok(initial.local.height>350);
     if(scenario.width>765){assert.equal(initial.local.height,initial.quota.height);assert.equal(initial.local.bottom,initial.quota.bottom);}
@@ -142,9 +148,21 @@ try{
       await page.waitForFunction(()=>window.fixture.askCalls===2);
       assert.equal(await page.evaluate(()=>window.fixture.lastProvider),'cloud');
       await page.getByRole('button',{name:'Локально',exact:true}).click();
+      assert.equal(await page.locator('section.legal-article').count(),0,'provider change must not render historical answers');
       await page.evaluate(()=>{window.fixture.deviceMode='empty';navigator.mediaDevices.dispatchEvent(new Event('devicechange'))});
       await page.waitForFunction(()=>document.querySelector('[data-testid=voice-device-row] select').disabled);
       assert.equal((await dims()).device.height,loaded.device.height,'hotplug does not resize selector row');
+      await page.evaluate(()=>{window.fixture.online=false;window.dispatchEvent(new Event('offline'))});
+      await page.waitForFunction(()=>document.querySelector('.sidebar-profile')?.textContent.includes('Офлайн · нет связи'));
+      assert.ok(await page.getByRole('button',{name:'Облако',exact:true}).isDisabled());
+      await page.evaluate(()=>{window.fixture.online=true;window.fixture.session='signin';window.dispatchEvent(new Event('online'))});
+      await page.waitForFunction(()=>document.querySelector('.sidebar-profile')?.textContent.includes('Офлайн · войдите снова'));
+      assert.ok(await page.getByRole('button',{name:'Облако',exact:true}).isDisabled());
+      assert.notEqual(await page.locator('.sidebar-profile .server-dot').getAttribute('data-state'),'ready');
+      await page.evaluate(()=>{window.fixture.session='online';window.dispatchEvent(new Event('online'))});
+      await page.waitForFunction(()=>document.querySelector('.sidebar-profile .server-dot')?.dataset.state==='ready');
+      assert.ok(await page.getByRole('button',{name:'Облако',exact:true}).isEnabled());
+      assert.equal(await page.evaluate(()=>window.fixture.askCalls),2,'reconnection never replays a request');
     }
     assert.deepEqual(errors,[]);
     await page.close();

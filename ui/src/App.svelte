@@ -32,6 +32,7 @@
   import Guide from './Guide.svelte';
   import VexoraCenter from './VexoraCenter.svelte';
   import { identityText } from './static-identity';
+  import { parseSession, sessionLabel, type CloudSession } from './cloud-session';
   const params=new URL(location.href).searchParams;
   const view=params.get('view')??'main';
   const widget=params.get('widget')??'balance';
@@ -41,6 +42,23 @@
   const ui=(text:string)=>uiText(locale,text);
   let w=$state<Workspace|null>(null);
   let page=$state('home');
+  let cloudSession=$state<CloudSession>('local');
+  let sessionGeneration=0,sessionChecked=0,sessionPending=false;
+  async function checkCloudSession(force=false){
+    if(!['main','assistant'].includes(view))return;
+    if(!w?.cloudActive){sessionGeneration++;cloudSession='local';sessionChecked=0;sessionPending=false;return;}
+    if(navigator.onLine===false){sessionGeneration++;cloudSession='offline';sessionChecked=0;sessionPending=false;return;}
+    if(!force&&(sessionPending||Date.now()-sessionChecked<300000))return;
+    const generation=++sessionGeneration;
+    sessionPending=true;cloudSession='checking';
+    try{
+      const receipt=await api.cloud('session');
+      if(generation===sessionGeneration)cloudSession=parseSession(receipt);
+    }catch{if(generation===sessionGeneration)cloudSession='unconfirmed';}
+    finally{if(generation===sessionGeneration){sessionChecked=Date.now();sessionPending=false;}}
+  }
+  async function refreshSession(){await refresh();await checkCloudSession(true);}
+
   type AppTab='nexora'|'vexora';
   let activeApp=$state<AppTab>('nexora');
   let vexoraOpen=$state(false);
@@ -206,6 +224,7 @@
     try{
       const next=await api.workspace();
       w={...next,advanced:selectedMode??(changingMode?w?.advanced:undefined)??next.advanced};
+      void checkCloudSession();
       void checkVexoraAccess();
       if(failedRequest){error='';failedRequest=false}
     }catch(cause){failedRequest=true;error=message(cause)}
@@ -292,6 +311,7 @@
     let disposed=false;
     function keep(unlisten:UnlistenFn){if(disposed)unlisten();else teardown.push(unlisten)}
     void listen('nexora-refresh',()=>void refresh()).then(keep).catch(()=>{});
+    void listen('nexora-cloud-session-invalid',()=>{if(!sessionPending)void checkCloudSession(true);}).then(keep).catch(()=>{});
     if(view==='main')void listen<VexoraAccess>('nexora-vexora-access',event=>{
       vexoraAccessGeneration++;setVexoraAccess(event.payload);
     }).then(keep).catch(()=>{});
@@ -320,8 +340,9 @@
     const sharedTicker=view==='main'?setInterval(()=>void pollShared(),60000):null;
     // Cheap state/expiry heartbeat: native requests stay throttled to two minutes.
     const serviceTicker=view==='main'?setInterval(()=>void checkServices(),30_000):null;
+    const sessionTicker=['main','assistant'].includes(view)?setInterval(()=>{if(!document.hidden)void checkCloudSession();},30_000):null;
     const autoClose=view==='notice'?setTimeout(()=>api.native('close'),8500):null;
-    return()=>{disposed=true;teardown.forEach(fn=>fn());clearInterval(ticker);if(sharedTicker)clearInterval(sharedTicker);if(vexoraTicker)clearInterval(vexoraTicker);if(vexoraRefreshTicker)clearInterval(vexoraRefreshTicker);if(serviceTicker)clearInterval(serviceTicker);serviceMonitor.dispose();if(autoClose)clearTimeout(autoClose);clearTimeout(toastTimer)};
+    return()=>{disposed=true;sessionGeneration++;if(sessionTicker)clearInterval(sessionTicker);teardown.forEach(fn=>fn());clearInterval(ticker);if(sharedTicker)clearInterval(sharedTicker);if(vexoraTicker)clearInterval(vexoraTicker);if(vexoraRefreshTicker)clearInterval(vexoraRefreshTicker);if(serviceTicker)clearInterval(serviceTicker);serviceMonitor.dispose();if(autoClose)clearTimeout(autoClose);clearTimeout(toastTimer)};
   });
   function notify(text:string){
     clearTimeout(toastTimer);toast=ui(text);toastTimer=setTimeout(()=>toast='',2800);
@@ -377,7 +398,7 @@
     if(next==='vexora'){openVexora();return;}
     switchApplication('nexora');
     if(remember&&next!==page){tabHistory=tabHistory.slice(0,tabIndex+1);tabHistory.push(next);tabIndex=tabHistory.length-1;}
-    page=next;error='';form=null;if(next==='goals')sharedPending=0;document.querySelector('.workspace')?.scrollTo(0,0);
+    page=next;error='';form=null;if(['profile','settings'].includes(next)&&!sessionPending)void checkCloudSession(true);if(next==='goals')sharedPending=0;document.querySelector('.workspace')?.scrollTo(0,0);
   }
   function mouseHistory(event:PointerEvent){
     if(view!=='main'||!w||activeApp!=='nexora'||![3,4].includes(event.button))return;
@@ -435,7 +456,7 @@
     catch(cause){error=message(cause)}
   }
 </script>
-<svelte:window onfocus={()=>{focused=true;if(view==='main')void checkServices()}} onblur={()=>focused=false} ononline={()=>{if(view==='main'){serviceMonitor.connectionChanged();void checkVexoraAccess();}}} onoffline={()=>{if(view==='main'){serviceMonitor.connectionChanged();vexoraAccessGeneration++;setVexoraAccess({authorized:false,remaining_ms:0});}}} onpointerdown={mouseHistory} onpointerup={mouseHistory} onkeydown={event=>{if(view==='assistant'&&event.key==='Escape'&&!document.querySelector('dialog[open]'))void api.native('close');}} onauxclick={event=>{if([3,4].includes(event.button))event.preventDefault();}}/>
+<svelte:window onfocus={()=>{focused=true;void checkCloudSession();if(view==='main')void checkServices()}} onblur={()=>focused=false} ononline={()=>{void checkCloudSession(true);if(view==='main'){serviceMonitor.connectionChanged();void checkVexoraAccess();}}} onoffline={()=>{void checkCloudSession(true);if(view==='main'){serviceMonitor.connectionChanged();vexoraAccessGeneration++;setVexoraAccess({authorized:false,remaining_ms:0});}}} onpointerdown={mouseHistory} onpointerup={mouseHistory} onkeydown={event=>{if(view==='assistant'&&event.key==='Escape'&&!document.querySelector('dialog[open]'))void api.native('close');}} onauxclick={event=>{if([3,4].includes(event.button))event.preventDefault();}}/>
 <svelte:document onvisibilitychange={()=>{visible=!document.hidden;if(visible){void refresh();void pollShared()}if(view==='main')void checkServices()}}/>
 <LiquidOptics/>
 {#if view==='main'}<PointerGlow/><div class="main-glass-frame" aria-hidden="true"></div>{/if}
@@ -451,7 +472,7 @@
 
 {#if view!=='main'}
   {#if w&&view==='assistant'}
-    <section class="overlay glass assistant-overlay"><header class="overlay-header"><strong class="overlay-title" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}>NEXORA AI</strong><button class="icon-button" aria-label={t('close')} onclick={()=>api.native('close')}><X size={18}/></button></header><div class="assistant-overlay-content"><AssistantCenter {locale} game={w.game} compact voiceOnOpen={params.get('voice')==='1'}/></div></section>
+    <section class="overlay glass assistant-overlay"><header class="overlay-header"><strong class="overlay-title" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}>NEXORA AI</strong><button class="icon-button" aria-label={t('close')} onclick={()=>api.native('close')}><X size={18}/></button></header><div class="assistant-overlay-content"><AssistantCenter {locale} {cloudSession} game={w.game} compact voiceOnOpen={params.get('voice')==='1'}/></div></section>
   {:else if w}<Overlay {view} {widget} {w} {refresh} {locale}/>{:else}<section class="overlay glass"><Logo size={33}/><p>{error||ui("Загрузка…")}</p><button class="secondary" onclick={()=>api.native('close')}>{ui("Закрыть")}</button></section>{/if}
 {:else}
   <header class="titlebar" class:app-tabs-open={vexoraOpen} class:market-active={activeApp==='vexora'}>
@@ -475,7 +496,7 @@
     {/if}
     <div class="window-controls">
       {#if boot?.server&&boot.locale&&activeApp==='nexora'}<button class="icon-button service-indicator" aria-label={t('services')+' · '+serviceSummary} aria-busy={serviceReport.checking} title={'Apps Script · '+serviceText(services.storage)+'\nCloudflare AI · '+serviceText(services.ai)+'\n'+serviceSummary} onclick={()=>void checkServices(true)}><span class="server-dot" data-state={servicesState}></span></button>{/if}
-      {#if boot?.server&&boot.locale&&activeApp==='nexora'}<button class="icon-button window-profile" title={t('profile')} aria-label={t('profile')} onclick={()=>go('profile')}><CircleUserRound size={17}/></button>{/if}
+      {#if boot?.server&&boot.locale&&activeApp==='nexora'}<button class="icon-button window-profile" title={sessionLabel(locale,cloudSession)+' · '+t('profile')} aria-label={t('profile')} onclick={()=>go('profile')}><CircleUserRound size={17}/></button>{/if}
       <button class="icon-button" aria-label={t('minimize')} onclick={()=>api.native('minimize')}><Minus size={16}/></button>
       <button class="icon-button" aria-label={t('maximize')} onclick={()=>api.native('maximize')}><Square size={15}/></button>
       <button class="icon-button window-close" aria-label={t('close')} onclick={()=>api.native('close')}><X size={17}/></button></div>
@@ -532,12 +553,15 @@
             </div>
           {/each}
         </nav>
-        <button class="sidebar-profile" title={`${w.nickname||w.server} · ${t('profile')}`} onclick={()=>go('profile')}><strong>{w.nickname||w.server}</strong><small><span class="server-dot" data-state={servicesState}></span>{w.server} · {t(w.cloudActive?'cloud':'local')}</small></button>
+        <button class="sidebar-profile" title={`${w.nickname||w.server} · ${t('profile')}`} onclick={()=>go('profile')}><strong>{w.nickname||w.server}</strong><small><span class="server-dot" data-state={cloudSession==='online'?'ready':cloudSession==='signin'?'error':'unknown'}></span>{w.server} · {sessionLabel(locale,cloudSession)}</small></button>
       </aside>
       {/if}
       <main class="workspace" use:trackWorkspaceFade aria-label={page==='assistant'?'NEXORA AI':t(page)}>
         {#if guide}<Guide {locale} {go} close={()=>guide=false}/>{/if}
         <div class="workspace-content" class:finance-home={w.advanced&&page==='home'} class:simple-home={!w.advanced&&page==='home'}>
+          {#if page==='home'&&w.cloudActive&&cloudSession!=='online'}
+            <div class="notice" role="status"><span>{sessionLabel(locale,cloudSession)}</span> {#if cloudSession!=='checking'}<button class="secondary" onclick={()=>go('profile')}>{identityText(locale,'signIn')}</button>{/if}</div>
+          {/if}
           {#if page==='home'&&w.staticIdentity&&['unconfirmed','conflict'].includes(w.staticIdentity.state)}
             <div class="notice" role="status"><span>{identityText(locale,'checkProfile')}</span> <button class="secondary" onclick={()=>go('profile')}>{t('profile')}</button></div>
           {/if}
@@ -565,11 +589,11 @@
             </div>
             <button class="text-button dashboard-shortcut" onclick={()=>api.native('quick')}><kbd>Alt + N</kbd> {ui("Быстрое меню поверх игры")}</button>
           {:else if page==='legal'}{#key w.server}<div class="page-enter"><LegalCenter {locale} server={w.server}/></div>{/key}
-          {:else if page==='assistant'}<div class="page-enter"><AssistantCenter {locale} game={w.game}/></div>
+          {:else if page==='assistant'}<div class="page-enter"><AssistantCenter {locale} {cloudSession} game={w.game}/></div>
           {:else if donationUiEnabled&&page==='supporters'}<div class="page-enter"><Supporters {locale}/></div>
-          {:else if page==='profile'||page==='about'}{#key page}<div class="page-enter"><ProfileCenter {page} {w} {locale} {saveLocale} {refresh} openSettings={()=>go('settings')}/></div>{/key}
+          {:else if page==='profile'||page==='about'}{#key page}<div class="page-enter"><ProfileCenter {page} {w} {locale} {cloudSession} {saveLocale} refresh={refreshSession} openSettings={()=>go('settings')}/></div>{/key}
           {:else if page==='settings'||page==='widgets'}{#key page}<div class="page-enter">
-            <Settings {page} {w} {refresh} {locale} {saveLocale} openProfile={()=>go('profile')}/></div>{/key}
+            <Settings {page} {w} {cloudSession} refresh={refreshSession} {locale} {saveLocale} openProfile={()=>go('profile')}/></div>{/key}
           {:else}{#key page}<div class="page-enter"><Pages {page} {w} {locale} open={(spec)=>form=spec} {run} {revision}/></div>{/key}{/if}
         </div>
       </main>

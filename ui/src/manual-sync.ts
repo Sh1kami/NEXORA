@@ -117,7 +117,7 @@ export async function runManualSync(deps:SyncDeps):Promise<SyncReport>{
     return end('complete');
   }catch(cause){
     const text=typeof cause==='string'?cause:cause instanceof Error?cause.message:'';
-    const reason=/другим профилем|других профилей|разных профилей|profile already bound/i.test(text)?'identity':/разрешение Google истекло|разрешение Google отсутствует|войдите в Google|Google недоступен|отозвано/i.test(text)?'connection':'operation';
+    const reason=/другим профилем|других профилей|разных профилей|profile already bound/i.test(text)?'identity':/разрешение Google истекло|разрешение Google отсутствует|войдите в Google|Google недоступен|Google не подтвердил|Google отклонил вход|Повторно подключите Google|отозвано/i.test(text)?'connection':'operation';
     return end(result.cloudAt!==null?'partial':'failed',reason);
   }
 }

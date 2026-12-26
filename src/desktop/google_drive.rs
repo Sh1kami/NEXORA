@@ -251,6 +251,10 @@ fn ensure_identity_token_with(ledger:&nexora::Ledger,force:bool)->Result<()> {
     let response=client.post(TOKEN_URL).form(&[
         ("client_id",id),("client_secret",secret),("grant_type","refresh_token"),("refresh_token",refresh.as_str())
     ]).send().map_err(|_|"Google недоступен. Локальный режим остаётся доступен.")?;
+    // A temporarily unavailable OAuth service is not a rejected account.
+    if response.status().is_server_error() || response.status().as_u16()==429 {
+        return Err("Google недоступен. Локальный режим остаётся доступен.".into());
+    }
     let token=read_token(Ok(response))?;
     cache_identity(ledger,token.id_token.as_deref().ok_or("Повторно подключите Google, чтобы подтвердить личность.")?)
 }

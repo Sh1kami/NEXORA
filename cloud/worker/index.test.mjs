@@ -244,3 +244,23 @@ test('quota remains conservative for missing, negative, or implausibly large met
     assert.equal(quota.remaining+quota.used+quota.reserved,quota.limit);
   }
 });
+
+test('RC2 null legal history is compatible, malformed history rejected, and provider failure is not invalid_request',async t=>{
+  const app=fixture();t.after(app.close);
+  const body={question:'What does the parking rule say?',language:'en',server:'Phoenix',
+    rules_required:true,sources:[{id:1,text:'Parking is permitted only in marked spaces.'}],
+    history:[{question:'Earlier parking question',answer:null}]};
+  const response=await app.ask('compatibility',body);
+  assert.equal(response.status,200);
+  const request=app.requests.at(-1);
+  assert.equal(JSON.parse(request.messages[1].content).history[0].answer,'');
+  const malformed=await app.ask('malformed',{...body,history:[{question:'Earlier',answer:123}]});
+  assert.equal(malformed.status,400);
+  assert.equal((await malformed.json()).error,'invalid_request');
+  const denied=await app.ask('denied',body,'Bearer denied');
+  assert.equal(denied.status,401);
+  const timeout=fixture(undefined,true);t.after(timeout.close);
+  const failure=await timeout.ask('provider failure',body);
+  assert.equal(failure.status,503);
+  assert.equal((await failure.json()).error,'unavailable');
+});
