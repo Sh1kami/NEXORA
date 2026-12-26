@@ -1,0 +1,43 @@
+{
+  "approved_build": {
+    "artifact": {
+      "id": 17910475210,
+      "sha256": "a28cc972baa5afd10185b36148250f9d6afd4923fa354aaac220e07f362f70af",
+      "size_bytes": 293166152
+    },
+    "attempt": 1,
+    "attestation_sha256": "d4e5f2ef02ca4ac2b6938796c2877d5b1df14564888eed61745565f1abf43fc5",
+    "controller_sha": "cf35d74b0ee05a853a6cf3e5acab5175c54858ee",
+    "controller_tree": "c7d8ceb1d4f931bd648e03263d1faa023b83cbd4",
+    "file_sizes": {
+      "NEXORA-Portable-1.0.0-rc.3.zip": 79740036,
+      "Nexora-Setup.exe": 134321215,
+      "Nexora.exe": 80753152,
+      "update-recovery.exe": 15457280,
+      "update.exe": 15457280
+    },
+    "files": {
+      "NEXORA-Portable-1.0.0-rc.3.zip": "dfdad2ff9d7e53b363d8477588d1ff0945f851a8a77dbf058aee582851c8211d",
+      "Nexora-Setup.exe": "8b1d510864853c9c1cd84e066a73a3b0125a2101910ef4739de915649cf67962",
+      "Nexora.exe": "10aaecf1b034d9a92e003a4d558088aae95baf0e3c73c9481569a743b6c0687e",
+      "update-recovery.exe": "b2a73ef576970b653256312f57bde06f9c3123be5e83017b57ab8c764088f06f",
+      "update.exe": "b2a73ef576970b653256312f57bde06f9c3123be5e83017b57ab8c764088f06f"
+    },
+    "job": 160548128850,
+    "run": 51927300514,
+    "setup_size": 134321215,
+    "sidecar_proof_sha256": "b31f09ad481aa1a8c529fbc504c6a4c5873ba9147bbb205c136a747d6eff8692"
+  },
+  "candidate_source": "7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf",
+  "candidate_tree": "c4cc1868642b58714f6478b0fd4c55e48a771880",
+  "oauth_build_approved": false,
+  "production_release_authorized": false,
+  "publish_approved": false,
+  "purpose": "RC3_PROTECTED_EXACT_NATIVE_TEST_ONLY",
+  "rehearsal_approved": false,
+  "schema": 1,
+  "sign_approved": false,
+  "source_qa_sha": "0731aa50fd51bef9eb686bdc508ef9b3181cecea",
+  "stage1_marker_sha256": "08306f62043d368539a0bcc9874aa6d1d7f2daf5ed004c7a29443f3c48a18a81",
+  "unsigned_test_approved": true
+}

@@ -1,0 +1,100 @@
+# NON-ACTIVATING LOCAL PROPOSAL. Move to .yml only after separate owner
+# authentication, reviewed controller tree and stage-2-only marker approval.
+name: RC3 exact protected build native QA only
+on:
+  workflow_dispatch:
+    inputs:
+      approved_controller_sha:
+        type: string
+        required: true
+      approved_review_marker_sha256:
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: rc3-protected-native-test
+  cancel-in-progress: false
+env:
+  RC3_APPROVED_CONTROLLER_SHA: ${{ inputs.approved_controller_sha }}
+  RC3_APPROVED_MARKER_SHA256: ${{ inputs.approved_review_marker_sha256 }}
+  NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
+  NEXORA_UPDATE_SIGNING_KEY: ''
+  NEXORA_GOOGLE_CLIENT_ID: ''
+  NEXORA_GOOGLE_DESKTOP_SECRET: ''
+  NEXORA_CLOUD_ENDPOINT: 'https://script.google.com/macros/s/rc3-unsigned-qa-offline/exec'
+  NEXORA_AI_ENDPOINT: 'https://example.invalid/'
+  QA_ARTIFACT_TOKEN: ''
+  GITHUB_TOKEN: ''
+  GH_TOKEN: ''
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONOPTIMIZE: '0'
+jobs:
+  native-test:
+    if: github.repository == 'Sh1kami/NEXORA' && github.repository_id == '1493284579' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1'
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.24.0'
+      - name: Authenticate exact approved stage-2 inputs on trusted controller only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_HOST: github.com
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          python -I -B packaging/rc3_fetch_native_inputs.py
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+          "PRIOR_STAGE=$(Join-Path $env:RUNNER_TEMP 'nexora-rc3-exact-prior')" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: Sh1kami/NEXORA
+          ref: '7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf'
+          path: candidate-src
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Exact credential-free source contract browser and synthetic lease gates
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          & ./packaging/rc3-native-source-gates.ps1
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - name: Actual exact protected unsigned RC3 package native QA
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          & ./packaging/rc3-native-test-stage.ps1
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - name: Freeze exact validated unsigned package and native evidence
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          python -B packaging/rc3-native-overlays/rc3_main_qa_binding.py freeze --candidate candidate-src
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - name: Reverify frozen package and every evidence byte immediately before upload
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          python -B packaging/rc3-native-overlays/rc3_main_qa_binding.py verify-frozen --candidate candidate-src
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nexora-rc3-verified-unsigned-not-a-release
+          path: frozen-transfer/
+          if-no-files-found: error
+          retention-days: 7

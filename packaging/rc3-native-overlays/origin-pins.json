@@ -1,0 +1,335 @@
+{
+  "source": "7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf",
+  "source_tree": "c4cc1868642b58714f6478b0fd4c55e48a771880",
+  "source_qa": "0731aa50fd51bef9eb686bdc508ef9b3181cecea",
+  "origins": {
+    "rc3-main-achievement-native-case.mjs": {
+      "source_path": "packaging/rc3-achievement-native-case.mjs",
+      "source_sha256": "76771008b008d0384b0b369c56fcdfb0e5599ae764dd8f52faa66b4ba6488019",
+      "source_blob": "072d13520b3520fd6c8b58701ae18365c311575c",
+      "overlay_sha256": "76771008b008d0384b0b369c56fcdfb0e5599ae764dd8f52faa66b4ba6488019"
+    },
+    "rc3-main-installer-smoke.py": {
+      "source_path": "packaging/rc3-run-installer-smoke.py",
+      "source_sha256": "ceea0d7fe7883e80b26bd98e2fe2d601798409e166ab4b442390262ac34bc1a6",
+      "source_blob": "fb11fe8221d201235004f845d7b57a2bf46f194a",
+      "overlay_sha256": "3f0cb0e9d310950476e55104de7e81f5aea9dc2a500813a1cbf06e3f5f52734c"
+    },
+    "rc3-main-native-user-cases.mjs": {
+      "source_path": "packaging/stable_native_user_cases.mjs",
+      "source_sha256": "40c2362e4c6b761a941b42f5f9f61e96e3af7c6a218ad21735fdffe8e6161699",
+      "source_blob": "5e352111ce171c69ffa678543d763b19e08fc300",
+      "overlay_sha256": "e7fb71687190624e3fa87ff4964742b25b8b1da277c2e457e1a1ddeab93a1f80"
+    },
+    "rc3-main-native-user-smoke.py": {
+      "source_path": "packaging/stable_native_user_smoke.py",
+      "source_sha256": "6144708b01a27f93bdf59f764622a1bdb01376725aabee140f4b901d6ef4830e",
+      "source_blob": "db5b2bce81bcee1220bfeab686fc3637a40b0d8f",
+      "overlay_sha256": "aa1b5dd90799db1440c7a2faa87ccc4e0005884177086333273de11f558b4292"
+    },
+    "rc3-main-public-safe-qa.py": {
+      "source_path": "packaging/rc3-public-safe-qa.py",
+      "source_sha256": "4f9ab5ff8301905b479f07acdf96c621f50b8b884691c524476f7576a5f52f4c",
+      "source_blob": "94e333dc2abf18f750d7b925e64712af916d3dcb",
+      "overlay_sha256": "0f82170d8b5f5742d1ce058027f92cf653040217f1cef54427c56265006dea1a"
+    }
+  },
+  "candidate_packaging": {
+    "Update-Repair.ps1": {
+      "blob": "41bd44521952f26c2724681d636c627eb656cb2a",
+      "sha256": "44b179525607a9bf2db6df4b677c92ace6c24cfb8039c7c794e125669212c794"
+    },
+    "assistant_eval_cases.json": {
+      "blob": "c9ef3440f36b959327e5290202e829fe77af1dc7",
+      "sha256": "eecc8f7aa9c1c6134ec286254b77641e96a79a380f2aef005dbf0e48a79e8711"
+    },
+    "assistant_eval_cdp.mjs": {
+      "blob": "3c16c39dd43ce56aa369f1503687f42f673d1ee3",
+      "sha256": "ac860b0a546f341bfd9be40c2c6a47933e73d1062a5f6009f4d4e051f602b3a0"
+    },
+    "assistant_eval_uia.ps1": {
+      "blob": "39f0a9209356fc871bad34c0cce70001c12cc98c",
+      "sha256": "7aa278bbad0f5a8821fd1d85907569440d05bfd3abde2bf6fe4ba52e7f205820"
+    },
+    "assistant_voice_qa.wav": {
+      "blob": "4aef3a9b7dae0765993c65129577d570cb49f938",
+      "sha256": "0185710558ad4b5e052c632a67767710633a985690e2a269b0aeb829647eb098"
+    },
+    "benchmark_ollama.py": {
+      "blob": "47460b48c57779ef9fd3fc45598df131ad117e95",
+      "sha256": "c84069ebd4f0a3d89e4166c17787611e6c21ecffe907dabf9684fd2ab2c76d30"
+    },
+    "build.ps1": {
+      "blob": "f74ee8734f58915aa63e178436bcfe6b4cff1b98",
+      "sha256": "92ce464fc19d70608da70671b4db250a8baea5c66c1ba53988d89e1388077b8e"
+    },
+    "generate_icon.py": {
+      "blob": "5c24609bf3a758e593e38a1b5a80f8cea9016e32",
+      "sha256": "24a2f069f0d522a1ebca41f07781b02f412edd3110bb9ff74d7916c5e96f7438"
+    },
+    "google_live_qa.mjs": {
+      "blob": "42496149644c3b57dc7947c35e2a423528344a10",
+      "sha256": "c2ed5ff1bbaa2668c27f65d81ec36d60e83ae53900a27594e3593f435e816962"
+    },
+    "google_live_qa.py": {
+      "blob": "9939ab6dcd14dee6ba823e16edd13564fd0e93a0",
+      "sha256": "8fd219524d3a3996724c39f1acd336ddf3cfed966d94936a687f66740886b528"
+    },
+    "integration-release-request.json": {
+      "blob": "089155eb6e4481f9a8d22836fc4432252de75c25",
+      "sha256": "01f457677542d6b3a863d4233891a5c2469c6bf3ee31e362740cab7b14987996"
+    },
+    "legacy-upgrade-pins.json": {
+      "blob": "2c14cdd13725ac37130bf350919f556b8ca26285",
+      "sha256": "a4fe1ee86d9be22714ec69de3dc10a217be7fc107930a3909230182ab6fcb88c"
+    },
+    "legacy_update_repair_test.py": {
+      "blob": "5cef9213edddf91029a100602f7ae034274f6cf7",
+      "sha256": "12c39caf1e5f275c942c6d4aa9cb8194417689db7ae52c6d4fb467c8bd969f50"
+    },
+    "live_update_ui.mjs": {
+      "blob": "a6b813589b0a8abd43be4cbe2a55d1e5807c58a3",
+      "sha256": "0786542c1fa9831d3e6a17789eb876857965c40b4458eba306384f90ddd08b75"
+    },
+    "live_update_uia.ps1": {
+      "blob": "cb8fa2c6fd456ffca5fabcb6ad3011987c0312d4",
+      "sha256": "dcf6446d6dcbd8aec15f52a333e76078f92f9798464d2e4dbc26281b71773be9"
+    },
+    "live_update_windows.py": {
+      "blob": "2a562682086cc780c10bcf7cf172813031e15eb2",
+      "sha256": "00d6c4f58890c2050b2cf24e03302280e41fdfa325ca386090ab8f84ce18bb28"
+    },
+    "native_backdrop_qa.py": {
+      "blob": "ad9053f9bdccf04d239f34a81ea1d7ff11f48263",
+      "sha256": "c786d94171413bd6b92f0675fb5834fbecfb4e5e59d3a5fa1decf78ce630b7c6"
+    },
+    "native_main_visual.py": {
+      "blob": "291c60c2cdb13667aa25bb68133301cf3e1a18fe",
+      "sha256": "33f7bdd76dd27bae951fbc4fcf34c9d43b91fb74b448df50a3fe1696b3acf745"
+    },
+    "nexora.ico": {
+      "blob": "98439d701a0bde7b98e855db4c963fb326619a82",
+      "sha256": "a39869caf6d814b0fc49c53dbadfa3ce10fdcf472e3d88e9b773818f593cef51"
+    },
+    "nexora.iss": {
+      "blob": "12a74c439f2a7586d7a3c206b66aa7b62eb6d2b6",
+      "sha256": "4246536a4c5c85321996b24c080e40ad8773310375959afa8f2dde317e7863fa"
+    },
+    "nexora.rc": {
+      "blob": "268b4559e4807c7831a74f6d034086c8f5c619e7",
+      "sha256": "7f7dc232bc14f2065789d4c4d91a52dc455c7ccacd3d6c68016e6ccb71c0f8d1"
+    },
+    "nexora.rgba": {
+      "blob": "4aa5d8745ba81f5440da3a0c3b48bb3fa5757025",
+      "sha256": "4b551fdd0f12e1e37a65c50873ffab13dea02d34044d5bc07657707909e397e3"
+    },
+    "notification_layout_test.mjs": {
+      "blob": "ffc90d656dc4b5dddf3f3bf27185fb2b7494c4ae",
+      "sha256": "393ecc747581aba33b6dbe63b83d70442ed0dd6918c0477dff0f063c8e99dab6"
+    },
+    "premium_measure.ps1": {
+      "blob": "697b067a0130343957979abac3cddd775bf4303f",
+      "sha256": "1383c9b31813cd81896554e10d3d3a516891c5e0c107e2f1a92ce74692de6099"
+    },
+    "prepare-legal-corpus.py": {
+      "blob": "85399e037c522e226051d7e1749f8c0f30a8e69b",
+      "sha256": "4d0987fffeb3ff34ff91d487af0c79e29ea13248738eb2146949ab274d982fb7"
+    },
+    "prepare-vexora-entitlement-qa.py": {
+      "blob": "c2d3be1ac96f43b7bbb00e53df88cc361c674105",
+      "sha256": "a63ab9c6c604c95d4035e6549bdef98f6c55bea8a63416e159e73715e66852ca"
+    },
+    "prepare-vexora-vehicle-entitlement-qa.py": {
+      "blob": "c28d08485afe8e7675580beada3244f929413ab5",
+      "sha256": "f74f330fc9a302495ac52da1d8edcab7a6205438d4557495ccd36e5fb0a69234"
+    },
+    "prepare-vexora.ps1": {
+      "blob": "7bfc32b9e2f354dea8d4c09df9d6fd43013589d0",
+      "sha256": "705e34436ab028c668162e35c0ec2572fa3a75dad3c2ff26eaa9a5347d02af79"
+    },
+    "public_client_qa.py": {
+      "blob": "b11bd65fa6300da9f27a647ec35cf4e922476620",
+      "sha256": "4f50a79cfc869734aa266ce850c6433de56a3316a8f7f15308eca486eccd6eaf"
+    },
+    "publish-release.mjs": {
+      "blob": "1a018d353bddbd0ff4e9f5f4aafb46c5ca722cc2",
+      "sha256": "ef2605228537452c2bad22dfcd28b6611119a8fec04eddc8c7ef76530ebbe189"
+    },
+    "rc1-cloud-health.mjs": {
+      "blob": "02055e6dbe06b08d4889153d9ee209069cd68509",
+      "sha256": "a85be0fa7b3dbb170bef708b5b1bf482dbd7fc91aae798853ee5a743355a1498"
+    },
+    "rc1-preview-publish-preflight.mjs": {
+      "blob": "1f880224fc21eb1a0724a2754e17b7ec78c5c485",
+      "sha256": "0aacce30d19d96f847bbf4ad7ba1748f22aaa6370a965763da54ceeae03df77e"
+    },
+    "rc14_preview_rehearsal.py": {
+      "blob": "75530064fd772e67ce36f7bcbce01b63617c08c9",
+      "sha256": "6f18b0d7fe6916a219975b0cb089169fe1f70c8679b5824846b01793b7c58cf3"
+    },
+    "report_glass_benchmark.py": {
+      "blob": "d327e0ac412427df0196537bbbe10448cbe1a99f",
+      "sha256": "9f79e29a565835f38e0385e169bfac7a0a3fd569f19dd190ad353645595e0ebc"
+    },
+    "runtime_install_qa.ps1": {
+      "blob": "1954aa882e30fc600e24c07d190365f6db26ce84",
+      "sha256": "4c279249685947e97a8b7fcb5569d220b7db1aa1f01017b274b4a4384cf3756c"
+    },
+    "runtime_install_qa.py": {
+      "blob": "4266dd2c4e5b51f5ebc100cc6a6e1a8a0b3e3c7b",
+      "sha256": "8aa813d7d5d627f651bff7f7aa53bd7821b492d27b6b430bff8be836f676a7d6"
+    },
+    "runtime_install_qa_cdp.mjs": {
+      "blob": "3c38eb082da23b4a7446fb8404e32fb65d20d488",
+      "sha256": "e896cc4232c759f5097d932d5dd6fc33e0545ba88bf46aae40b52ee56c92757c"
+    },
+    "sign-update.mjs": {
+      "blob": "4ae255250b9fd5895551178c1ad61f10f5f76a95",
+      "sha256": "5d182d61af600ebdee332abc154722dddab1eeca55c930a568b0b9fcf36963a8"
+    },
+    "smoke-vehicle-entitlement-pipe.py": {
+      "blob": "f7ef4ee2956153597de650f524252db664d8403e",
+      "sha256": "651dec4cbb6d78f25fbf69dfa3056d42f54bb206e8795ab2d93f539a661d1522"
+    },
+    "smoke_windows.py": {
+      "blob": "1299648a49c3cda2be46c831a1a105c5fd7f895a",
+      "sha256": "59a8a498212666fd47fe502e96aee2c4e9b40622192bb1d6849cb1d0d62756c5"
+    },
+    "stable_native_user_cases.mjs": {
+      "blob": "90fa7b2596e72340116bfeaf0c96ee52880b77b3",
+      "sha256": "ad18687ff476473ad5124f09e5e1348d35e618b29cc642664667003b8a647d62"
+    },
+    "stable_native_user_smoke.py": {
+      "blob": "db5b2bce81bcee1220bfeab686fc3637a40b0d8f",
+      "sha256": "6144708b01a27f93bdf59f764622a1bdb01376725aabee140f4b901d6ef4830e"
+    },
+    "stable_native_visual_probe.mjs": {
+      "blob": "eeb42967c64203ed10f110e65346043698f94b7c",
+      "sha256": "c970f0fa852cb7efa5d4117538bff7e87c945eb95736f26228b0e31d83a9b2d2"
+    },
+    "stable_release_gate.py": {
+      "blob": "12cdf5413af69e0157a405527234810e7c2d54c9",
+      "sha256": "eab9cbf25bdaf7dd8b43f3ee8860b7132a704e7048cfb8462f129d9a437e6c37"
+    },
+    "stable_release_v1_gate.py": {
+      "blob": "e71ca5f1d6582f3da9b527431699a8dfb8d13d7e",
+      "sha256": "5dc1c790d8cf8908c1cdbfb23ad45e507c30ae1e8f58ee4f86a0a0041eaf7017"
+    },
+    "stable_upgrade_rehearsal.py": {
+      "blob": "434f6e6ee359dc24b974725ec89ad523b31eccb4",
+      "sha256": "b60dbb28be0ffee6f67789d488a852e3b840be8a6b220999a3055c994d5eccf3"
+    },
+    "start_menu_smoke.py": {
+      "blob": "35c6337e186be38468bdf7955b1d9d9da0ce0e31",
+      "sha256": "84d8589f2ab63557354a54ca63b45510dc349b2c6918d8dae1885a4b52e2dd7c"
+    },
+    "tauri_native_test.mjs": {
+      "blob": "2a003eb271083f0d2a0be094d0118732bfc0079d",
+      "sha256": "400f8bbcb57ae4f170952fe0802d43e5dc611bc2b6a190991cc77c93d811bd33"
+    },
+    "tauri_native_test.py": {
+      "blob": "188f487c7e01adab74a8126701204e804b7fbea6",
+      "sha256": "db4dbd0948606d49f5652a4ffd6ce6ae9f8f3d5966603f2b8dd1d540afe28bdf"
+    },
+    "test_stable_release_gate.py": {
+      "blob": "8fef46beebea130d6ba8659ac07373a977de4718",
+      "sha256": "aefdf36cbe0af051385bd7b435ba3f0cbe502db367e2ea80ac7575e29859b301"
+    },
+    "test_stable_upgrade_rehearsal.py": {
+      "blob": "c1dd5653d3f2f2e14d9d1b14e61b43755244bb34",
+      "sha256": "7cbc4c149b61512e0ca741482be935602427cc709e6bb11a2123e943f6d1f9ff"
+    },
+    "test_stable_v1_release_gate.py": {
+      "blob": "ed7bb44e565ae03b849f5c4ef1bfdcee352f583a",
+      "sha256": "a7e65e7a5f67a23bd6f8a0a00067733991140c28b052b66c019f618d256a17c1"
+    },
+    "third-party/whisper-cpp-LICENSE.txt": {
+      "blob": "e7dca554bcb802f98408383a864404e3aa4eacca",
+      "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+    },
+    "third-party/whisper-model-LICENSE.txt": {
+      "blob": "d25552598bb9c5400612159ed4bab92ce12a5ce5",
+      "sha256": "b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d"
+    },
+    "updater_native_test.py": {
+      "blob": "4def5ba3d80f0da0b52f12794b0ef71f3356318e",
+      "sha256": "62bc8daaad8cab77bf223dea74c6ba30bd4cff26113a7460ecaa04569f07200e"
+    },
+    "verify-legal-corpus.py": {
+      "blob": "d87c44efa801b47cc6dcc0aa55e309f78e3a1f32",
+      "sha256": "ac8d524381ba5093e670d6bb9e10bf3e2e0e9c1d0df2a467cd1bd14779709258"
+    },
+    "verify-rc13-compat.mjs": {
+      "blob": "e87fed1d2d89221517add2c4c36ca2c803243c42",
+      "sha256": "553a3531c0114e5b93ea70817d017f3f7a19f77d409a4760f5464852a7ae7d8c"
+    },
+    "verify-rc13-compat.test.mjs": {
+      "blob": "c0a916276d7a29cd6c88d6fd6a6ffe6390ef0979",
+      "sha256": "08347d602248d04ed30203e6f381819bea09cc39b5b03ab04f35c93fa6dbc982"
+    },
+    "verify-rc14-preview-upgrade.mjs": {
+      "blob": "3d9c55daed5b8deb7711835dbaf72ff2b8190397",
+      "sha256": "972836e5b43a7ddc030765535f3ed8c8432c74793dccfbf12fbc417bcad40428"
+    },
+    "verify-rc14-preview-upgrade.test.mjs": {
+      "blob": "29116d66016b2e4dbf524339fa65c1684b9ad12c",
+      "sha256": "59c150ea8b28b601a39005b634113aaa41490ad5cd8d117a65013bbc16a363a3"
+    },
+    "verify-release.mjs": {
+      "blob": "03f8cc8db74b3a2094c3bd0c0ad76f3cc4315473",
+      "sha256": "9ea29a4f0c1effed63fc05046d2e3a6c186f374b73fe584cc8e12020963de79e"
+    },
+    "verify-stable-upgrade.mjs": {
+      "blob": "5f345999c1b87ef3ee05ad46173ad63de4a23d08",
+      "sha256": "cc27932a107e7c118a6acb51449dac60ea380564fbc6221cc4c05cd894e6e5d6"
+    },
+    "verify-stable-upgrade.test.mjs": {
+      "blob": "a9edc5803f86dc5c84df761d66ffaf78faf32bb8",
+      "sha256": "f02096edc2a98500e2e2be22fd02e6ee56f864f2617e645c2a0d28a1fc7e7438"
+    },
+    "verify-v1-compat.test.mjs": {
+      "blob": "7480dc42a8588750d44738fa9cfa77dea98ada4c",
+      "sha256": "b234109a29f4103c4ae4e97498c31068cefcb61d2d03889ada6ce5463fe0983e"
+    },
+    "verify_v1_package.py": {
+      "blob": "da6a286952e4782c5d55ee1290931e98dcf0790c",
+      "sha256": "cadb262d2a1af3fb92dcf129fd6a4d72e2ce686221d29d5b30655df5340ae388"
+    },
+    "vexora-entitlement-QA.md": {
+      "blob": "aeab325f9901985f347e5467b4b77ef8c873d81f",
+      "sha256": "89b1bcb684b1cf8d1d474505738e0b83f7bad4dcfa3ee63bcf87e151f44688cf"
+    },
+    "vexora-pin.json": {
+      "blob": "c2a857012590bd2e9e6f9ccbe2a031f4bcca8aea",
+      "sha256": "57d0a1ffafc2922929324a62b06d6a08c4282c5aa4fa9ed0d4ae341461eb3c26"
+    },
+    "vexora_embed_process_test.mjs": {
+      "blob": "c0543293c82642c582b9bd14df35d2ad262337d1",
+      "sha256": "69419a0a255a84079da784ea897670eac565f6e8ab8eea13a9e6fb4c3a0b6234"
+    },
+    "vexora_embed_test.mjs": {
+      "blob": "bb67cc60ffd05150fac2be96012f72db0dcd5e4d",
+      "sha256": "d7814982bc0b7d6dba6c2daab77f1bebcf17fded326bae10d1c4db97c380f0bb"
+    },
+    "vexora_native_smoke.mjs": {
+      "blob": "477cd0c87786405bd0cfbf24ea106fa4eaff150a",
+      "sha256": "ca875d34bb319332e9ad4702f9d4a9991343976b41456a21aec1800fb2ff1b00"
+    },
+    "vexora_native_smoke.py": {
+      "blob": "19b1de4da072262df5d29e70b4a968fc57ae1e84",
+      "sha256": "bea12a32dab24da89102433e6de6d8d17de60599d49331dd69f31624678f73d9"
+    },
+    "website_preview_test.mjs": {
+      "blob": "38c9d9c0f316ab2669a7be95981de398665aff0e",
+      "sha256": "094b4dbaeb82d54d837c8f8022adf9819197fd4fa3b3b47a4cce440a6091de4a"
+    },
+    "wizard-brand.png": {
+      "blob": "90bc8c10c2efc301d2037fdf051ca32a6e7fb3a3",
+      "sha256": "79bacfa36736be86793acaef03ff25c0970652228aa3d5ea8aa3532c916ea70e"
+    },
+    "wizard-mark.png": {
+      "blob": "c206d452c23f1b3a5207d4a4c78a90962c7b2c5e",
+      "sha256": "4a9e63739856a6c06540caed89cd9b5e816038e3b839ec4a0cb1f6fc2c25ab2b"
+    }
+  }
+}
