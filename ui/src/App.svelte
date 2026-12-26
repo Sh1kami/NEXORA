@@ -553,7 +553,10 @@
             </div>
           {/each}
         </nav>
-        <button class="sidebar-profile" title={`${w.nickname||w.server} · ${t('profile')}`} onclick={()=>go('profile')}><strong>{w.nickname||w.server}</strong><small><span class="server-dot" data-state={cloudSession==='online'?'ready':cloudSession==='signin'?'error':'unknown'}></span>{w.server} · {sessionLabel(locale,cloudSession)}</small></button>
+        <button class="sidebar-profile" title={`${w.nickname||w.server} · ${w.server} · ${sessionLabel(locale,cloudSession)} · ${t('profile')}`} onclick={()=>go('profile')}>
+          <strong>{w.nickname||w.server}</strong>
+          <small><span class="server-dot" aria-hidden="true" data-state={cloudSession==='online'?'ready':cloudSession==='signin'?'error':'unknown'}></span><span class="sidebar-status-text">{w.server} · {sessionLabel(locale,cloudSession)}</span></small>
+        </button>
       </aside>
       {/if}
       <main class="workspace" use:trackWorkspaceFade aria-label={page==='assistant'?'NEXORA AI':t(page)}>

@@ -31,7 +31,12 @@
       for(const node of desired){
         const outer=root.classList.contains('child-window');
         const opacity=parseFloat(getComputedStyle(node).getPropertyValue('--widget-opacity'));
-        const alpha=outer?Math.min(1,Math.max(0,Number.isFinite(opacity)?opacity:.73)):.42;
+        // Optical panes retain their existing geometry/shading. Main cards
+        // need the same readable tint hierarchy as CSS cards on the native
+        // canvas, particularly when the user chooses low window opacity.
+        const canvasAlpha=parseFloat(style.getPropertyValue('--window-alpha'));
+        const mainAlpha=Math.min(.82,Math.max(.55,1-(Number.isFinite(canvasAlpha)?canvasAlpha:.85)*.70));
+        const alpha=outer?Math.min(1,Math.max(0,Number.isFinite(opacity)?opacity:.73)):node.matches('dialog')?Math.max(.68,mainAlpha):mainAlpha;
         const options:GlassOptions={
           tone:'dark',tint:'rgb('+material+' / '+alpha+')',bezel:compact?18:28,depth:compact?23:40,
           gap:compact?7:15,ior:1.52,blur:blur*.64,saturate:1.3,rainbow:compact?0:.8,

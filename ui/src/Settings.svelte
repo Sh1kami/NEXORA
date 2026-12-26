@@ -139,7 +139,10 @@
         if(action==='pull-finances'){await refresh();return `${tr(locale,'driveApplied')} · ${result?.applied??0}`;}
         if(action==='publish-finances'&&result?.unchanged)return tr(locale,'driveCurrent');
       }
-      finally{await googleStatus().catch(()=>{});if(['connect','disconnect','revoke'].includes(action))void refresh();}
+      finally{
+        if(['connect','disconnect','revoke'].includes(action))await syncDone();
+        else await googleStatus().catch(()=>{});
+      }
     },caption);
   }
   async function connectGoogle(){
@@ -323,6 +326,7 @@
       {#if exported}<div class="quote"><p>{ui("Сохраните код отдельно от файла профиля.")}</p><code>{exported}</code><button class="text-button" onclick={()=>exported=''}>{ui("Скрыть код")}</button></div>{/if}
       {#if google?.available}
         <h3>Google Drive</h3>
+        {#if google.connected&&cloudSession!=='online'}<p class="muted" role="status">{identityText(locale,'googleGrantStored')}</p>{/if}
         <div class="actions">
           {#if google.connected}
             <button class="text-button" disabled={busy||syncBusy} onclick={()=>drive('disconnect',ui("Аккаунт Google отключён на этом компьютере"))}>{ui("Отключить Google")}</button>

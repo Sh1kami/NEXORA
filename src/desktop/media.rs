@@ -115,6 +115,8 @@ fn cloud_session_failures_do_not_claim_authentication() {
     assert_eq!(google_session_error("Google недоступен. Локальный режим остаётся доступен."), "offline");
     assert_eq!(google_session_error("Google отклонил вход. Войдите в аккаунт снова."), "signin");
     assert_eq!(google_session_error("Некорректный ответ Google"), "unconfirmed");
+    assert_eq!(google_session_error("Google не подтвердил обновление входа. Повторите проверку позже."), "unconfirmed");
+    assert_eq!(google_session_error("Google обновил разрешение без подтверждения личности. Повторите проверку позже."), "unconfirmed");
 }
 
 pub fn sync(state: &State, background: bool) -> Result<Value> {

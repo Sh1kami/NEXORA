@@ -150,7 +150,8 @@ try{
   if(!baseline){
     assert.equal(await page.evaluate(()=>document.documentElement.style.getPropertyValue('--window-alpha')),'0.65');
     // Verify actual transparent Chromium pixels, not just a CSS variable. The
-    // sidebar must stay near the same native window alpha in all FX modes.
+    // native canvas keeps the saved alpha; the local sidebar is darker,
+    // remains translucent, and never introduces another backdrop pane.
     const sidebarPixels=async(mode)=>{
       await page.evaluate(mode=>{document.documentElement.dataset.effects=mode},mode);
       // Keep all actual optical/content children visible. Sample the empty top inset.
@@ -165,7 +166,7 @@ try{
           const sample=(x,y)=>ctx.getImageData(Math.round(x*devicePixelRatio),Math.round(y*devicePixelRatio),1,1).data[3];
           return {sidebar:sample(box.x+box.width/2,box.y+8),canvas:sample(box.x+box.width+5,box.y+8),filter:getComputedStyle(document.querySelector('.sidebar')).backdropFilter};
         },{box,bytes:png.toString('base64')});
-        assert.ok(result.canvas>=158&&result.canvas<=180&&result.sidebar>=155&&result.sidebar<=195&&Math.abs(result.sidebar-result.canvas)<=26&&result.filter==='none',JSON.stringify({mode,...result}));
+        assert.ok(result.canvas>=158&&result.canvas<=180&&result.sidebar>=200&&result.sidebar<=223&&result.sidebar-result.canvas>=24&&result.sidebar-result.canvas<=65&&result.filter==='none',JSON.stringify({mode,...result}));
         assert.equal(await page.locator('.sidebar.lg-host,.sidebar .lg-pane').count(),0);
       }
     };

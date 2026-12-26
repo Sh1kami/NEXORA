@@ -67,10 +67,10 @@
       const current=await api.cloud<{staged:boolean}>('status');
       if(!current.staged){
         const discovered=await api.cloud<{existing:boolean}>('google-profile-status');
-        if(discovered.existing){error=idText('linkedLocal');return;}
+        if(discovered.existing){error=idText('linkedLocal');await syncDone();return;}
       }
       await api.cloud('enable');await syncDone();toast=idText('googleLinked');
-    }catch(cause){if(loginRequest===request||loginRequest===null){error=message(cause);void refresh();}}
+    }catch(cause){if(loginRequest===request||loginRequest===null){error=message(cause);await syncDone();}}
     finally{if(loginRequest===request||loginRequest===null){loginRequest=null;busy=false;}}
   }
   async function cancelSignIn(){
@@ -128,6 +128,8 @@
   <section class="glass card">
     <h2>Google · NEXORA</h2>
     <p class="muted">{cloudSession==='online'?idText('googleLinked'):sessionLabel(locale,cloudSession)}</p>
+    {#if google?.connected&&cloudSession!=='online'}<p class="muted" role="status">{idText('googleGrantStored')}</p>{/if}
+    {#if loginRequest}<p class="muted" role="status">{t('googleWaiting')}</p>{/if}
     {#if google?.available}<div class="actions">{#if cloudSession==='offline'||cloudSession==='unconfirmed'}<button class="secondary" disabled={busy||syncBusy} onclick={refresh}>{t('refresh')}</button>{/if}<button class={cloudSession==='online'?'secondary':'primary'} disabled={busy||syncBusy} onclick={signIn}>{cloudSession==='online'?idText('googleRetry'):idText('signIn')}</button>
       {#if loginRequest}<button class="secondary" onclick={cancelSignIn}>{t('cancel')}</button>{/if}</div>{/if}
     {#if w.cloudActive||syncCloud}<SyncBackupPanel {locale} cloud={syncCloud} {google} disabled={busy||cloudSession!=='online'} onDone={syncDone}/>{/if}

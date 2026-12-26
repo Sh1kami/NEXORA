@@ -22,9 +22,9 @@ await new Promise(resolve=>app.listen(0,'127.0.0.1',resolve));
 const origin='http://127.0.0.1:'+app.address().port;
 const out=process.env.NEXORA_NAV_QA_OUTPUT??join(tmpdir(),'nexora-navigation-glass');
 await mkdir(out,{recursive:true});
-async function fixture(page,locale='ru',activeFarm=false,advanced=false){
+async function fixture(page,locale='ru',activeFarm=false,advanced=false,variant={}){
   await page.route('**/*',route=>route.request().url().startsWith(origin+'/')||route.request().url().startsWith('data:')?route.continue():route.abort());
-  await page.addInitScript(({locale,activeFarm,advanced})=>{
+  await page.addInitScript(({locale,activeFarm,advanced,variant})=>{
     const now=Math.floor(Date.now()/1000);
     const work={id:'farm-1',title:'Таксист',state:'Running',active_seconds:3660,account:'cash',income:'2400',expense:'400',net:'2000',hourly:'1967',comment:'',trips:[],needsConfirmation:false};
     const rows=[{id:'operation-demo',date:now,kind:3,amount:'400',debit:'Наличные',credit:null,debit_id:'cash',credit_id:null,category:'Заправка',comment:'Тестовый расход',version:1}];
@@ -39,6 +39,7 @@ async function fixture(page,locale='ru',activeFarm=false,advanced=false){
       days:[{unix_day:Math.floor(now/86400),capital:'80000',available:'30000',income:'400',expense:'100',interest:'0',realized_trade:'0'}],
       achievements:[],game:false,advanced,templates:[],cloudActive:true,lastReconciliation:null,lastAccount:'cash',favoriteFarm:'Таксист',farmWidget:false,farmCaptureReady:false};
     const prefs={ui_experimental_glass:'1',ui_effects:'balanced',ui_window_opacity:'65',ui_fx_enabled:'1',ui_star_dismissed:'1',ui_reduced_motion:'0',ui_theme:'graphite'};
+    Object.assign(workspace,variant.workspace??{});Object.assign(prefs,variant.prefs??{});
     const callbacks=new Map(),listeners=new Map();let next=1;
     const state=window.fixture={workspace,prefs,actions:[],native:[],rows,clipboard:null};
     Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{state.clipboard=value;}}});
@@ -80,6 +81,7 @@ async function fixture(page,locale='ru',activeFarm=false,advanced=false){
         if(args.name==='status')return {ready:false,session:null,activeJob:null,config:{slots:[],interval:3,maxDelta:1000000,delivery:false,reportRegion:null},capability:{mode:'manual',balance:false,report:null},status:null};
         return null;
       }
+      if(command==='cloud'&&args.name==='session'&&variant.session)return {state:variant.session};
       if(command==='cloud'&&args.name==='directory')return {players:[{nickname:'Игрок QA',server:'Phoenix',static_id:'3795',stats:{achievements:'2'},goals:[],cosmetics:null}],more:false};
       if(command==='cloud'&&args.name==='status')return {available:false,enabled:false,connected:false,staged:false,status:{pending:0,conflicts:0},conflicts:[],stockRejections:[]};
       if(command==='google_drive'&&args.name==='status')return {available:false,connected:false};
@@ -97,7 +99,7 @@ async function fixture(page,locale='ru',activeFarm=false,advanced=false){
       if(command==='update_command'&&args.name==='check')return {status:'up_to_date'};
       return null;
     }};
-  },{locale,activeFarm,advanced});
+  },{locale,activeFarm,advanced,variant});
 }
 async function screenshot(page,name){
   await page.screenshot({path:join(out,name+'.png'),animations:'disabled',omitBackground:false});
@@ -230,6 +232,87 @@ try{
   console.log('simple property gap',simpleGap);if(!baseline)assert.ok(simpleGap>=10);
   await screenshot(page,'simple-property');
   await page.setViewportSize({width:680,height:650});await page.waitForTimeout(150);await noOverflow(page);await screenshot(page,'compact');
+  // Expanded, localized sidebar status and inset glass must stay inside the
+  // real WebView layout, not be made invisible to hide overflow.
+  for(const variant of [
+    {locale:'ru',width:1280,height:850,opacity:'65',effects:'balanced',session:'signin',nickname:'Демо · тестовый профиль',status:'Офлайн · войдите снова',theme:'graphite'},
+    {locale:'uk',width:920,height:650,opacity:'65',effects:'balanced',session:'unconfirmed',nickname:'ДужеДовгийТестовийПрофіль123',status:'Офлайн · вхід не підтверджено',theme:'violet',liquid:'0'},
+    {locale:'en',width:1024,height:700,opacity:'15',effects:'high',session:'unconfirmed',nickname:'LongTestNicknameWithoutSpaces',status:'Offline · sign-in unconfirmed',theme:'ocean'},
+    {locale:'kk',width:940,height:650,opacity:'15',effects:'minimal',session:'signin',nickname:'ҰзынСынақПайдаланушы',status:'Офлайн · қайта кіріңіз',theme:'ember'},
+  ]){
+    const sample=await browser.newPage({viewport:{width:variant.width,height:variant.height},deviceScaleFactor:1.25});
+    sample.setDefaultTimeout(10000);sample.on('pageerror',e=>errors.push(e.message));
+    await fixture(sample,variant.locale,false,true,{session:variant.session,workspace:{nickname:variant.nickname},prefs:{ui_window_opacity:variant.opacity,ui_effects:variant.effects,ui_theme:variant.theme,ui_experimental_glass:variant.liquid??'1'}});
+    await sample.goto(origin+'/');await sample.locator('.sidebar-profile').waitFor();await sample.waitForFunction(status=>document.querySelector('.sidebar-profile small')?.textContent.includes(status),variant.status);
+    await sample.waitForTimeout(300);
+    const pixels=await sample.screenshot({path:join(out,'sidebar-tint-'+variant.locale+'.png'),omitBackground:true,animations:'disabled'});
+    const result=await sample.evaluate(async({bytes,status})=>{
+      const image=new Image();image.src='data:image/png;base64,'+bytes;await image.decode();
+      const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;const g=canvas.getContext('2d');g.drawImage(image,0,0);
+      const at=(x,y)=>Array.from(g.getImageData(Math.round(x*devicePixelRatio),Math.round(y*devicePixelRatio),1,1).data);
+      const sidebar=document.querySelector('.sidebar'),profile=document.querySelector('.sidebar-profile'),small=profile.querySelector('small'),active=sidebar.querySelector('nav button.active');
+      const sr=sidebar.getBoundingClientRect(),pr=profile.getBoundingClientRect(),st=small.getBoundingClientRect(),ar=active.getBoundingClientRect();
+      const range=document.createRange();range.selectNodeContents(small);
+      const rects=Array.from(range.getClientRects()).map(r=>({left:r.left,right:r.right,top:r.top,bottom:r.bottom}));
+      const rail=at(sr.left+sr.width/2,sr.top+9),background=at(sr.right+5,sr.top+9),inset=at(pr.right-7,pr.top+pr.height/2),activePixel=at(ar.right-10,ar.top+ar.height/2);
+      const card=document.querySelector('.finance-panel,.workspace .glass.card'),cr=card?.getBoundingClientRect();
+      const cardPixel=cr?at(cr.left+12,cr.top+12):null;
+      const cv=document.createElement('canvas');cv.width=cv.height=1;const ctx=cv.getContext('2d');ctx.fillStyle=getComputedStyle(small).color;ctx.fillRect(0,0,1,1);const fg=Array.from(ctx.getImageData(0,0,1,1).data).slice(0,3);
+      const white=p=>p.slice(0,3).map(v=>v*p[3]/255+255*(1-p[3]/255));
+      const lum=rgb=>rgb.map(v=>{const x=v/255;return x<=.04045?x/12.92:((x+.055)/1.055)**2.4}).reduce((v,c,i)=>v+c*[.2126,.7152,.0722][i],0);
+      const contrast=(a,b)=>{const l=[lum(a),lum(b)].sort((a,b)=>a-b);return(l[1]+.05)/(l[0]+.05)};
+      const contained=rects.every(r=>r.left>=pr.left-1&&r.right<=pr.right+1&&r.top>=pr.top-1&&r.bottom<=pr.bottom+1);
+      return {status:small.textContent,contained,overflow:small.scrollWidth-small.clientWidth,title:profile.title,rail,background,inset,activePixel,cardPixel,contrast:contrast(fg,white(inset)),railDarkness:lum(white(background))-lum(white(rail)),insetDarkness:lum(white(rail))-lum(white(inset)),filter:getComputedStyle(sidebar).backdropFilter,optics:sidebar.matches('.lg-host')||!!sidebar.querySelector('.lg-pane'),sidebarOverflow:sidebar.scrollWidth-sidebar.clientWidth,smallWidth:st.width};
+    },{bytes:pixels.toString('base64'),status:variant.status});
+    console.log('sidebar-localized',variant.locale,JSON.stringify(result));
+    if(!baseline){
+      assert.ok(result.status.includes(variant.status));assert.ok(result.contained,JSON.stringify(result));assert.ok(result.overflow<=1);assert.ok(result.sidebarOverflow<=1);assert.ok(result.title.includes(variant.nickname)&&result.title.includes(variant.status));assert.ok(result.rail[3]>=result.background[3]+14);assert.ok(result.rail[3]<255);assert.ok(result.inset[3]>result.rail[3]);assert.ok(result.railDarkness>.065);assert.ok(result.contrast>=4.5,JSON.stringify(result));assert.equal(result.filter,'none');assert.equal(result.optics,false);
+      await noOverflow(sample);
+      if(variant.locale==='ru'){
+        const collapse=sample.locator('.collapse-sidebar');await collapse.click();await sample.locator('.sidebar-profile').waitFor({state:'hidden'});await collapse.click();await sample.locator('.sidebar-profile').waitFor();
+        assert.ok((await sample.locator('.sidebar-profile small').textContent()).includes(variant.status));
+        await sample.locator('.sidebar-profile').click();await sample.locator('.workspace .card').first().waitFor();
+        await sample.setViewportSize({width:680,height:650});await sample.locator('.sidebar-profile').waitFor({state:'hidden'});await noOverflow(sample);
+      }
+    }
+    await sample.close();
+  }
+  // Low-opacity simple mode retains a distinct bottom rail with the real
+  // dashboard and the overlay-free native navigation fallback.
+  const simpleLow=await browser.newPage({viewport:{width:800,height:680},deviceScaleFactor:1.25});simpleLow.setDefaultTimeout(10000);
+  simpleLow.on('pageerror',e=>errors.push(e.message));await fixture(simpleLow,'en',false,false,{session:'offline',prefs:{ui_window_opacity:'15',ui_effects:'balanced',ui_theme:'forest',ui_experimental_glass:'0'}});
+  await simpleLow.goto(origin+'/');await simpleLow.locator('.bottom-nav').waitFor();await simpleLow.waitForTimeout(250);
+  const simplePng=await simpleLow.screenshot({path:join(out,'simple-low-opacity.png'),omitBackground:true,animations:'disabled'});
+  const simpleRail=await simpleLow.evaluate(async bytes=>{const im=new Image();im.src='data:image/png;base64,'+bytes;await im.decode();const c=document.createElement('canvas');c.width=im.width;c.height=im.height;const g=c.getContext('2d');g.drawImage(im,0,0);const n=document.querySelector('.bottom-nav'),b=n.getBoundingClientRect();const at=(x,y)=>Array.from(g.getImageData(Math.round(x*devicePixelRatio),Math.round(y*devicePixelRatio),1,1).data);return {rail:at(b.x+b.width/2,b.y+5),canvas:at(b.x+b.width/2,b.y-5),filter:getComputedStyle(n).backdropFilter,optics:n.matches('.lg-host')||!!n.querySelector('.lg-pane')};},simplePng.toString('base64'));
+  console.log('simple-low-opacity',simpleRail);if(!baseline){assert.ok(simpleRail.rail[3]>=simpleRail.canvas[3]+14&&simpleRail.rail[3]<255);assert.equal(simpleRail.filter,'none');assert.equal(simpleRail.optics,false);await noOverflow(simpleLow);}
+  await simpleLow.close();
+  // Minimum native dimensions, minimum window opacity and reduced effects:
+  // contrast from actual transparent pixels composited over a white desktop.
+  for(const advanced of [true,false]){
+    const narrow=await browser.newPage({viewport:{width:600,height:450},deviceScaleFactor:1.25});narrow.setDefaultTimeout(10000);
+    narrow.on('pageerror',e=>errors.push(e.message));
+    await fixture(narrow,'ru',false,advanced,{prefs:{ui_window_opacity:'15',ui_effects:'minimal'}});
+    await narrow.goto(origin+'/');
+    if(advanced)await narrow.locator('.sidebar').getByRole('button',{name:'История',exact:true}).click();
+    else{await narrow.locator('.bottom-nav').getByRole('button',{name:'Ещё',exact:true}).click();await narrow.getByRole('button',{name:'История',exact:true}).click();}
+    await narrow.waitForTimeout(300);
+    for(const control of [narrow.locator('.toolbar input').first(),narrow.locator('.toolbar select').first()]){
+      await control.scrollIntoViewIfNeeded();
+      const box=await control.boundingBox(),png=await narrow.screenshot({omitBackground:true,animations:'disabled'});
+      const result=await control.evaluate(async(e,{box,bytes})=>{
+        const im=new Image();im.src='data:image/png;base64,'+bytes;await im.decode();
+        const c=document.createElement('canvas');c.width=im.width;c.height=im.height;const ctx=c.getContext('2d');ctx.drawImage(im,0,0);
+        const pixel=Array.from(ctx.getImageData(Math.round((box.x+box.width*.65)*devicePixelRatio),Math.round((box.y+7)*devicePixelRatio),1,1).data);
+        const a=pixel[3]/255,bg=pixel.slice(0,3).map(v=>v*a+255*(1-a)),rgb=s=>s.match(/[0-9.]+/g).slice(0,3).map(Number);
+        const lum=values=>values.map(v=>{const x=v/255;return x<=.04045?x/12.92:((x+.055)/1.055)**2.4;}).reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);
+        const contrast=fg=>{const l=[lum(fg),lum(bg)].sort((a,b)=>a-b);return(l[1]+.05)/(l[0]+.05)};
+        return {tag:e.tagName,pixel,text:contrast(rgb(getComputedStyle(e).color)),placeholder:e instanceof HTMLInputElement?contrast(rgb(getComputedStyle(e,'::placeholder').color)):null};
+      },{box,bytes:png.toString('base64')});
+      console.log('minimum native field contrast',advanced,result);
+      if(!baseline){assert.ok(result.pixel[3]<255);assert.ok(result.text>=4.5,JSON.stringify(result));if(result.placeholder!==null)assert.ok(result.placeholder>=4.5,JSON.stringify(result));}
+    }
+    await noOverflow(narrow);await narrow.close();
+  }
   console.log('page errors',errors);if(!baseline)assert.deepEqual(errors,[]);
   console.log('PASS navigation, field menu, property and disclosure geometry; screenshots:',out);
 }finally{await browser?.close();app.close();}

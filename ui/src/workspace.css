@@ -247,25 +247,58 @@
 .farm-overlay-manual{margin-left:auto;white-space:nowrap;flex:none;font-size:.65rem;color:var(--muted)}
 .farm-overlay-job-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
-/* Native desktop blur is already composed below WebView. Refraction is
-   deliberately not attached to navigation: its full-area optical pane
-   otherwise replaces this tint with an opaque-looking sampled backdrop. */
+/* Native desktop blur is already composed below WebView. Tint the rail
+   separately from the native canvas (even with CSS optics disabled). Adapt
+   only the local tint to the saved canvas alpha: low opacity can still show
+   the desktop, but bright wallpaper must not wash out navigation text. */
+:root.main-window[data-main-stage="workspace"]{
+  --workspace-rail-alpha:clamp(.52,calc(1 - var(--window-alpha) * .68),.80);
+  --workspace-pane-alpha:clamp(.48,calc(1 - var(--window-alpha) * .72),.80);
+  --workspace-rail-fill:linear-gradient(150deg,rgb(var(--material)/var(--workspace-rail-alpha)),rgb(var(--canvas)/min(.84,calc(var(--workspace-rail-alpha) + .035))));
+  --workspace-pane-fill:linear-gradient(150deg,rgb(var(--material)/var(--workspace-pane-alpha)),rgb(var(--canvas)/min(.84,calc(var(--workspace-pane-alpha) + .06))));
+  --workspace-inset-fill:linear-gradient(150deg,rgb(var(--canvas)/.52),rgb(var(--material)/.42));
+}
 :root.main-window[data-main-stage="workspace"] .nexora-workspace :is(.sidebar.glass,.bottom-nav.glass){
-  background:linear-gradient(150deg,rgb(var(--material)/.16),rgb(var(--canvas)/.12));
+  background:var(--workspace-rail-fill);
   backdrop-filter:none;
   box-shadow:inset 0 1px var(--divider),0 5px 18px rgb(0 0 0/.10);
 }
 :root.main-window[data-main-stage="workspace"][data-effects=minimal] .nexora-workspace :is(.sidebar.glass,.bottom-nav.glass){box-shadow:none}
+.nexora-workspace .sidebar-profile{
+  background:var(--workspace-inset-fill);border:1px solid var(--line);border-radius:13px;
+  box-shadow:inset 0 1px var(--divider);margin-top:6px;
+}
+.nexora-workspace .sidebar-profile small{color:color-mix(in srgb,var(--muted) 70%,var(--text))}
+.nexora-workspace .sidebar-profile:hover{background:var(--workspace-pane-fill);border-color:var(--accent-edge)}
+:root[data-effects=minimal] .nexora-workspace .sidebar-profile{box-shadow:none}
+/* Intentionally retain the richer hero balance and native-owned optical
+   surfaces. Other aligned cards use a quieter dark tint, not a second blur. */
+:root.main-window[data-main-stage="workspace"]:not([data-effects=minimal]) .nexora-workspace .workspace :is(.card.glass,.finance-panel.glass,.finance-metrics.glass,.metrics.glass,.list-row.glass,.goal-item.glass,.player-card.glass,.simple-card.glass,.empty.glass):not(.lg-host){
+  --glass-fill:var(--workspace-pane-fill);--liquid-tint:var(--workspace-pane-fill);
+  background:var(--workspace-pane-fill);
+}
+:root.main-window[data-main-stage="workspace"]:not([data-effects=minimal]) .nexora-workspace :is(.simple-action-panel .quick-simple button.glass,.privacy-option,.player-detail,.ai-consent,.segment.inline){
+  background:var(--workspace-inset-fill);
+}
+:root.main-window[data-main-stage="workspace"]:not([data-effects=minimal]) .nexora-workspace .notice:not(.error){
+  background:var(--workspace-pane-fill);border:1px solid var(--line);
+}
+.nexora-workspace .notice{flex-wrap:wrap;min-width:0}
+.nexora-workspace .notice>span{min-width:0;overflow-wrap:anywhere}
+:root.main-window[data-main-stage="workspace"]:not([data-effects=minimal]) .nexora-workspace .simple-action-panel .quick-simple button.glass:hover:not(:disabled){
+  background:var(--surface-active);
+}
 :root.main-window .nexora-workspace .bottom-nav::before{
   border-radius:999px;
-  background:linear-gradient(150deg,rgb(var(--material)/.48),rgb(var(--canvas)/.24));
+  background:linear-gradient(150deg,rgb(var(--material)/.65),rgb(var(--canvas)/.38));
   box-shadow:inset 0 0 0 1px var(--accent-edge),inset 0 1px var(--divider);
   transition:transform 280ms cubic-bezier(.18,.85,.24,1);
 }
 .nexora-workspace .bottom-nav button,.nexora-workspace .sidebar nav button{border-radius:999px}
 .nexora-workspace .bottom-nav button:active{transform:none}
 .nexora-workspace .sidebar nav button.active{
-  background:linear-gradient(150deg,rgb(var(--material)/.48),rgb(var(--canvas)/.24));
+  background:linear-gradient(150deg,rgb(var(--material)/.65),rgb(var(--canvas)/.38));
+  box-shadow:inset 0 1px var(--divider);
 }
 :root[data-effects=minimal] .bottom-nav::before,:root.reduce-motion .bottom-nav::before,:root[data-glass-adaptive="1"][data-glass-game="1"] .bottom-nav::before{transition:none!important}
 @media(prefers-reduced-motion:reduce){.nexora-workspace .bottom-nav::before{transition:none!important}}
@@ -286,7 +319,8 @@
 /* Field surfaces are translucent; menus use a stronger tint to keep text
    legible over arbitrary content. Native OS select fallback is unchanged. */
 :root.main-window[data-main-stage="workspace"]{
-  --field-fill:linear-gradient(145deg,rgb(var(--material)/.34),rgb(var(--canvas)/.42));
+  --workspace-field-alpha:clamp(.50,calc(1 - var(--window-alpha) * .70),.84);
+  --field-fill:linear-gradient(145deg,rgb(var(--material)/var(--workspace-field-alpha)),rgb(var(--canvas)/min(.88,calc(var(--workspace-field-alpha) + .08))));
   --field-popover-fill:linear-gradient(145deg,rgb(var(--material)/.86),rgb(var(--canvas)/.80));
   --field-popover-filter:blur(8px) saturate(115%);
 }

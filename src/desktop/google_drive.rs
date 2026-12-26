@@ -160,7 +160,7 @@ fn authorize(client: &Client, id: &str, desktop_secret: &str,request:Option<Uuid
             Ok(None)
         };
         let (status, body) = if matches!(&code, Ok(Some(_))) {
-            ("200 OK", "Вернитесь в NEXORA для завершения входа.")
+            ("200 OK", "Код Google получен. Вернитесь в NEXORA: вход завершится после подтверждения в приложении.")
         } else {
             (
                 "400 Bad Request",
@@ -219,6 +219,23 @@ fn identity_cache_values(token:&str)->Result<(String,String)> {
     let protected=nexora::vault::protect(token.as_bytes()).map_err(err)?;
     Ok((STANDARD.encode(protected),expires.min(now+900).to_string()))
 }
+// Only an actual identity from the successful Google code exchange can avoid
+// the redundant refresh exchange. Missing identity still needs a fresh
+// Google response; invalid/expired identity fails the unchanged seal check.
+fn signin_identity_values(
+    initial: Option<&str>,
+    fresh: impl FnOnce() -> Result<Zeroizing<String>>,
+    seal: impl FnOnce(&str) -> Result<(String,String)>,
+) -> Result<(String,String)> {
+    match initial.filter(|identity|!identity.is_empty()) {
+        Some(identity) => seal(identity),
+        None => {
+            let identity=fresh()?;
+            seal(identity.as_str())
+        }
+    }
+}
+
 fn cache_identity(ledger:&nexora::Ledger, token:&str) -> Result<()> {
     let (protected,expires)=identity_cache_values(token)?;
     ledger.set_local_setting("google_identity_expires","0").map_err(err)?;
@@ -248,15 +265,34 @@ fn ensure_identity_token_with(ledger:&nexora::Ledger,force:bool)->Result<()> {
     let (id,secret)=configuration().ok_or("В этой сборке вход Google не настроен")?;
     let refresh=stored_refresh(&stored)?;
     let client=Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(20)).build().map_err(err)?;
-    let response=client.post(TOKEN_URL).form(&[
+    let identity=read_refresh_identity(client.post(TOKEN_URL).form(&[
         ("client_id",id),("client_secret",secret),("grant_type","refresh_token"),("refresh_token",refresh.as_str())
-    ]).send().map_err(|_|"Google недоступен. Локальный режим остаётся доступен.")?;
-    // A temporarily unavailable OAuth service is not a rejected account.
-    if response.status().is_server_error() || response.status().as_u16()==429 {
-        return Err("Google недоступен. Локальный режим остаётся доступен.".into());
+    ]).send())?;
+    cache_identity(ledger,identity.as_str())
+}
+
+// A provider outage or incomplete refresh response is not an account logout.
+const REFRESH_OFFLINE: &str = "Google недоступен. Локальный режим остаётся доступен.";
+const REFRESH_REAUTH: &str = "Google отклонил вход. Войдите в аккаунт снова.";
+const REFRESH_UNCONFIRMED: &str = "Google не подтвердил обновление входа. Повторите проверку позже.";
+const REFRESH_NO_IDENTITY: &str = "Google обновил разрешение без подтверждения личности. Повторите проверку позже.";
+
+fn refresh_failure(status:u16, invalid_grant:bool) -> &'static str {
+    if status==429 || (500..600).contains(&status) { REFRESH_OFFLINE }
+    else if status==400 && invalid_grant { REFRESH_REAUTH }
+    else { REFRESH_UNCONFIRMED }
+}
+
+fn read_refresh_identity(result: reqwest::Result<Response>) -> Result<Zeroizing<String>> {
+    let response=result.map_err(|_|REFRESH_OFFLINE)?;
+    let status=response.status();
+    if !status.is_success() {
+        let rejected=status==reqwest::StatusCode::BAD_REQUEST && oauth_error(response,"invalid_grant");
+        return Err(refresh_failure(status.as_u16(),rejected).into());
     }
-    let token=read_token(Ok(response))?;
-    cache_identity(ledger,token.id_token.as_deref().ok_or("Повторно подключите Google, чтобы подтвердить личность.")?)
+    let mut token=read_token(Ok(response))?;
+    token.id_token.take().filter(|value|!value.is_empty()).map(Zeroizing::new)
+        .ok_or_else(||REFRESH_NO_IDENTITY.to_owned())
 }
 
 fn read_token(result: reqwest::Result<Response>) -> Result<Token> {
@@ -828,6 +864,23 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
             (stored_refresh(stored.as_deref().ok_or("Разрешение Google отсутствует")?)?,None)
         };
         let protected = new_connection.then(||nexora::vault::protect(refresh.as_bytes()).map_err(err)).transpose()?;
+        if name=="signin" {
+            // The browser code exchange already obtained a refresh grant and
+            // identity. Commit only after the same validation/protection and
+            // cancellation checks; cloud access is still verified separately.
+            let (identity_sealed,expires)=signin_identity_values(
+                initial_identity.as_deref().map(String::as_str),
+                ||read_refresh_identity(client.post(TOKEN_URL).form(&[
+                    ("client_id",id),("client_secret",desktop_secret),
+                    ("grant_type","refresh_token"),("refresh_token",refresh.as_str()),
+                ]).send()),
+                identity_cache_values,
+            )?;
+            let credential=STANDARD.encode(protected.as_ref().ok_or("Google не выдал разрешение")?);
+            check_login(request)?;
+            ledger.set_local_settings(&[(CREDENTIAL,&credential),("google_identity_token",&identity_sealed),("google_identity_expires",&expires)]).map_err(err)?;
+            return Ok(json!({"connected":true}));
+        }
         let response = client.post(TOKEN_URL).form(&[("client_id",id),("client_secret",desktop_secret),
             ("grant_type","refresh_token"),("refresh_token",refresh.as_str())]).send()
             .map_err(|_|"Не удалось подключиться к Google")?;
@@ -843,15 +896,6 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
         let token = read_token(Ok(response))?;
         check_login(request)?;
         let identity=token.id_token.as_deref().or_else(||initial_identity.as_deref().map(String::as_str));
-        if name=="signin" {
-            // Commit the protected refresh credential and identity together,
-            // only after accepted OAuth response and cancellation check.
-            let (identity_sealed,expires)=identity_cache_values(identity.ok_or("Google не подтвердил личность. Повторите вход.")?)?;
-            let credential=STANDARD.encode(protected.as_ref().ok_or("Google не выдал разрешение")?);
-            check_login(request)?;
-            ledger.set_local_settings(&[(CREDENTIAL,&credential),("google_identity_token",&identity_sealed),("google_identity_expires",&expires)]).map_err(err)?;
-            return Ok(json!({"connected":true}));
-        }
         if let Some(identity)=identity{cache_identity(&ledger,identity)?;}
         else if name=="connect"||recovery.is_some(){return Err("Google не подтвердил личность. Повторите вход.".into());}
         else if matches!(name.as_str(),"backup"|"backup-linked"|"publish-finances") {ensure_identity_token(&ledger)?;}
@@ -961,6 +1005,48 @@ fn finance_archive_rejects_tampering_cross_profile_and_revision_changes() {
     assert!(open_finance_box(&key,&format!("{name}0"),&sealed).is_err());
     sealed[24]^=1;
     assert!(open_finance_box(&key,&name,&sealed).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn successful_initial_identity_does_not_depend_on_a_second_refresh() {
+    let called=std::cell::Cell::new(0);
+    let result=signin_identity_values(Some("synthetic-code-identity"), ||{
+        called.set(called.get()+1);Err(REFRESH_OFFLINE.into())
+    }, |id| {
+        assert_eq!(id,"synthetic-code-identity");Ok(("synthetic-sealed".into(),"123".into()))
+    }).unwrap();
+    assert_eq!(called.get(),0);
+    assert_eq!(result,("synthetic-sealed".to_owned(),"123".to_owned()));
+    let error=signin_identity_values(Some("synthetic-invalid"), ||{
+        called.set(called.get()+1);unreachable!()
+    }, |_|Err("seal rejected".into())).unwrap_err();
+    assert_eq!(error,"seal rejected");
+    assert_eq!(called.get(),0);
+    let fresh=signin_identity_values(None, ||{
+        called.set(called.get()+1);Ok(Zeroizing::new("synthetic-refresh-identity".into()))
+    }, |id| {
+        assert_eq!(id,"synthetic-refresh-identity");Ok(("synthetic-sealed".into(),"123".into()))
+    }).unwrap();
+    assert_eq!(fresh,("synthetic-sealed".to_owned(),"123".to_owned()));
+    assert_eq!(called.get(),1);
+    let empty=signin_identity_values(Some(""), ||{
+        called.set(called.get()+1);Ok(Zeroizing::new("synthetic-refresh-identity".to_owned()))
+    }, |id| {
+        assert_eq!(id,"synthetic-refresh-identity");Ok(("synthetic-sealed".to_owned(),"123".to_owned()))
+    }).unwrap();
+    assert_eq!(empty,("synthetic-sealed".to_owned(),"123".to_owned()));
+    assert_eq!(called.get(),2);
+    assert_eq!(signin_identity_values(None, ||Err(REFRESH_OFFLINE.into()), |_|unreachable!()).unwrap_err(),REFRESH_OFFLINE);
+}
+
+#[cfg(test)]
+#[test]
+fn refresh_failures_do_not_confuse_outage_with_revoked_grant() {
+    for code in [429,500,503] { assert_eq!(refresh_failure(code,false),REFRESH_OFFLINE); }
+    assert_eq!(refresh_failure(400,true),REFRESH_REAUTH);
+    for code in [400,401,403,404] { assert_eq!(refresh_failure(code,false),REFRESH_UNCONFIRMED); }
+    assert_eq!(refresh_failure(403,true),REFRESH_UNCONFIRMED);
 }
 
 #[cfg(test)]
