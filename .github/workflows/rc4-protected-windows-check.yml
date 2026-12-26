@@ -1,0 +1,160 @@
+# Inactive proposal: do not place on main without exact independent review
+# and fresh scoped owner approval. No signer, release or binary artifacts.
+name: RC4 protected Windows source check only
+on:
+  workflow_dispatch:
+    inputs:
+      approved_controller_sha:
+        description: Exact reviewed main controller commit
+        required: true
+        type: string
+      approved_review_marker_sha256:
+        description: Canonical committed Windows-check-only approval marker SHA256
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: rc4-protected-windows-check
+  cancel-in-progress: false
+env:
+  APPROVED_CONTROLLER_SHA: ${{ inputs.approved_controller_sha }}
+  APPROVED_REVIEW_MARKER_SHA256: ${{ inputs.approved_review_marker_sha256 }}
+  NEXORA_GOOGLE_CLIENT_ID: ''
+  NEXORA_GOOGLE_DESKTOP_SECRET: ''
+  NEXORA_UPDATE_SIGNING_KEY: ''
+  NEXORA_UPDATE_PUBLIC_KEY: ''
+  NEXORA_CLOUD_ENDPOINT: 'https://example.invalid/nexora-rc4-qa'
+  NEXORA_AI_ENDPOINT: 'https://example.invalid/nexora-rc4-qa'
+  NEXORA_VEXORA_PATH: ''
+  NEXORA_VEXORA_SHA256: ''
+  GH_TOKEN: ''
+  GITHUB_TOKEN: ''
+  CARGO_TERM_COLOR: never
+  PYTHONOPTIMIZE: '0'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  windows-check:
+    if: github.repository == 'Sh1kami/NEXORA' && github.repository_id == '1493284579' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1'
+    environment: rc2-oauth-build
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+      - name: Validate exact approved Windows-check-only main controller
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          python -I -B packaging/rc4_validate_windows_check_marker.py --approved-controller-sha $env:APPROVED_CONTROLLER_SHA --approved-review-marker-sha256 $env:APPROVED_REVIEW_MARKER_SHA256
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: Sh1kami/NEXORA
+          ref: '47fa0a85dbcc084f2f77162e9a85317a3235899a'
+          path: candidate-src
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.24.0'
+      - name: Verify immutable source, parent, metadata and locked toolchain
+        working-directory: candidate-src
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git rev-parse HEAD).Trim() -cne '47fa0a85dbcc084f2f77162e9a85317a3235899a' -or
+              (git rev-parse 'HEAD^{tree}').Trim() -cne '5e1b278842cf6cd5ec3161647c888adf52afefbe' -or
+              (git rev-list --parents -n 1 HEAD).Trim() -cne '47fa0a85dbcc084f2f77162e9a85317a3235899a 7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf' -or
+              (git status --porcelain --untracked-files=all)) { throw 'Exact reviewed product source differs' }
+          if ((node --version).Trim() -cne 'v22.24.0' -or (npm --version).Trim() -cne '10.9.9') { throw 'Reviewed Node/npm differs' }
+          rustup toolchain install 1.101.0 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          'RUSTUP_TOOLCHAIN=1.101.0' | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+          python -I -B -c "import json,tomllib,pathlib; p=pathlib.Path; v='1.0.0-rc.4'; assert tomllib.loads(p('Cargo.toml').read_text())['package']['version']==v; assert [x['version'] for x in tomllib.loads(p('Cargo.lock').read_text())['package'] if x['name']=='nexora']==[v]; assert json.loads(p('tauri.conf.json').read_text())['version']==v; assert json.loads(p('ui/package.json').read_text())['version']==v; l=json.loads(p('ui/package-lock.json').read_text()); assert l['version']==l['packages']['']['version']==v"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Locked frontend check, unit tests and production UI build
+        working-directory: candidate-src
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          npm --prefix ui ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm --prefix ui run check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Push-Location ui
+          try { $unitFiles=@(Get-ChildItem -LiteralPath tests -Filter '*.test.mjs' -File | ForEach-Object { $_.FullName }); if ($unitFiles.Count -ne 4) { throw 'Expected four reviewed unit test files' }; node --test @unitFiles; if ($LASTEXITCODE) { exit $LASTEXITCODE } }
+          finally { Pop-Location }
+          npm --prefix ui run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (git status --porcelain --untracked-files=no) { throw 'Tracked source changed during dependency setup' }
+      - name: Windows compile and six ordinary synthetic auth tests
+        working-directory: candidate-src
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((rustc --version) -notmatch '^rustc 1\.101\.0 ' -or (rustc -vV | Select-String '^host: x86_64-pc-windows-msvc$') -eq $null) { throw 'Wrong Windows Rust toolchain' }
+          if ($env:NEXORA_GOOGLE_CLIENT_ID -or $env:NEXORA_GOOGLE_DESKTOP_SECRET -or $env:NEXORA_UPDATE_SIGNING_KEY -or $env:GH_TOKEN -or $env:GITHUB_TOKEN) { throw 'Unexpected credential in source-only test' }
+          # The optional legal corpus variable must be absent, not an empty path.
+          Remove-Item Env:NEXORA_LEGAL_CORPUS -ErrorAction SilentlyContinue
+          cargo build --locked --offline --target x86_64-pc-windows-msvc --features custom-protocol --bin nexora
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $names=@(
+            'desktop::google_drive::successful_initial_identity_does_not_depend_on_a_second_refresh',
+            'desktop::google_drive::refresh_failures_do_not_confuse_outage_with_revoked_grant',
+            'desktop::google_drive::google_callback_requires_the_same_state_and_expected_path',
+            'desktop::google_drive::cancelled_google_attempt_does_not_start_oauth_or_cancel_next_attempt',
+            'desktop::media::cloud_session_failures_do_not_claim_authentication',
+            'desktop::media::unverified_session_preserves_local_data_and_staged_profile'
+          )
+          foreach($name in $names) {
+            $lines=@(& cargo test --locked --offline --target x86_64-pc-windows-msvc --features custom-protocol --bin nexora $name -- --exact 2>&1)
+            $exit=$LASTEXITCODE
+            $lines | ForEach-Object { Write-Host $_ }
+            $joined=$lines -join "`n"
+            if ($exit -ne 0 -or $joined -notmatch '(?m)^running 1 test\s*$' -or
+                $joined -notmatch ('(?m)^test '+[regex]::Escape($name)+' \.\.\. ok\s*$') -or
+                $joined -notmatch '(?m)^test result: ok\. 1 passed; 0 failed;') { throw "Exact synthetic test did not pass: $name" }
+          }
+          if ((git rev-parse HEAD).Trim() -cne '47fa0a85dbcc084f2f77162e9a85317a3235899a' -or (git rev-parse 'HEAD^{tree}').Trim() -cne '5e1b278842cf6cd5ec3161647c888adf52afefbe' -or (git status --porcelain --untracked-files=no)) { throw 'Source changed after checks' }
+          $exe=Get-Item -LiteralPath target/x86_64-pc-windows-msvc/debug/nexora.exe
+          if ($exe.PSIsContainer -or $exe.Length -le 2 -or $exe.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Expected ordinary Windows compile output missing' }
+          $report=[ordered]@{
+            schema=1
+            scope='ordinary-windows-source-check-only'
+            controller_sha=$env:GITHUB_SHA
+            run_id=[long]$env:GITHUB_RUN_ID
+            run_attempt=[int]$env:GITHUB_RUN_ATTEMPT
+            source_commit=(git rev-parse HEAD).Trim()
+            source_tree=(git rev-parse 'HEAD^{tree}').Trim()
+            version='1.0.0-rc.4'
+            compiled_windows_debug=$true
+            frontend_check_and_build=$true
+            tests_passed=$names
+            debug_exe_size=$exe.Length
+            debug_exe_sha256=(Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            oauth_configured=$false
+            signing_performed=$false
+            distribution_package_created=$false
+            published=$false
+          }
+          if (Test-Path -LiteralPath ../rc4-windows-check-proof.json) { throw 'Unexpected preexisting evidence' }
+          $report | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath ../rc4-windows-check-proof.json -Encoding utf8
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nexora-rc4-windows-source-check-proof-only
+          path: rc4-windows-check-proof.json
+          if-no-files-found: error
+          retention-days: 7

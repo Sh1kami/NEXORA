@@ -1,0 +1,27 @@
+{
+  "artifact_scope": "json-evidence-only",
+  "controller_parent": "48ec82e5d801c3ca7ac34f94cbad43783370d95c",
+  "distribution_build_approved": false,
+  "environment": "rc2-oauth-build",
+  "environment_id": "32141185824",
+  "live_oauth_approved": false,
+  "publication_approved": false,
+  "repository": "Sh1kami/NEXORA",
+  "repository_id": "1493284579",
+  "schema": 1,
+  "signing_approved": false,
+  "source_branch": "preview/rc4-protected-qa-source",
+  "source_commit": "47fa0a85dbcc084f2f77162e9a85317a3235899a",
+  "source_parent": "7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf",
+  "source_tree": "5e1b278842cf6cd5ec3161647c888adf52afefbe",
+  "tests": [
+    "desktop::google_drive::successful_initial_identity_does_not_depend_on_a_second_refresh",
+    "desktop::google_drive::refresh_failures_do_not_confuse_outage_with_revoked_grant",
+    "desktop::google_drive::google_callback_requires_the_same_state_and_expected_path",
+    "desktop::google_drive::cancelled_google_attempt_does_not_start_oauth_or_cancel_next_attempt",
+    "desktop::media::cloud_session_failures_do_not_claim_authentication",
+    "desktop::media::unverified_session_preserves_local_data_and_staged_profile"
+  ],
+  "version": "1.0.0-rc.4",
+  "windows_check_approved": true
+}
