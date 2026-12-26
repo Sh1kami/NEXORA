@@ -1,0 +1,111 @@
+{
+  "schema": 1,
+  "version": "1.0.0-rc.3",
+  "source_sha": "7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf",
+  "source_tree": "c4cc1868642b58714f6478b0fd4c55e48a771880",
+  "controller_sha": "ac729e29e7c8008525d677cb74af11e8f91f29e4",
+  "controller_tree": "8759b737412f6bc5ca8c8e6974b420d4b2594cd4",
+  "test_run": 51957642914,
+  "test_attempt": 1,
+  "source_qa_sha": "0731aa50fd51bef9eb686bdc508ef9b3181cecea",
+  "approved_build": {
+    "controller_sha": "cf35d74b0ee05a853a6cf3e5acab5175c54858ee",
+    "controller_tree": "c7d8ceb1d4f931bd648e03263d1faa023b83cbd4",
+    "run": 51927300514,
+    "job": 160548128850,
+    "attempt": 1,
+    "artifact": {
+      "id": 17910475210,
+      "sha256": "a28cc972baa5afd10185b36148250f9d6afd4923fa354aaac220e07f362f70af",
+      "size_bytes": 293166152
+    },
+    "attestation_sha256": "d4e5f2ef02ca4ac2b6938796c2877d5b1df14564888eed61745565f1abf43fc5",
+    "sidecar_proof_sha256": "b31f09ad481aa1a8c529fbc504c6a4c5873ba9147bbb205c136a747d6eff8692",
+    "setup_size": 134321215,
+    "files": {
+      "Nexora.exe": "10aaecf1b034d9a92e003a4d558088aae95baf0e3c73c9481569a743b6c0687e",
+      "update.exe": "b2a73ef576970b653256312f57bde06f9c3123be5e83017b57ab8c764088f06f",
+      "update-recovery.exe": "b2a73ef576970b653256312f57bde06f9c3123be5e83017b57ab8c764088f06f",
+      "Nexora-Setup.exe": "8b1d510864853c9c1cd84e066a73a3b0125a2101910ef4739de915649cf67962",
+      "NEXORA-Portable-1.0.0-rc.3.zip": "dfdad2ff9d7e53b363d8477588d1ff0945f851a8a77dbf058aee582851c8211d"
+    },
+    "file_sizes": {
+      "Nexora.exe": 80753152,
+      "update.exe": 15457280,
+      "update-recovery.exe": 15457280,
+      "Nexora-Setup.exe": 134321215,
+      "NEXORA-Portable-1.0.0-rc.3.zip": 79740036
+    }
+  },
+  "build_run": 51927300514,
+  "build_attestation_sha256": "d4e5f2ef02ca4ac2b6938796c2877d5b1df14564888eed61745565f1abf43fc5",
+  "source_sidecar_proof_sha256": "b31f09ad481aa1a8c529fbc504c6a4c5873ba9147bbb205c136a747d6eff8692",
+  "vexora_source_run": 51820613020,
+  "vexora_sha256": "4f56b75f5d35a090566d3d74de4692f92947be0cf86f9a31f3374e9a65e7651c",
+  "candidate": {
+    "Nexora.exe": {
+      "size": 80753152,
+      "sha256": "10aaecf1b034d9a92e003a4d558088aae95baf0e3c73c9481569a743b6c0687e"
+    },
+    "update.exe": {
+      "size": 15457280,
+      "sha256": "b2a73ef576970b653256312f57bde06f9c3123be5e83017b57ab8c764088f06f"
+    },
+    "update-recovery.exe": {
+      "size": 15457280,
+      "sha256": "b2a73ef576970b653256312f57bde06f9c3123be5e83017b57ab8c764088f06f"
+    },
+    "Nexora-Setup.exe": {
+      "size": 134321215,
+      "sha256": "8b1d510864853c9c1cd84e066a73a3b0125a2101910ef4739de915649cf67962"
+    },
+    "NEXORA-Portable-1.0.0-rc.3.zip": {
+      "size": 79740036,
+      "sha256": "dfdad2ff9d7e53b363d8477588d1ff0945f851a8a77dbf058aee582851c8211d"
+    }
+  },
+  "native_proof_sha256": "3c688e564452036e91cff4fec3d18b2990a27ca7ddb433ec7173e291e58ef980",
+  "evidence_sha256": {
+    "achievement-native.json": "c5977dc08b50987e6e8a320b98f4431d87d23bfac243760b3394d7407f6ea207",
+    "build-attestation.json": "d4e5f2ef02ca4ac2b6938796c2877d5b1df14564888eed61745565f1abf43fc5",
+    "exact-prior-proof.json": "1f611173286e712cd44114bcf9162fb649d6a293e1119c10ed3504a62dbf4300",
+    "installer-diagnostics.json": "d15c8cac663448885785c4603a4d1eb7017ac4765a9e86c55c8f1a20ce90ea16",
+    "installer-pe-version.json": "c74ecdb1acb785a2427fd56351db59a53b712430368c6549b63441cf31def18b",
+    "installer-smoke.json": "f931a62051db9358eb0986c85cf0d9c7add3126a6ec2287cfc240b227924ba85",
+    "native-lease-test.log": "c26b7c4736de79f0c5068eab1cd5b7bc550417539935da9c4619d3a8649a10e6",
+    "native-navigation-alpha.json": "6d487e46dd2ec73def0736b68dd56547c00b70af08e3df7cb6c03f40379efb13",
+    "native-rc3-proof.json": "3c688e564452036e91cff4fec3d18b2990a27ca7ddb433ec7173e291e58ef980",
+    "rc2-copy-probe.json": "c46adf902a5fb6cb90e166fa10501e4f3a5f60ef450faef184b0a54344993a1e",
+    "source-gates.json": "5c2168f87ab84909bed58db93e262faed2b1a9e5da1278a8e7b16c0b4c57498e",
+    "stable-user-native-report.json": "307c0f1657d2c7af4f257702c3e807af42369d42905685da6bff537be1f0b511",
+    "verified-source-sidecar.json": "b31f09ad481aa1a8c529fbc504c6a4c5873ba9147bbb205c136a747d6eff8692",
+    "vexora-denial.json": "72c8284b5957a3f98935a342a704717c1e4b50b52eefc47bb6d9fb55b920a92c",
+    "visual/blurred-fine-0.png": "27c771b8c121c8bdbf5a3038bb93048e2184a0136d2900647cf539c314b9ecaa",
+    "visual/blurred-fine-1.png": "58f3cf81a289e30ab1632c7e61f9aab1b6b29ccef71c810f6e7035cadd71d3e6",
+    "visual/blurred-uniform-0.png": "ec1665c14b2f3667137e0c3fb55c3d5e957b400c7fa70789a79ebf51da74daa9",
+    "visual/blurred-uniform-1.png": "a22c1e21543c328cbae2d436fd07d4456f4d9481cbe49d08bc07c2057876fe32",
+    "visual/clear-fine-0.png": "27c771b8c121c8bdbf5a3038bb93048e2184a0136d2900647cf539c314b9ecaa",
+    "visual/clear-fine-1.png": "58f3cf81a289e30ab1632c7e61f9aab1b6b29ccef71c810f6e7035cadd71d3e6",
+    "visual/clear-uniform-0.png": "ec1665c14b2f3667137e0c3fb55c3d5e957b400c7fa70789a79ebf51da74daa9",
+    "visual/clear-uniform-1.png": "a22c1e21543c328cbae2d436fd07d4456f4d9481cbe49d08bc07c2057876fe32",
+    "visual/metrics.json": "c18849c628ccc762277559b15fe3edf4944605e1ab00fbec13cbd079438ef889",
+    "visual/opaque-uniform-0.png": "c36d9ad4bdd4f0fd56067ff08d5bc8ebeea32138f0c6e6f5775545016c428931",
+    "visual/opaque-uniform-1.png": "868ce62d0c479d8bc6d27da4890d2fb679e7a367a7d7f20be60f656f3a8fee9f",
+    "visual/perimeter-blurred-uniform-0.png": "986ee6b2fb9cb31aa19256b42e73b6bc70ca67d85cf2205d1d3a72c16709c5e5",
+    "visual/perimeter-blurred-uniform-1.png": "830fee80df9e5248b5bb04f3d26e8d507c02df6e63d1f8aea20ba42f20c2f15e",
+    "visual/perimeter-clear-uniform-0.png": "986ee6b2fb9cb31aa19256b42e73b6bc70ca67d85cf2205d1d3a72c16709c5e5",
+    "visual/perimeter-clear-uniform-1.png": "830fee80df9e5248b5bb04f3d26e8d507c02df6e63d1f8aea20ba42f20c2f15e"
+  },
+  "ui_and_rust": true,
+  "apps_script_and_worker": true,
+  "browser_regressions": true,
+  "native_test_only_accepted_lease_and_revocation": true,
+  "native_qa": true,
+  "cloud_desktop_oauth_configured": true,
+  "real_google_authorized_packaged_lifecycle": false,
+  "signed": false,
+  "published": false,
+  "production_deployed": false,
+  "physical_game": false,
+  "hardware_blur": false
+}

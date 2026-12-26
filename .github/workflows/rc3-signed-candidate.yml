@@ -1,0 +1,86 @@
+# Inactive proposal; activation requires exact fresh owner approval and reviewed controller.
+name: RC3 exact protected signed candidate only
+on:
+  workflow_dispatch:
+    inputs:
+      approved_controller_sha:
+        type: string
+        required: true
+      approved_review_marker_sha256:
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: rc3-protected-stage3-sign
+  cancel-in-progress: false
+env:
+  RC3_APPROVED_CONTROLLER_SHA: ${{ inputs.approved_controller_sha }}
+  RC3_APPROVED_MARKER_SHA256: ${{ inputs.approved_review_marker_sha256 }}
+  NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
+  NEXORA_UPDATE_SIGNING_KEY: ''
+  NEXORA_GOOGLE_CLIENT_ID: ''
+  NEXORA_GOOGLE_DESKTOP_SECRET: ''
+  GH_TOKEN: ''
+  GITHUB_TOKEN: ''
+  QA_ARTIFACT_TOKEN: ''
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONOPTIMIZE: '0'
+jobs:
+  sign:
+    if: github.repository == 'Sh1kami/NEXORA' && github.repository_id == '1493284579' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1'
+    environment: rc2-signing
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.24.0'
+      - name: Authenticate independently approved successful exact QA artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_HOST: github.com
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          python -I -B packaging/rc3-stage3-fetch.py fetch
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - name: Reverify exact frozen unsigned bytes without credentials
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          python -I -B packaging/rc3-stage3-fetch.py verify
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - name: Sign detached metadata only for exact approved bytes
+        env:
+          NEXORA_UPDATE_SIGNING_KEY: ${{ secrets.NEXORA_UPDATE_SIGNING_KEY }}
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          node packaging/rc3-stage3-sign.mjs
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - name: Verify frozen signed bytes and signatures without signing key
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          node packaging/rc3-stage3-sign.mjs --verify
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nexora-rc3-signed-candidate-not-a-release
+          path: ${{ runner.temp }}/nexora-rc3-stage3-signed/
+          if-no-files-found: error
+          retention-days: 7
