@@ -15,7 +15,7 @@ export type Trade = {id:string;title:string;purchase:Money;expenses:Money;sale:M
 export type Deposit = {account:string;name:string;balance:Money;terms:{rate_bps:number;period_days:number;compound:boolean}};
 export type Rental = {id:string;renter:string;static_id:string;rate:Money;period_days:number;due:number;ended:number|null;paid:Money;costs:Money};
 export type Asset = {asset:{id:string;title:string;category:string;value:Money};rentals:Rental[]};
-export type Achievement={name:string;category:string;progress:Money;target:Money};
+export type Achievement={id:string;name:string;category:string;progress:Money;target:Money};
 export type Workspace={
   server:string;nickname:string|null;accounts:Account[];archived:Account[];capital:Money;available:Money;
   staticIdentity?:import('./static-identity').StaticStatus;

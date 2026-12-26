@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { sessionLabel, type CloudSession } from './cloud-session';
+  import {achievementText} from './achievement-details';
   import { onMount } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
   import { Cloud, Database, ExternalLink, Gamepad2, KeyRound, LayoutGrid, Settings2, Shield, X } from 'lucide-svelte';
@@ -15,7 +17,7 @@
 
   type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null;background:boolean;outline:boolean;blur:number|null};
   type CloudInfo={available:boolean;enabled:boolean;connected:boolean;staged:boolean;endpoint:string|null;profileEndpoint:string|null;owner:string|null;status:{pending:number;conflicts:number;blocked:number};conflicts:{entity:string;id:string;local:string;remote:string}[];stockRejections:[string,string,number][]};
-  let { page,w,refresh,locale,saveLocale,openProfile }: {page:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale;saveLocale:(next:Locale)=>Promise<void>;openProfile:()=>void}=$props();
+  let { page,w,refresh,locale,cloudSession,saveLocale,openProfile }: {page:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale;cloudSession:CloudSession;saveLocale:(next:Locale)=>Promise<void>;openProfile:()=>void}=$props();
   const ui=(text:string)=>uiText(locale,text);
   const t=(key:string)=>tr(locale,key);
   const widgetTitles=['Баланс','Выбранная цель','Фарм','Перекуп','Цель','Доходы и расходы','Заработок в час','Игроки','Рейтинги','График капитала'];
@@ -75,6 +77,14 @@
     prefs[key]=value;
     await run(()=>api.action('preference',{key,value:typeof value==='boolean'?(value?'1':'0'):value}));
   }
+  async function setAchievementNotices(event:Event){
+    const control=event.currentTarget as HTMLInputElement;
+    const value=control.checked?'1':'0';
+    control.checked=prefs.achievement_notices!=='0';
+    if(busy)return;
+    await run(async()=>{await api.action('preference',{key:'achievement_notices',value});prefs.achievement_notices=value;});
+    control.checked=prefs.achievement_notices!=='0';
+  }
   async function setVisualFx(event:Event){
     const control=event.currentTarget as HTMLInputElement;
     const value=control.checked?'1':'0';
@@ -129,7 +139,7 @@
         if(action==='pull-finances'){await refresh();return `${tr(locale,'driveApplied')} · ${result?.applied??0}`;}
         if(action==='publish-finances'&&result?.unchanged)return tr(locale,'driveCurrent');
       }
-      finally{await googleStatus().catch(()=>{})}
+      finally{await googleStatus().catch(()=>{});if(['connect','disconnect','revoke'].includes(action))void refresh();}
     },caption);
   }
   async function connectGoogle(){
@@ -221,16 +231,18 @@
   {#if !w.advanced}
     <section class="glass card settings-card simple-account-card" aria-label={t('simpleAccountTitle')}>
       <div class="simple-account-main"><div class="simple-account-icon"><Cloud size={24}/></div><div><h2>{t('simpleAccountTitle')}</h2>
-        <p class="simple-account-state"><span class="status-dot" class:positive={Boolean(info?.connected&&info.enabled||w.cloudActive)}></span>
-          {google?.connected&&(info?.connected&&info.enabled||w.cloudActive)?t('simpleAccountGoogle'):(info?.connected&&info.enabled||w.cloudActive)?t('simpleAccountCloud'):google?.connected?t('simpleAccountFinish'):t('simpleAccountLocal')}</p>
-        <p class="muted">{(info?.connected&&info.enabled||w.cloudActive)?t('simpleAccountCloudHint'):t('simpleAccountLocalHint')}</p>
+        <p class="simple-account-state"><span class="status-dot" class:positive={cloudSession==='online'}></span>
+          {sessionLabel(locale,cloudSession)}</p>
+        <p class="muted">{cloudSession==='online'?t('simpleAccountCloudHint'):t('simpleAccountLocalHint')}</p>
       </div></div>
-      {#if info?.enabled&&info.staged}<SyncBackupPanel {locale} cloud={info} {google} disabled={busy||!!switchServer} onDone={syncDone}/>{/if}
-      <button class="primary" onclick={openProfile}>{(info?.connected&&info.enabled||w.cloudActive||google?.connected)?t('simpleAccountManage'):t('simpleAccountEntry')}</button>
+      {#if info?.enabled&&info.staged}<SyncBackupPanel {locale} cloud={info} {google} disabled={busy||!!switchServer||cloudSession!=='online'} onDone={syncDone}/>{/if}
+      <button class="primary" onclick={openProfile}>{cloudSession==='online'?t('simpleAccountManage'):identityText(locale,'signIn')}</button>
     </section>
   {/if}
   <section class="glass card settings-card">
     <h2><Settings2 size={19}/> {w.advanced?ui("Профиль и приложение"):t('simplePlayerSettings')}</h2>
+    <label class="switch-row"><span>{achievementText(locale,'notices')}</span><input type="checkbox" role="switch" checked={prefs.achievement_notices!=='0'} disabled={busy} onchange={setAchievementNotices}/></label>
+    <small class="muted">{achievementText(locale,'noticeHint')}</small>
     <div class="field-line"><label for="settings-server">{ui("Игровой сервер")}</label><select id="settings-server" bind:value={server}>
       {#if !servers.includes(w.server)}<option value={w.server}>{w.server}</option>{/if}
       {#each servers as option}<option value={option}>{option}</option>{/each}</select>
@@ -298,8 +310,9 @@
   {#if w.advanced}<section class="glass card settings-card">
     <h2><Cloud size={19}/> {ui("Облачный профиль")}</h2>
     {#if googleLoginRequest}<p role="status" class="muted">{t('googleWaiting')}</p><button class="secondary" disabled={googleCancelling} onclick={cancelGoogle}>{t(googleCancelling?'googleCancelling':'cancel')}</button>{/if}
-    <p class="muted">{info?.connected&&info.enabled?ui("Профиль подключён"):info?.staged&&info.enabled?ui("Ожидает синхронизации"):info?.available?ui("Можно синхронизировать данные между компьютерами"):ui("Данные сохраняются локально")}</p>
-    {#if info?.staged&&info.enabled}<SyncBackupPanel {locale} cloud={info} {google} disabled={busy||!!switchServer} onDone={syncDone}/>
+    <p class="muted">{sessionLabel(locale,cloudSession)}</p>
+    {#if cloudSession!=='online'&&cloudSession!=='checking'}<button class="primary" onclick={openProfile}>{identityText(locale,'signIn')}</button>{/if}
+    {#if info?.staged&&info.enabled}<SyncBackupPanel {locale} cloud={info} {google} disabled={busy||!!switchServer||cloudSession!=='online'} onDone={syncDone}/>
     {:else if info?.available}<button class="primary" disabled={busy||syncBusy} onclick={()=>cloudTask('enable')}>{ui("Подключить облако")}</button>{/if}
     <details class="disclosure"><summary>{ui("Управление аккаунтом")}</summary>
       <div class="actions">

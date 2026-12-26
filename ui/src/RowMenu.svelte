@@ -26,6 +26,6 @@
 <style>
   .row-menu-trigger{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-width:35px;min-height:35px;padding:6px 9px;flex:none;border-radius:9px;font-size:.82rem;background:color-mix(in srgb,var(--accent) 11%,transparent)}
   .row-menu-trigger :global(svg){flex:none}
-  .row-menu-popover{position:fixed;inset:auto;margin:0;overflow:auto;max-height:calc(100vh - 16px);max-width:calc(100vw - 16px);background:rgb(var(--canvas,19 23 34));border-color:var(--line);color:var(--text);scrollbar-width:none}
+  .row-menu-popover{position:fixed;inset:auto;margin:0;overflow:auto;max-height:calc(100vh - 16px);max-width:calc(100vw - 16px);background:var(--field-popover-fill,rgb(var(--canvas,19 23 34)));border-color:var(--line);color:var(--text);scrollbar-width:none}
   .row-menu-popover:not(:popover-open){display:none}
 </style>

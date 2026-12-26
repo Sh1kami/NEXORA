@@ -247,15 +247,47 @@
 .farm-overlay-manual{margin-left:auto;white-space:nowrap;flex:none;font-size:.65rem;color:var(--muted)}
 .farm-overlay-job-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
-/* Navigation inherits the native window's glass; a second heavy tint or CSS
-   backdrop makes the entire left pane look solid. Keep a whisper of theme
-   colour over the same canvas, including reduced-FX mode. Native opacity,
-   blur preference and all title/window clipping remain untouched. */
-:root.main-window[data-main-stage="workspace"] .nexora-workspace .sidebar.glass {
+/* Native desktop blur is already composed below WebView. Refraction is
+   deliberately not attached to navigation: its full-area optical pane
+   otherwise replaces this tint with an opaque-looking sampled backdrop. */
+:root.main-window[data-main-stage="workspace"] .nexora-workspace :is(.sidebar.glass,.bottom-nav.glass){
   background:linear-gradient(150deg,rgb(var(--material)/.16),rgb(var(--canvas)/.12));
   backdrop-filter:none;
   box-shadow:inset 0 1px var(--divider),0 5px 18px rgb(0 0 0/.10);
 }
-:root.main-window[data-main-stage="workspace"][data-effects=minimal] .nexora-workspace .sidebar.glass {
-  box-shadow:none;
+:root.main-window[data-main-stage="workspace"][data-effects=minimal] .nexora-workspace :is(.sidebar.glass,.bottom-nav.glass){box-shadow:none}
+:root.main-window .nexora-workspace .bottom-nav::before{
+  border-radius:999px;
+  background:linear-gradient(150deg,rgb(var(--material)/.48),rgb(var(--canvas)/.24));
+  box-shadow:inset 0 0 0 1px var(--accent-edge),inset 0 1px var(--divider);
+  transition:transform 280ms cubic-bezier(.18,.85,.24,1);
 }
+.nexora-workspace .bottom-nav button,.nexora-workspace .sidebar nav button{border-radius:999px}
+.nexora-workspace .bottom-nav button:active{transform:none}
+.nexora-workspace .sidebar nav button.active{
+  background:linear-gradient(150deg,rgb(var(--material)/.48),rgb(var(--canvas)/.24));
+}
+:root[data-effects=minimal] .bottom-nav::before,:root.reduce-motion .bottom-nav::before,:root[data-glass-adaptive="1"][data-glass-game="1"] .bottom-nav::before{transition:none!important}
+@media(prefers-reduced-motion:reduce){.nexora-workspace .bottom-nav::before{transition:none!important}}
+.nexora-workspace .simple-server{min-height:32px;border:1px solid var(--line);border-radius:999px;padding:4px 10px;background:var(--accent-soft)}
+.nexora-workspace .simple-server:hover{border-color:var(--accent-edge);color:var(--text)}
+
+/* Separate top-level sections and their following action/empty groups;
+   don't introduce artificial spacing inside rows, tables or forms. */
+.workspace-content>.page-enter>:is(.glass,.disclosure,.stack)+:is(.page-actions,.toolbar,.stack,.empty,.glass,.disclosure){margin-block-start:12px}
+/* The default disclosure reset strips card padding; restore it only for
+   full cards, leaving nested details aligned with their parent content. */
+.nexora-workspace .disclosure.card{padding:14px 16px}
+.nexora-workspace .disclosure summary{border-radius:8px;padding:4px 2px;line-height:1.4}
+.nexora-workspace .dialog>.dialog-header{margin-bottom:14px}
+.nexora-workspace .dialog .dialog-header>div{min-width:0}
+.nexora-workspace .dialog .dialog-header>button{flex:none}
+
+/* Field surfaces are translucent; menus use a stronger tint to keep text
+   legible over arbitrary content. Native OS select fallback is unchanged. */
+:root.main-window[data-main-stage="workspace"]{
+  --field-fill:linear-gradient(145deg,rgb(var(--material)/.34),rgb(var(--canvas)/.42));
+  --field-popover-fill:linear-gradient(145deg,rgb(var(--material)/.86),rgb(var(--canvas)/.80));
+  --field-popover-filter:blur(8px) saturate(115%);
+}
+:root[data-effects=minimal],:root[data-glass-adaptive="1"][data-glass-game="1"]{--field-popover-filter:none!important}

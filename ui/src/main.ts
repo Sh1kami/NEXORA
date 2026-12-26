@@ -1,6 +1,7 @@
 import { mount } from 'svelte';
 import App from './App.svelte';
 import Updater from './Updater.svelte';
+import AchievementNotice from './AchievementNotice.svelte';
 import './styles.css';
 import './liquid.css';
 import './workspace.css';
@@ -12,4 +13,4 @@ document.documentElement.dataset.liquid = 'on';
 document.documentElement.dataset.effects = 'balanced';
 // Wait for durable appearance preferences before allowing decorative effects.
 document.documentElement.dataset.fx = 'off';
-mount(updater ? Updater : App, { target: document.getElementById('app')! });
+mount(view==='achievement' ? AchievementNotice : updater ? Updater : App, { target: document.getElementById('app')! });

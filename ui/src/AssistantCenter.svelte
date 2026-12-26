@@ -3,13 +3,14 @@
   import { listen } from '@tauri-apps/api/event';
   import { api, message } from './api';
   import { tr, type Locale } from './i18n';
+  import type {CloudSession} from './cloud-session';
   import VoiceInput from './VoiceInput.svelte';
   type Setup={ram:number;vram?:number;threads:number;running:boolean;cloud:boolean;cloudAuthenticated:boolean;recommended:string|null;saved:string|null;freeGiB:number|null;cpuOnly:boolean;lowGame:boolean;allowGame:boolean;managedBackend:boolean;backends:Record<string,string>;models:{id:string;gb:number;min:number;installed:boolean;bytes?:number|null}[]};
   type Quota={limit:number;remaining:number;reserved:number;used?:number;cost:number;resetsAt:string;available?:boolean};
   type Answer={answer:string|null;reference?:boolean;definition?:boolean;exemption?:boolean;general?:boolean;guidance?:string|null;verdict?:'yes'|'no'|'uncertain'|null;missingReference?:string;evidenceQuote?:string|null;archiveFreshness?:{archiveStale:boolean;archiveSuccessful:number}|null;sources:{id:number;title:string;section:string;source:string}[]};
   type Turn={question:string;result:Answer};
   type ModelTest={ok:boolean;loadMs:number|null;contextMs:number|null;firstTokenMs:number|null;elapsedMs:number;tokensPerSecond:number|null};
-  let {locale,game,compact=false,voiceOnOpen=false}: {locale:Locale;game:boolean;compact?:boolean;voiceOnOpen?:boolean}=$props();
+  let {locale,game,compact=false,voiceOnOpen=false,cloudSession='local'}: {locale:Locale;game:boolean;compact?:boolean;voiceOnOpen?:boolean;cloudSession?:CloudSession}=$props();
   const t=(key:string)=>tr(locale,key);
   let setup=$state<Setup|null>(null);
   let setupFailed=$state(false);
@@ -57,10 +58,17 @@
   let articleLookup=$derived(/^(?:(?:покажи|прочитай|найди|что такое|что означает|статья|статью|ст\.)\s+)*(?:(?:дк|ук|пк|гк|акш[сs]|ак|ткш[сs]|тк|скш[сs]|кэсп|(?:дорожный|уголовный|процессуальный|гражданский|административный|трудовой|судебный)\s+кодекс)\s*(?:ст\.?\s*)?\d+(?:\.\d+)*|\d+(?:\.\d+)*\s*(?:дк|ук|пк|гк|акш[сs]|ак|ткш[сs]|тк|скш[сs]|кэсп|(?:дорожного|уголовного|процессуального|гражданского|административного|трудового|судебного)\s+кодекса))(?:\s+(?:что\s+это|что\s+означает))?[.?]?$/i.test(question.trim()));
   let detentionLookup=$derived(/кафа|кафн|кефа|кефн|наручник|задерж|арест|посад|затрим|handcuff|detain|arrest|тұтқын|ұста/i.test(question));
   let offlineLookup=$derived(articleLookup||detentionLookup||/^(?:что такое|что означает|объясни|what is|define)\s+(?:нрп|нрд|мг|mg|nrp|nrd|nonrp|metagaming)[.?]?$/i.test(question.trim()));
-  let canAsk=$derived(provider==='local'?!!(offlineLookup||gameAllowsAnswer&&selected?.installed):!!(setup?.cloudAuthenticated&&consent&&quota?.available&&quota.remaining>=quota.cost));
-  async function loadHistory(next=provider){const previous=await api.assistant<Turn[]>('history',{provider:next});if(provider===next){history=previous;const last=previous.at(-1)?.result;answer=last?{...last,answer:readable(last.answer),guidance:readable(last.guidance)}:null;}}
+  let cloudReady=$derived(cloudSession==='online'&&setup?.cloudAuthenticated===true);
+  let canAsk=$derived(provider==='local'?!!(offlineLookup||gameAllowsAnswer&&selected?.installed):!!(cloudReady&&consent&&quota?.available&&quota.remaining>=quota.cost));
+  let historyGeneration=0;
+  let disposed=false;
+  async function loadHistory(next=provider){
+    const generation=++historyGeneration;
+    const previous=await api.assistant<Turn[]>('history',{provider:next});
+    if(!disposed&&generation===historyGeneration&&provider===next)history=previous;
+  }
   async function changeProvider(next:string){provider=next;consent=false;answer=null;history=[];try{await loadHistory(next);}catch(cause){error=message(cause);}}
-  async function clearHistory(){try{history=await api.assistant<Turn[]>('clear_history',{provider});answer=null;question='';}catch(cause){error=message(cause);}}
+  async function clearHistory(){const next=provider,generation=++historyGeneration;try{const previous=await api.assistant<Turn[]>('clear_history',{provider:next});if(!disposed&&generation===historyGeneration&&provider===next){history=previous;answer=null;question='';}}catch(cause){if(!disposed)error=message(cause);}}
   function readable(value:string|null|undefined){
     const cleaned=value?.trim();return cleaned&&!['null','none','n/a'].includes(cleaned.toLowerCase())?cleaned:null;
   }
@@ -88,8 +96,10 @@
       if(name==='ask'){
         voiceDraft=false;voiceSuggestion='';
         answer=null;
-        answer=await api.assistant<Answer>(name,{provider,consent,question,model});
-        answer={...answer,answer:readable(answer.answer),guidance:readable(answer.guidance)};
+        const next=provider;
+        const result=await api.assistant<Answer>(name,{provider,consent,question,model});
+        if(disposed||provider!==next)return;
+        answer={...result,answer:readable(result.answer),guidance:readable(result.guidance)};
         void loadHistory().catch(cause=>error=message(cause));
         void refresh().catch(cause=>error=message(cause));
         return;
@@ -118,7 +128,7 @@
     const detach=listen<DownloadProgress>('nexora-ai-download',event=>downloadProgress(event.payload));
     const detachCalibration=listen<Calibration>('nexora-ai-calibration',event=>{calibrating=true;calibration=event.payload;});
     const detachPhase=listen<string>('nexora-ai-phase',event=>phase=event.payload);
-    return ()=>{void detach.then(fn=>fn()).catch(()=>{});void detachCalibration.then(fn=>fn()).catch(()=>{});void detachPhase.then(fn=>fn()).catch(()=>{});};
+    return ()=>{disposed=true;historyGeneration++;void detach.then(fn=>fn()).catch(()=>{});void detachCalibration.then(fn=>fn()).catch(()=>{});void detachPhase.then(fn=>fn()).catch(()=>{});};
   });
   async function cancelCalibration(){if(cancelPending)return;cancelPending=true;try{await api.assistant('cancel_calibration');}catch(cause){error=message(cause);cancelPending=false;}}
   async function source(id:number){try{
@@ -214,12 +224,12 @@
 <form class="glass card" onsubmit={event=>{event.preventDefault();void command('ask')}}>
   <div class="segment" role="group" aria-label="NEXORA AI">
     <button type="button" class:active={provider==='local'} disabled={busy||voiceBusy} onclick={()=>changeProvider('local')}>{t('local')}</button>
-    <button type="button" class:active={provider==='cloud'} disabled={busy||voiceBusy||!setup?.cloudAuthenticated||quota?.available!==true} onclick={()=>changeProvider('cloud')}>{t('cloud')}</button>
+    <button type="button" class:active={provider==='cloud'} disabled={busy||voiceBusy||!cloudReady||quota?.available!==true} onclick={()=>changeProvider('cloud')}>{t('cloud')}</button>
   </div>
   {#if history.length}<details class="ai-conversation"><summary>{t('aiConversation')} · {history.length}</summary>
     {#each history as turn,index (index)}<div class="ai-turn"><strong>{turn.question}</strong><p>{readable(turn.result.answer)??readable(turn.result.guidance)??t('noEvidence')}</p></div>{/each}
     </details><button type="button" class="text-button" disabled={busy||voiceBusy} onclick={clearHistory}>{t('aiClearConversation')}</button>{/if}
-  {#if setup?.cloud&&!setup.cloudAuthenticated}<p class="muted">{t('aiGoogleRequired')}</p>{/if}
+  {#if setup?.cloud&&!cloudReady}<p class="muted">{t('aiGoogleRequired')}</p>{/if}
   {#if setup&&provider==='local'&&!selected?.installed&&!offlineLookup}<p class="muted">{t('aiModelRequired')}</p>{/if}
   {#if provider==='local'&&game&&!gameAllowsAnswer&&!offlineLookup}<div class="notice"><p>{t('aiGamePaused')}</p><button type="button" class="secondary" disabled={busy} onclick={()=>command('load_options',{allowGame:true})}>{t('aiPermitSelected')}</button></div>{/if}
   <label>{t('ask')}<textarea bind:value={question} oninput={()=>voiceSuggestion=''} placeholder={t('aiQuestionExample')} minlength="3" maxlength="1500" required></textarea></label>

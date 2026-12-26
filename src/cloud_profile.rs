@@ -45,6 +45,19 @@ impl Ledger {
     }
     pub fn google_profile_exists(&self,endpoint:&str)->Result<bool>{self.cloud_api(endpoint)?.google_profile_exists()}
 
+    /// A configured profile is not proof of a current Google session. Check
+    /// the verified Google subject and then the exact owner, without restoring,
+    /// replacing, syncing or deleting any local records.
+    pub fn verify_online_session(&self) -> Result<()> {
+        let auth = self.cloud_credentials()?.ok_or(CloudError::Credential)?;
+        let owner = auth.profile.owner.ok_or(CloudError::GoogleProfileMissing)?;
+        let api = self.cloud_api(&auth.profile.endpoint)?;
+        if !api.google_profile_exists()? { return Err(CloudError::GoogleProfileMissing); }
+        let identity = api.authenticate_owner(&auth.profile.nickname, &auth.secret, owner)?;
+        if identity.owner != owner { return Err(CloudError::GoogleMismatch); }
+        Ok(())
+    }
+
     /// A new cloud registration must not stage a local credential when the
     /// authenticated Google account already has a profile. Existing/staged
     /// credentials are deliberately left to their idempotent verification path.

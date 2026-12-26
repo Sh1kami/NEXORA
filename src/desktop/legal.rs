@@ -751,10 +751,11 @@ pub(super) fn normalize_query(query: &str) -> String {
     if lower.split(|c:char| !c.is_alphanumeric()).any(|word| matches!(word,"нрп"|"nrp"|"nonrp"|"нонрп")) {
         lower.push_str(" nonRP non RP non-roleplay");
     }
-    if lower.contains("госник")||lower.contains("полиц")||lower.contains("правоохран") {lower.push_str(" сотрудник правоохранительных органов");}
+    if lower.contains("госник")||lower.contains("полиц")||lower.contains("правоохран")||lower.split(|c:char|!c.is_alphanumeric()).any(|word|matches!(word,"коп"|"копа"|"копы"|"копом"|"копов")) {lower.push_str(" сотрудник правоохранительных органов");}
     if lower.contains("кафа")||lower.contains("кафн")||lower.contains("наручник") {lower.push_str(" задержание задерживать");}
     if lower.contains("рубил")||lower.contains("лесоруб")||lower.contains("дерев") {lower.push_str(" рубка лес дерево древесина работа лесоруба");}
     if lower.contains("остановил")||lower.contains("остановка") {lower.push_str(" остановка транспортного средства проверка документов основание полиция");}
+    if lower.contains("угнал")||lower.contains("угон") {lower.push_str(" угон транспортного средства автомобиль");}
     if lower.contains("жалоб")||lower.contains("пожаловат") {lower.push_str(" жалоба обжалование прокуратура доказательства сотрудник");}
     lower.chars().take(1500).collect()
 }

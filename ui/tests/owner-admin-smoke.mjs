@@ -32,10 +32,12 @@ try{
   await page.addInitScript(()=>{
     const staticIdentity={state:'locked',id:'1234',legacy:null,server:'Phoenix'};
     const workspace={server:'Phoenix',nickname:'Fixture Admin',staticIdentity,accounts:[],archived:[],capital:'0',available:'0',deposits:[],goals:[],stock:[],trades:[],trade:{in_stock:'0',revenue:'0',commission:'0',profit:'0',losses:'0',sales:0,profitable:0},farm:[],assets:[],days:[],achievements:[],game:false,advanced:true,templates:[],cloudActive:true,lastReconciliation:null,lastAccount:null};
-    window.fixture={authorized:false,installed:true,connected:true,malformed:false,fail:false,requests:[],launches:0};
+    window.fixture={authorized:false,installed:true,connected:true,malformed:false,fail:false,requests:[],launches:0,online:true};
+    Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>window.fixture.online});
     window.__TAURI_INTERNALS__={transformCallback:()=>1,invoke:async(command,args)=>{
       const f=window.fixture;
       if(command==='bootstrap')return {locale:'ru',server:'Phoenix',nickname:workspace.nickname,cloudActive:true};
+      if(command==='cloud'&&args?.name==='session')return {state:(f.fail?'offline':f.connected?'online':'signin')};
       if(command==='workspace')return workspace;
       if(command==='preferences')return {ui_experimental_glass:'0',ui_fx_enabled:'1',ui_window_opacity:'100'};
       if(command==='action'&&args?.name==='profile_summary')return {id:'synthetic-profile',createdAt:1};
@@ -90,15 +92,16 @@ try{
   await page.evaluate(()=>{window.fixture.installed=true;window.fixture.malformed=true;});await focus();
   await card.waitFor({state:'detached'});
   await page.evaluate(()=>window.fixture.malformed=false);await focus();await card.waitFor();
-  await page.evaluate(()=>window.dispatchEvent(new Event('offline')));
+  await page.evaluate(()=>{window.fixture.online=false;window.dispatchEvent(new Event('offline'));});
   await card.waitFor({state:'detached'});
-  await page.evaluate(()=>{window.fixture.fail=true;window.dispatchEvent(new Event('online'));});
+  await page.evaluate(()=>{window.fixture.fail=true;window.fixture.online=true;window.dispatchEvent(new Event('online'));});
   await page.waitForTimeout(200);assert.equal(await card.count(),0);
   // Explicitly verify unlinked Google connection and re-open in Simple mode.
   await page.evaluate(()=>{window.fixture.fail=false;window.fixture.connected=false;});
   await page.locator('.sidebar').getByRole('button',{name:'О программе',exact:true}).click();
   await page.locator('.window-profile').click();
-  await page.getByTestId('identity-style-editor').waitFor();
+  await page.waitForFunction(()=>document.querySelector('.sidebar-profile')?.textContent.includes('Офлайн · войдите снова'));
+  assert.equal(await page.getByTestId('identity-style-editor').count(),0);
   assert.equal(await card.count(),0);
   await page.evaluate(()=>window.fixture.connected=true);
   await page.locator('.sidebar').getByRole('button',{name:'О программе',exact:true}).click();
