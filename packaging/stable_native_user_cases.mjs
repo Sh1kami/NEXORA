@@ -3,6 +3,7 @@
 // no fake Tauri bridge, game actions, provider account or internet request.
 import {createRequire} from 'node:module';
 import {randomUUID} from 'node:crypto';
+import {writeFile} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 const {chromium}=createRequire(new URL('../ui/package.json',import.meta.url))('playwright-core');
 const [, ,port,mode]=process.argv;
@@ -108,6 +109,44 @@ async function income(amount){
   await page.getByRole('button',{name:'Записать доход',exact:true}).first().click();
   await form('Новый доход','Записать',{'Сумма, $':String(amount)});
 }
+async function assertNativeNavigationPolicy(selector){
+  await page.locator(selector).waitFor();
+  await page.waitForFunction(selector=>{
+    const nav=document.querySelector(selector);
+    return nav&&!nav.matches('.lg-host')&&!nav.querySelector('.lg-host,.lg-pane,.lg-view')&&getComputedStyle(nav).backdropFilter==='none';
+  },selector);
+}
+async function nativeNavigationAlpha(selector){
+  await assertNativeNavigationPolicy(selector);
+  const geometry=await page.evaluate(selector=>{
+    const surface=document.querySelector(selector),r=surface.getBoundingClientRect();
+    const style=getComputedStyle(surface);
+    if(document.documentElement.style.getPropertyValue('--window-alpha')!=='0.65'||style.backgroundImage==='none')throw Error('Navigation tint/alpha configuration missing');
+    let x=r.left+r.width/2,y=r.top+8;
+    if(selector==='.bottom-nav'){
+      const buttons=[...surface.querySelectorAll('button')];
+      if(buttons.length!==5)throw Error('Expected five native navigation buttons');
+      const a=buttons[1].getBoundingClientRect(),b=buttons[2].getBoundingClientRect();
+      if(b.left-a.right<4)throw Error('No safe bare navigation gap for raster sample');
+      x=(a.right+b.left)/2;y=r.top+r.height/2;
+    }
+    const points=[[-1,-1],[0,-1],[1,-1],[-1,0],[0,0],[1,0],[-1,1],[0,1],[1,1]].map(([dx,dy])=>({x:x+dx,y:y+dy}));
+    if(points.some(p=>p.x<r.left+3||p.x>r.right-3||p.y<r.top+3||p.y>r.bottom-3||document.elementFromPoint(p.x,p.y)!==surface))throw Error('Navigation raster sample intersects text, descendant, edge or overlay');
+    return {points,dpr:devicePixelRatio,width:innerWidth,height:innerHeight};
+  },selector);
+  // Real packaged WebView2 screenshot, not computed CSS alpha. No external images.
+  const png=await page.screenshot({omitBackground:true,animations:'disabled'});
+  const sampled=await page.evaluate(async({points,dpr,width,height,bytes})=>{
+    const image=new Image();image.src='data:image/png;base64,'+bytes;await image.decode();
+    if(Math.abs(image.width-width*dpr)>2||Math.abs(image.height-height*dpr)>2)throw Error('Unexpected native WebView raster scale');
+    const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;
+    const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);
+    return points.map(p=>ctx.getImageData(Math.round(p.x*dpr),Math.round(p.y*dpr),1,1).data[3]);
+  },{...geometry,bytes:png.toString('base64')});
+  assert.equal(sampled.length,9);
+  assert.ok(sampled.every(a=>a>=160&&a<224),`${selector} actual WebView navigation alpha: ${JSON.stringify(sampled)}`);
+  return {selector,alpha:sampled,dpr:geometry.dpr,opticalHost:false,backdropFilter:'none'};
+}
 const testImage=fill=>page.evaluate(fill=>{
   const canvas=document.createElement('canvas');canvas.width=48;canvas.height=32;
   const drawing=canvas.getContext('2d');drawing.fillStyle=fill;drawing.fillRect(0,0,48,32);
@@ -140,6 +179,12 @@ try{
       await page.getByRole('button',{name:'Продолжить',exact:true}).click();
     }
   }
+  // Native Rust app_details returns embedded Cargo metadata, not browser mock
+  // or the numeric PE version shared by RCs. Check on every real native case.
+  const appDetails=await command('app_details');
+  assert.equal(appDetails.version,'1.0.0-rc.3');
+  assert.equal(appDetails.revision,process.env.GITHUB_SHA.slice(0,12));
+  assert.equal(appDetails.architecture,'x86_64');
   if(mode==='fresh'){
     await onboard('NEXORA_QA_Stable_Fresh',true);
     await income(250000);
@@ -191,7 +236,9 @@ try{
     checks.noDonationNavigation=true;
     // Exercise actual packaged WebView2 + the Win32 custom window. The
     // Python hosted harness independently verifies the restored HWND shape.
-    await page.locator('.nexora-workspace .lg-host .lg-view').first().waitFor();
+    await assertNativeNavigationPolicy('.bottom-nav');
+    await navigate('Сегодня');
+    await page.locator('.nexora-workspace .glass-home .simple-balance.lg-host .lg-view').waitFor({state:'visible'});
     const waitRadii=radius=>page.waitForFunction(expected=>{
       const nodes=['#app','.main-glass-frame'];
       return nodes.every(selector=>{
@@ -250,6 +297,19 @@ try{
     assert.equal(await strength.isDisabled(),true);
     await waitRadii('26px');
     assert.equal(await page.evaluate(()=>document.documentElement.dataset.fx),'off');
+    // At the already verified persisted 0.65 alpha, both real navigation
+    // surfaces must transmit the backdrop. Sample only bare inner pixels.
+    const bottom=await nativeNavigationAlpha('.bottom-nav');
+    await page.getByRole('button',{name:'Расширенный',exact:true}).click();
+    await wait(async()=>(await command('workspace')).advanced);
+    const sidebar=await nativeNavigationAlpha('.sidebar');
+    await page.getByRole('button',{name:'Простой',exact:true}).click();
+    await wait(async()=>!(await command('workspace')).advanced);
+    await navigate('Настройки');
+    // Preserve only bounded numeric evidence, not raw screenshots or user data.
+    assert.equal(process.env.GITHUB_REF,'refs/heads/preview/rc3-versioned-rp-unsigned-qa-v1');
+    assert.match(process.env.GITHUB_SHA,/^[0-9a-f]{40}$/);
+    await writeFile(new URL('../target/rc3-unsigned-qa/native-navigation-alpha.json',import.meta.url),JSON.stringify({sourceSha:process.env.GITHUB_SHA,appVersion:appDetails.version,buildRevision:appDetails.revision,windowAlpha:0.65,bottom,sidebar})+'\n',{encoding:'utf8',flag:'wx'});
     // Persisted theme/alpha/blur must survive an upgrade. Test authored chrome
     // and the actual native WebView2 widget at non-default 1.3 zoom, without a
     // real game/account or changing native desktop preferences.
