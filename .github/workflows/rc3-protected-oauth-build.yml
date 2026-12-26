@@ -1,0 +1,241 @@
+# INACTIVE SOURCE-ONLY PROPOSAL. Never place in .github/workflows before
+# exact independent review, committed build-only approval and owner-authorized
+# main-only environment protection. No signing/publication in this stage.
+name: RC3 protected OAuth unsigned build only
+on:
+  workflow_dispatch:
+    inputs:
+      approved_controller_sha:
+        type: string
+        required: true
+        description: Exact independently reviewed controller commit
+      approved_review_marker_sha256:
+        type: string
+        required: true
+        description: Canonical committed build-only marker digest
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: rc3-protected-oauth-build
+  cancel-in-progress: false
+env:
+  APPROVED_CONTROLLER_SHA: ${{ inputs.approved_controller_sha }}
+  APPROVED_REVIEW_MARKER_SHA256: ${{ inputs.approved_review_marker_sha256 }}
+  NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
+  PYTHONOPTIMIZE: '0'
+  PYTHONDONTWRITEBYTECODE: '1'
+  NEXORA_UPDATE_SIGNING_KEY: ''
+jobs:
+  build:
+    if: github.repository == 'Sh1kami/NEXORA' && github.repository_id == '1493284579' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1'
+    # Reuse ONLY after actual live owner-only reviewer/main-only no-bypass
+    # environment review and separate RC3 owner authorization.
+    environment: rc2-oauth-build
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.24.0'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+      - name: Authenticate exact stage-1 approval and both reviewed source inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          GH_HOST: github.com
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          python -I -B packaging/rc3_fetch_build_inputs.py --approved-controller-sha $env:APPROVED_CONTROLLER_SHA --approved-review-marker-sha256 $env:APPROVED_REVIEW_MARKER_SHA256
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $sidecar=Join-Path $env:RUNNER_TEMP 'rc3-protected-build-inputs/VEXORA-0.1.0-Portable.exe'
+          if (-not (Test-Path -LiteralPath $sidecar -PathType Leaf)) { throw 'Authenticated source sidecar missing' }
+          "SIDECAR_PATH=$sidecar" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: Sh1kami/NEXORA
+          ref: '7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf'
+          path: candidate-src
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact source checkout and reviewed toolchain
+        env:
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          GH_TOKEN: ''
+          GITHUB_TOKEN: ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git -C candidate-src rev-parse HEAD).Trim() -cne '7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf' -or
+              (git -C candidate-src rev-parse 'HEAD^{tree}').Trim() -cne 'c4cc1868642b58714f6478b0fd4c55e48a771880' -or
+              (git -C candidate-src rev-list --parents -n 1 HEAD).Trim() -cne '7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf f2bb41ffa27989e9ab4333ddb6a8510891e84227' -or
+              (git -C candidate-src rev-list --parents -n 1 f2bb41ffa27989e9ab4333ddb6a8510891e84227).Trim() -cne 'f2bb41ffa27989e9ab4333ddb6a8510891e84227 658a4c51db11f997d76edd955da7e3b455ece03b' -or
+              (git -C candidate-src status --porcelain --untracked-files=all)) { throw 'Reviewed source checkout differs' }
+          if ((git rev-parse HEAD).Trim() -cne $env:APPROVED_CONTROLLER_SHA -or
+              $env:GITHUB_SHA -cne $env:APPROVED_CONTROLLER_SHA -or
+              $env:GITHUB_WORKFLOW_SHA -cne $env:APPROVED_CONTROLLER_SHA) { throw 'Real controller SHA differs' }
+          $iscc=Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw 'Reviewed Inno Setup compiler missing' }
+          $compiler=Get-Item -LiteralPath $iscc
+          $iscc=$compiler.FullName
+          $compilerSha=(Get-FileHash -LiteralPath $iscc -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($compilerSha -cne 'eb6f4410c8db367a5f74127e8025ad2ccacc0afabbe783959d237df3050f97fb') { throw 'Unexpected Inno Setup compiler bytes; require audited refresh' }
+          Write-Host "Runner Inno Setup file metadata: $($compiler.VersionInfo.FileVersion)"
+          # Wrapper file metadata is 0.0.0.0 on the audited hosted image. Compile
+          # an empty synthetic setup to verify the exact compiler engine, never run it.
+          $probeRoot=New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP ('nexora-inno-probe-'+[Guid]::NewGuid().ToString('N')))
+          $iss=Join-Path $probeRoot.FullName 'engine-probe.iss'
+          try {
+            @"
+          [Setup]
+          AppName=NEXORA QA engine probe
+          AppVersion=0.0.0
+          CreateAppDir=no
+          DefaultDirName={tmp}
+          Uninstallable=no
+          PrivilegesRequired=lowest
+          OutputDir=$($probeRoot.FullName)
+          OutputBaseFilename=engine-probe
+          Compression=none
+          "@ | Set-Content -LiteralPath $iss -Encoding ascii
+            $banner=(& $iscc $iss 2>&1 | Out-String)
+            $probeExit=$LASTEXITCODE
+            Write-Host $banner
+            if ($probeExit -ne 0 -or $banner -notmatch '(?m)^Compiler engine version:\s*Inno Setup 6\.7\.1[ \t]*\r?$') { throw 'Unexpected Inno Setup engine; require audited refresh' }
+            if ((Get-FileHash -LiteralPath $iscc -Algorithm SHA256).Hash.ToLowerInvariant() -cne $compilerSha) { throw 'Compiler bytes changed during probe' }
+            Write-Host "Verified compiler EXE SHA256: $compilerSha"
+          } finally {
+            Remove-Item -LiteralPath $probeRoot.FullName -Recurse -Force
+          }
+          "NEXORA_VERIFIED_ISCC=$iscc" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+          $version=(Get-Content candidate-src/ui/package.json -Raw|ConvertFrom-Json).version
+          if ($version -cne '1.0.0-rc.3' -or (Get-Content candidate-src/tauri.conf.json -Raw|ConvertFrom-Json).version -cne $version) { throw 'Exact RC3 required' }
+          rustup toolchain install 1.101.0 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          'RUSTUP_TOOLCHAIN=1.101.0' | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+          Push-Location candidate-src
+          try {
+            if ((cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages[0].version -cne $version) { throw 'Cargo version differs' }
+          } finally { Pop-Location }
+      - name: Install locked reviewed dependencies without OAuth
+        working-directory: candidate-src
+        env:
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          GH_TOKEN: ''
+          GITHUB_TOKEN: ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $npmLock=Get-Content ui/package-lock.json -Raw|ConvertFrom-Json -AsHashtable
+          if ($npmLock.version -cne '1.0.0-rc.3' -or $npmLock.packages[''].version -cne '1.0.0-rc.3') { throw 'Locked UI version differs' }
+          npm --prefix ui ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((git status --porcelain --untracked-files=no)) { throw 'Locked source modified by dependency setup' }
+          # Fetch exactly the reviewed build.ps1 inputs before OAuth is exposed.
+          $target=(New-Item -ItemType Directory -Force target).FullName
+          $voice=(New-Item -ItemType Directory -Force target/voice-bundle-b5907).FullName
+          $reviewedInputs = @(
+            @{Url='https://codeload.github.com/Fox-Cod/Protocol-Data/zip/5318f7dbef9119c68d93fc3151ef7c1c21121a5b'; Path=(Join-Path $target 'protocol-data-5318f7d.zip'); Sha='8E672E40929B4CEFFA6BB3EA2797AFBC90CA755D7ADE8E28CEDC6C9A80A22373'},
+            @{Url='https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip'; Path=(Join-Path $target 'whisper-b5907-x64.zip'); Sha='ECCA07B277D943E9B9F4712856A144B857271A6B333104E511E1988E80DB582B'},
+            @{Url='https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin'; Path=(Join-Path $voice 'model.bin'); Sha='422F1AE452ADE6F30A004D7E5C6A43195E4433BC370BF23FAC9CC591F01A8898'}
+          )
+          foreach ($item in $reviewedInputs) {
+            if (Test-Path -LiteralPath $item.Path) { throw 'Unexpected existing build input' }
+            Invoke-WebRequest -Uri $item.Url -OutFile $item.Path
+            if ((Get-FileHash -LiteralPath $item.Path -Algorithm SHA256).Hash -cne $item.Sha) { throw 'Reviewed build input hash differs' }
+          }
+          $webview=Join-Path $target 'MicrosoftEdgeWebview2Setup.exe'
+          if (Test-Path -LiteralPath $webview) { throw 'Unexpected existing WebView bootstrap' }
+          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $webview
+          $signature=Get-AuthenticodeSignature -FilePath $webview
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(CN|O)=Microsoft Corporation') { throw 'WebView bootstrap signature differs' }
+      - name: Build OAuth-configured exact RC3 unsigned package
+        working-directory: candidate-src
+        env:
+          NEXORA_CLOUD_ENDPOINT: ${{ vars.NEXORA_CLOUD_ENDPOINT }}
+          NEXORA_AI_ENDPOINT: ${{ vars.NEXORA_AI_ENDPOINT }}
+          NEXORA_GOOGLE_CLIENT_ID: ${{ vars.NEXORA_GOOGLE_CLIENT_ID }}
+          NEXORA_GOOGLE_DESKTOP_SECRET: ${{ secrets.NEXORA_GOOGLE_DESKTOP_SECRET }}
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          GH_TOKEN: ''
+          GITHUB_TOKEN: ''
+          CARGO_NET_OFFLINE: 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if (-not $env:NEXORA_GOOGLE_CLIENT_ID -or -not $env:NEXORA_GOOGLE_DESKTOP_SECRET -or -not $env:NEXORA_CLOUD_ENDPOINT -or -not $env:NEXORA_AI_ENDPOINT) { throw 'RC3 distribution OAuth configuration absent' }
+          function ConfigHash([string]$value) {
+            return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($value))).ToLowerInvariant()
+          }
+          # Hashes independently checked against live non-secret repo variables
+          # and reviewed cloud endpoint / worker configuration. Never print values.
+          if ((ConfigHash $env:NEXORA_CLOUD_ENDPOINT) -cne '5fb0c2c63920977c3bf2e50fdb65ae793c8844473510cb190d5d2ec7232c23c8' -or
+              (ConfigHash $env:NEXORA_AI_ENDPOINT) -cne 'dc12ef7c4645d1a32e0c69091fd96a54eec90456f2cdaa809c9f513fa0411b86' -or
+              (ConfigHash $env:NEXORA_GOOGLE_CLIENT_ID) -cne '8729a165e27172767441372b181fbe748eb31bbc06a911936c0fc6f163896d3f') { throw 'Reviewed OAuth or cloud configuration changed' }
+          # No build helper can enter its fallback download path after secret exposure.
+          foreach ($path in @('target/protocol-data-5318f7d.zip','target/whisper-b5907-x64.zip','target/voice-bundle-b5907/model.bin','target/MicrosoftEdgeWebview2Setup.exe')) {
+            $item=Get-Item -LiteralPath $path -ErrorAction Stop
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Prefetched build input missing or unsafe' }
+          }
+          if ([Convert]::FromBase64String($env:NEXORA_UPDATE_PUBLIC_KEY).Length -ne 32) { throw 'Embedded public key missing' }
+          $keyId=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Convert]::FromBase64String($env:NEXORA_UPDATE_PUBLIC_KEY))).ToLowerInvariant()
+          if ($keyId -cne '33b352b0c266a14a5beb08093937f6f06f772e7cccff01ca12a163ffad803b86') { throw 'Frozen production public key differs' }
+          if ((git rev-parse HEAD).Trim() -cne '7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf') { throw 'Exact RC3 source changed' }
+          if (-not $env:NEXORA_VERIFIED_ISCC -or -not (Test-Path -LiteralPath $env:NEXORA_VERIFIED_ISCC -PathType Leaf) -or (Get-FileHash -LiteralPath $env:NEXORA_VERIFIED_ISCC -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'eb6f4410c8db367a5f74127e8025ad2ccacc0afabbe783959d237df3050f97fb') { throw 'Verified Inno Setup compiler missing or changed' }
+          $sidecar=Get-Item -LiteralPath $env:SIDECAR_PATH
+          if ($sidecar.Length -ne 52503275 -or $sidecar.Attributes -band [IO.FileAttributes]::ReparsePoint -or (Get-FileHash -LiteralPath $sidecar.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne '4f56b75f5d35a090566d3d74de4692f92947be0cf86f9a31f3374e9a65e7651c') { throw 'Authenticated sidecar differs' }
+          # Actual reviewed build.ps1 sets revision from true candidate HEAD.
+          # GITHUB_SHA/GITHUB_WORKFLOW_SHA remain actual controller identity.
+          ./packaging/build.ps1 -SkipInstall -CloudEndpoint $env:NEXORA_CLOUD_ENDPOINT -Iscc $env:NEXORA_VERIFIED_ISCC -VexoraSidecar $sidecar.FullName -VexoraSha256 '4f56b75f5d35a090566d3d74de4692f92947be0cf86f9a31f3374e9a65e7651c'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((git rev-parse HEAD).Trim() -cne '7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf' -or (git rev-parse 'HEAD^{tree}').Trim() -cne 'c4cc1868642b58714f6478b0fd4c55e48a771880' -or (git status --porcelain --untracked-files=no)) { throw 'Candidate checkout changed during build' }
+          if ($env:NEXORA_BUILD_REVISION -cne '7ba01cab9efe') { throw 'Actual build revision environment differs' }
+          if (Test-Path -LiteralPath ../oauth-build-completed.json) { throw 'Unexpected preexisting build receipt' }
+          $receipt=[ordered]@{
+            source_sha=(git rev-parse HEAD).Trim()
+            source_tree=(git rev-parse 'HEAD^{tree}').Trim()
+            version='1.0.0-rc.3'
+            build_revision=$env:NEXORA_BUILD_REVISION
+            controller_sha=$env:GITHUB_SHA
+            build_run=[long]$env:GITHUB_RUN_ID
+            build_attempt=[int]$env:GITHUB_RUN_ATTEMPT
+            cloud_desktop_oauth_configured=$true
+            vexora_sha256='4f56b75f5d35a090566d3d74de4692f92947be0cf86f9a31f3374e9a65e7651c'
+          }
+          $receipt | ConvertTo-Json | Set-Content -LiteralPath ../oauth-build-completed.json -Encoding utf8
+      - name: Freeze exact provisional unsigned build bytes (not native QA)
+        env:
+          NEXORA_GOOGLE_CLIENT_ID: ''
+          NEXORA_GOOGLE_DESKTOP_SECRET: ''
+          NEXORA_UPDATE_SIGNING_KEY: ''
+          GH_TOKEN: ''
+          GITHUB_TOKEN: ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          python -I -B packaging/rc3_freeze_protected_build.py --approved-controller-sha $env:APPROVED_CONTROLLER_SHA --approved-review-marker-sha256 $env:APPROVED_REVIEW_MARKER_SHA256
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nexora-rc3-unsigned-build-not-a-release
+          path: build-transfer/
+          if-no-files-found: error
+          retention-days: 7
+# No active approval marker supplied. No release dispatch or signer.

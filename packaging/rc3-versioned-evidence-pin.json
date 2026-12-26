@@ -1,0 +1,358 @@
+{
+  "status": "PREVIEW QA EVIDENCE ONLY; NOT RELEASE APPROVAL",
+  "production_release_authorized": false,
+  "repository": "Sh1kami/NEXORA",
+  "repository_id": 1493284579,
+  "trusted_reference_controller": "ce9ec0513315a765e356da51534282f9e5a9420b",
+  "trusted_reference_tree": "eb0fd66a4974d3c99d39a8dcb07ad995376c0690",
+  "version": "1.0.0-rc.3",
+  "released_source": "658a4c51db11f997d76edd955da7e3b455ece03b",
+  "product_source": "f2bb41ffa27989e9ab4333ddb6a8510891e84227",
+  "product_tree": "b374ef84f9d31aab36036916aee92c4ef2157584",
+  "candidate_source": "7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf",
+  "candidate_tree": "c4cc1868642b58714f6478b0fd4c55e48a771880",
+  "qa": {
+    "source": "0731aa50fd51bef9eb686bdc508ef9b3181cecea",
+    "tree": "46057f577b46236701a0441ff7732bac024198a4",
+    "branch": "preview/rc3-versioned-rp-unsigned-qa-v1",
+    "workflow": ".github/workflows/rc3-public-safe-unsigned-qa.yml",
+    "event": "push",
+    "run": 51921694998,
+    "attempt": 1,
+    "job_id": 160530194734,
+    "job": "windows",
+    "cloud_run": 51921694989,
+    "cloud_job_id": 160530194910,
+    "artifact": {
+      "id": 17902142810,
+      "name": "nexora-rc3-versioned-QA-evidence-NOT-A-RELEASE",
+      "archive_bytes": 2776527,
+      "archive_sha256": "fb4f4fd0b199ac1a398dd7f9af7c2e198a829cc5764ead017f55efaad757a932",
+      "entries": {
+        "achievement-native.json": {
+          "size": 576,
+          "sha256": "025a1f5330357f9e3371a0a6eee86c2284f9bff0b554e03fad264efdd6148c0e"
+        },
+        "exact-prior-proof.json": {
+          "size": 1204,
+          "sha256": "1f611173286e712cd44114bcf9162fb649d6a293e1119c10ed3504a62dbf4300"
+        },
+        "installer-diagnostics.json": {
+          "size": 53504,
+          "sha256": "9e1bb2f336381d122dcf138c17ef02c258f8ff7b66a154a4a095d1ae84d8ce51"
+        },
+        "installer-pe-version.json": {
+          "size": 943,
+          "sha256": "6bc878075bc640c398262b0544589cc4f2b0cee55ee63235643f1520fbc0cec4"
+        },
+        "installer-smoke.json": {
+          "size": 54721,
+          "sha256": "10b74a56bfcf078d1f74d7102c16abcf7eb4e13301f2db117bd1fe340ba17d1e"
+        },
+        "native-navigation-alpha.json": {
+          "size": 399,
+          "sha256": "3d6344b44730dc0eb945b2fb3c814039b226012e3de672d86d71a3eaf904f580"
+        },
+        "rc2-copy-probe.json": {
+          "size": 648,
+          "sha256": "187db799c117d0d05e52a1cd0a68ed4bfb8da7b5c05760ba33b7f6cd5fc8ab05"
+        },
+        "stable-user-native-report.json": {
+          "size": 4021,
+          "sha256": "79c10b276ed2f3016f30c4ece1c5ffa6fe9e3e448091d147aab128635ca81c4d"
+        },
+        "unsigned-proof.json": {
+          "size": 2919,
+          "sha256": "2a4d8a454321533cc4792e02e58eedc69a886aba80115b7d76e861e0d20c38f7"
+        },
+        "vexora-denial.json": {
+          "size": 494,
+          "sha256": "72c8284b5957a3f98935a342a704717c1e4b50b52eefc47bb6d9fb55b920a92c"
+        },
+        "visual/blurred-fine-0.png": {
+          "size": 223984,
+          "sha256": "27c771b8c121c8bdbf5a3038bb93048e2184a0136d2900647cf539c314b9ecaa"
+        },
+        "visual/blurred-fine-1.png": {
+          "size": 225965,
+          "sha256": "58f3cf81a289e30ab1632c7e61f9aab1b6b29ccef71c810f6e7035cadd71d3e6"
+        },
+        "visual/blurred-uniform-0.png": {
+          "size": 214527,
+          "sha256": "ec1665c14b2f3667137e0c3fb55c3d5e957b400c7fa70789a79ebf51da74daa9"
+        },
+        "visual/blurred-uniform-1.png": {
+          "size": 234241,
+          "sha256": "a22c1e21543c328cbae2d436fd07d4456f4d9481cbe49d08bc07c2057876fe32"
+        },
+        "visual/clear-fine-0.png": {
+          "size": 223984,
+          "sha256": "27c771b8c121c8bdbf5a3038bb93048e2184a0136d2900647cf539c314b9ecaa"
+        },
+        "visual/clear-fine-1.png": {
+          "size": 225965,
+          "sha256": "58f3cf81a289e30ab1632c7e61f9aab1b6b29ccef71c810f6e7035cadd71d3e6"
+        },
+        "visual/clear-uniform-0.png": {
+          "size": 214527,
+          "sha256": "ec1665c14b2f3667137e0c3fb55c3d5e957b400c7fa70789a79ebf51da74daa9"
+        },
+        "visual/clear-uniform-1.png": {
+          "size": 234241,
+          "sha256": "a22c1e21543c328cbae2d436fd07d4456f4d9481cbe49d08bc07c2057876fe32"
+        },
+        "visual/metrics.json": {
+          "size": 631,
+          "sha256": "c18849c628ccc762277559b15fe3edf4944605e1ab00fbec13cbd079438ef889"
+        },
+        "visual/opaque-uniform-0.png": {
+          "size": 215888,
+          "sha256": "c36d9ad4bdd4f0fd56067ff08d5bc8ebeea32138f0c6e6f5775545016c428931"
+        },
+        "visual/opaque-uniform-1.png": {
+          "size": 218926,
+          "sha256": "868ce62d0c479d8bc6d27da4890d2fb679e7a367a7d7f20be60f656f3a8fee9f"
+        },
+        "visual/perimeter-blurred-uniform-0.png": {
+          "size": 134791,
+          "sha256": "986ee6b2fb9cb31aa19256b42e73b6bc70ca67d85cf2205d1d3a72c16709c5e5"
+        },
+        "visual/perimeter-blurred-uniform-1.png": {
+          "size": 144310,
+          "sha256": "830fee80df9e5248b5bb04f3d26e8d507c02df6e63d1f8aea20ba42f20c2f15e"
+        },
+        "visual/perimeter-clear-uniform-0.png": {
+          "size": 134791,
+          "sha256": "986ee6b2fb9cb31aa19256b42e73b6bc70ca67d85cf2205d1d3a72c16709c5e5"
+        },
+        "visual/perimeter-clear-uniform-1.png": {
+          "size": 144310,
+          "sha256": "830fee80df9e5248b5bb04f3d26e8d507c02df6e63d1f8aea20ba42f20c2f15e"
+        }
+      }
+    },
+    "required_steps": [
+      "Assert exact independently reviewed source and workflow-only commit",
+      "Download authenticated exact reviewed signed RC2 archive",
+      "Extract prior and exact sidecar statically, verify signed metadata token-free",
+      "Verify locked toolchain and public-only JavaScript, Apps Script, Worker, Rust contracts",
+      "Real browser regression of built client using synthetic IPC only",
+      "Native accepted test-only VEXORA lease revocation (exact old sidecar)",
+      "Validate actual Inno Setup 6.7.1 engine and build QA-only unsigned package",
+      "Native unsigned RC3 package, exact RC2 to RC3 installer and portable migration, old six scenarios, milestone focus/timeout"
+    ],
+    "all_windows_steps": [
+      {
+        "name": "Set up job",
+        "number": 1
+      },
+      {
+        "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+        "number": 2
+      },
+      {
+        "name": "Assert exact independently reviewed source and workflow-only commit",
+        "number": 3
+      },
+      {
+        "name": "Run actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+        "number": 4
+      },
+      {
+        "name": "Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "number": 5
+      },
+      {
+        "name": "Download authenticated exact reviewed signed RC2 archive",
+        "number": 6
+      },
+      {
+        "name": "Extract prior and exact sidecar statically, verify signed metadata token-free",
+        "number": 7
+      },
+      {
+        "name": "Verify locked toolchain and public-only JavaScript, Apps Script, Worker, Rust contracts",
+        "number": 8
+      },
+      {
+        "name": "Real browser regression of built client using synthetic IPC only",
+        "number": 9
+      },
+      {
+        "name": "Native accepted test-only VEXORA lease revocation (exact old sidecar)",
+        "number": 10
+      },
+      {
+        "name": "Validate actual Inno Setup 6.7.1 engine and build QA-only unsigned package",
+        "number": 11
+      },
+      {
+        "name": "Native unsigned RC3 package, exact RC2 to RC3 installer and portable migration, old six scenarios, milestone focus/timeout",
+        "number": 12
+      },
+      {
+        "name": "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "number": 13
+      },
+      {
+        "name": "Post Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "number": 24
+      },
+      {
+        "name": "Post Run actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+        "number": 25
+      },
+      {
+        "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+        "number": 26
+      },
+      {
+        "name": "Complete job",
+        "number": 27
+      }
+    ],
+    "all_cloud_steps": [
+      {
+        "name": "Set up job",
+        "number": 1
+      },
+      {
+        "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+        "number": 2
+      },
+      {
+        "name": "Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "number": 3
+      },
+      {
+        "name": "Run npm --prefix cloud ci --ignore-scripts --no-audit --no-fund",
+        "number": 4
+      },
+      {
+        "name": "Run npm --prefix cloud test",
+        "number": 5
+      },
+      {
+        "name": "Run node --test cloud/worker/*.test.mjs",
+        "number": 6
+      },
+      {
+        "name": "Post Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "number": 11
+      },
+      {
+        "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+        "number": 12
+      },
+      {
+        "name": "Complete job",
+        "number": 13
+      }
+    ]
+  },
+  "prior": {
+    "version": "1.0.0-rc.2",
+    "source": "658a4c51db11f997d76edd955da7e3b455ece03b",
+    "controller": "ce9ec0513315a765e356da51534282f9e5a9420b",
+    "signed_run": 51856221766,
+    "attempt": 1,
+    "artifact": 17878245484,
+    "archive_sha256": "7dfc0a1a827a6aa673a8f59ddcc8ba82362ae190e3b7863dfff5aecb767527ca",
+    "archive_bytes": 213417748,
+    "signed_proof_sha256": "e3ee4d76604adc8141aba4b20cedbff3bcb7c3028e729b9ab7c461020ed3d4dc",
+    "release_id": 497811614,
+    "sidecar_bytes": 52503275,
+    "sidecar_sha256": "4f56b75f5d35a090566d3d74de4692f92947be0cf86f9a31f3374e9a65e7651c",
+    "source_binaries": {
+      "Nexora.exe": "9a4190e98e68824d3726f8ad58eec27d981467ae8ea74799b48143b3d0b01744",
+      "update.exe": "e6975e3bdf55293baad85aa71b22312e7b2de58d80e16b32291bc895ec9211f0",
+      "update-recovery.exe": "e6975e3bdf55293baad85aa71b22312e7b2de58d80e16b32291bc895ec9211f0",
+      "Nexora-Setup.exe": "14d4248d2d48e22398712c7abfdf5c3e048bcdbb3ede9e8e3a310de633edb4c5",
+      "update-manifest.json": "b53fa5120f3e1e85dbd8ed4b781225515152b1db5753958cc21cfa79c88e50f3",
+      "update-manifest.sig": "06507255762ddf67bc5976eb6a968f550f49245c607b726364c5c2dbbeda9d5f",
+      "SHA256SUMS.txt": "579cf141c402d951f79e38e08015534342a2685576b23b2b2d4ac4cf0f47124c",
+      "SHA256SUMS.sig": "eeaf1ab4b7936e40fc0942f77e921d06bd0d1628537b56016320db796254e2a0"
+    }
+  },
+  "qa_binary_sha256": "10fb8fdd278ad2afd83564a1aafaeebca37235256983200067921e28d46ef724",
+  "verified_public_key_id": "33b352b0c266a14a5beb08093937f6f06f772e7cccff01ca12a163ffad803b86",
+  "next_phases": {
+    "oauth_build_approved": false,
+    "unsigned_test_approved": false,
+    "sign_approved": false,
+    "rehearsal_approved": false,
+    "publish_approved": false
+  },
+  "source_built_sidecar": {
+    "source_qa_sha": "595f272bbced8b30e4cf7046819112831e5b2815",
+    "run": 51820613020,
+    "attempt": 1,
+    "branch": "preview/vexora-vehicle-entitlement-qa",
+    "workflow": ".github/workflows/vexora-vehicle-entitlement-qa.yml",
+    "job": "entitlement-candidate",
+    "bundle": {
+      "id": 17863560783,
+      "name": "nexora-vexora-vehicle-entitlement-native-unsigned-QA-NOT-A-RELEASE",
+      "archive_bytes": 66691950,
+      "sha256": "fec9007647bac555ffbd7acaa660f74e612bc7777f6ebc070b1e368410311634"
+    },
+    "proof": {
+      "id": 17863073713,
+      "name": "nexora-vexora-vehicle-entitlement-native-qa-proof",
+      "archive_bytes": 2577959,
+      "sha256": "1ff93a299f0a35a1b18e2c5a72b980f6b10f76724a0b058ee1e96f7d3977d532"
+    },
+    "outer": {
+      "size": 80707072,
+      "sha256": "664ca73f9077d3c97837c51314c5fe808de00b0c9ca6abcf4d40320fb8e34086"
+    },
+    "sidecar": {
+      "size": 52503275,
+      "sha256": "4f56b75f5d35a090566d3d74de4692f92947be0cf86f9a31f3374e9a65e7651c",
+      "offset": 15962487,
+      "source": "ef1ce3a6f2b80ae143b82ca0564634da61b2a807",
+      "tree": "1d61be6198355a778ebc47c190ca5e6be2fb8ec7",
+      "lock_sha256": "b61d2585fd56094b60176d8fac85fbff552847edd9591964071146d0c8f6805c"
+    },
+    "verified_source_sidecar_json_sha256": "b31f09ad481aa1a8c529fbc504c6a4c5873ba9147bbb205c136a747d6eff8692",
+    "required_steps": [
+      "Assert exact reviewed entitlement base and scope",
+      "Verify actual pinned Inno Setup compiler engine before source build",
+      "Checkout reviewed vehicle source at exact commit",
+      "Build reviewed vehicle source with prior exact lock and rerun all gates",
+      "Set exact Rust, verify NEXORA UI and release-control contracts",
+      "Real built browser regressions, synthetic authorization only",
+      "Exercise native unit-test-only accepted lease and revocation with exact sidecar",
+      "Bundle source-built sidecar into unsigned NEXORA QA binary",
+      "Packaged native local-only denial (not an authorized lifecycle claim)",
+      "Stable native user workflows with locked Pillow",
+      "Record bundled candidate provenance and verify exact embedded bytes (no release)"
+    ]
+  },
+  "qa_package_files": {
+    "Nexora.exe": {
+      "sha256": "10fb8fdd278ad2afd83564a1aafaeebca37235256983200067921e28d46ef724",
+      "size": 80753152
+    },
+    "update.exe": {
+      "sha256": "eb8cea540fc9ff248062d88ddb9956c0c41146639039332100317629a893db2c",
+      "size": 15457280
+    },
+    "update-recovery.exe": {
+      "sha256": "eb8cea540fc9ff248062d88ddb9956c0c41146639039332100317629a893db2c",
+      "size": 15457280
+    },
+    "Nexora-Setup.exe": {
+      "sha256": "a9501d9b41405bb2c9d88b3c53cd17d9d90445c6e65d5059e472887d653f6b04",
+      "size": 134321988
+    },
+    "NEXORA-Portable-1.0.0-rc.3.zip": {
+      "sha256": "a96bbc9ea1a365749b89f36d69d7fb2a67da1231e75409728c4b4330958d6545",
+      "size": 79739900
+    },
+    "SHA256SUMS.txt": {
+      "sha256": "351049b65d60780810e2796ef5a092b314a4169807d1c9a45cd18804d7808769",
+      "size": 425
+    }
+  }
+}
