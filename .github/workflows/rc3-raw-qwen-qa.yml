@@ -1,7 +1,7 @@
-name: RC3 isolated raw Qwen model QA
+name: RC3 isolated raw Qwen 14B QA retry
 on:
   push:
-    branches: [preview/rc3-raw-qwen-qa-v1]
+    branches: [preview/rc3-raw-qwen-14b-qa-v2]
     paths:
       - '.github/workflows/rc3-raw-qwen-qa.yml'
       - 'qa/raw_qwen_ci.py'
@@ -9,14 +9,14 @@ permissions:
   contents: read
 jobs:
   raw-model:
-    if: github.repository == 'Sh1kami/NEXORA' && github.event.repository.private == false && github.ref == 'refs/heads/preview/rc3-raw-qwen-qa-v1'
+    if: github.repository == 'Sh1kami/NEXORA' && github.event.repository.private == false && github.ref == 'refs/heads/preview/rc3-raw-qwen-14b-qa-v2'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 1
       matrix:
-        model: [7b, 14b]
+        model: [14b]
     steps:
       - name: Checkout exact pushed QA source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

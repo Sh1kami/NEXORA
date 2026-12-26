@@ -20,6 +20,9 @@ import urllib.request
 P = pathlib.Path
 GIB = 1024 ** 3
 FLOOR = 3 * GIB
+# Permit at most 16 incidental 4 KiB operating-system pages; never force
+# swap or accept meaningful model swapping. RAM floor remains unchanged.
+MAX_INCIDENTAL_SWAP = 64 * 1024
 RUNTIME_SHA = "6145ff43ff5238ad5ff4ddec271f45ab87e6f068dd6be8c288b95417e78c4bc2"
 RUNTIME_URL = "https://github.com/ollama/ollama/releases/download/v0.40.22/ollama-linux-amd64.tar.zst"
 SOURCE_COMMIT = "f61385ffafadf7ac80987a14a10edf4b7e4acaca"
@@ -125,7 +128,7 @@ def guard(where, ram=FLOOR, disk=FLOOR):
     s = snapshot(where)
     require(s["available_ram"] >= ram, "RAM below required safety headroom")
     require(s["free_disk"] >= disk, "Disk below required safety headroom")
-    require(s["swap_used"] == 0, "Swap already in use; not stressing runner")
+    require(s["swap_used"] <= MAX_INCIDENTAL_SWAP, "Swap exceeds incidental OS-page bound")
     require(s["cores"] >= 2, "Fewer than two CPU cores")
     return s
 
@@ -298,12 +301,12 @@ def main():
             "status":"starting","results":[]}
     save(dep_file,dependencies); save(res_file,result)
     server=None; log_file=None; watch=None; stop_watch=threading.Event()
-    blocked=[]; deadline_holder=[None]; min_headroom={"ram":None,"disk":None}
+    blocked=[]; deadline_holder=[None]; min_headroom={"ram":None,"disk":None}; peak_swap=[0]
     with tempfile.TemporaryDirectory(prefix="nexora-raw-",dir=os.environ["RUNNER_TEMP"]) as folder:
         scratch=P(folder); store=scratch/"models"; store.mkdir()
         try:
             require(os.environ.get("GITHUB_REPOSITORY")=="Sh1kami/NEXORA"
-                    and os.environ.get("GITHUB_REF")=="refs/heads/preview/rc3-raw-qwen-qa-v1"
+                    and os.environ.get("GITHUB_REF")=="refs/heads/preview/rc3-raw-qwen-14b-qa-v2"
                     and os.environ.get("RUNNER_OS")=="Linux" and os.environ.get("RUNNER_ARCH")=="X64"
                     and platform.machine()=="x86_64","Wrong isolated QA runner/repository/ref")
             # Estimated extra runtime/KV/CPU buffer 2GiB + mandatory 3GiB.
@@ -353,7 +356,8 @@ def main():
                         for k, v in (("ram",s["available_ram"]),("disk",s["free_disk"])):
                             min_headroom[k]=v if min_headroom[k] is None else min(min_headroom[k],v)
                         why=None
-                        if s["available_ram"]<FLOOR or s["free_disk"]<FLOOR or s["swap_used"]!=0:
+                        peak_swap[0]=max(peak_swap[0],s["swap_used"])
+                        if s["available_ram"]<FLOOR or s["free_disk"]<FLOOR or s["swap_used"]>MAX_INCIDENTAL_SWAP:
                             why="Resource floor crossed; dedicated process terminated"
                         elif deadline_holder[0] is not None and time.monotonic()>deadline_holder[0]:
                             why="Absolute 150-second inference deadline reached"
@@ -432,6 +436,8 @@ def main():
             result["finished"]=datetime.datetime.now(datetime.timezone.utc).isoformat()
             result["final_snapshot"]=snapshot(scratch)
             result["minimum_headroom"]=min_headroom
+            result["peak_swap_used_bytes"]=max(peak_swap[0],result["final_snapshot"]["swap_used"])
+            result["max_incidental_swap_bytes"]=MAX_INCIDENTAL_SWAP
             result["inference_count"]=sum(r.get("complete") is True for r in result["results"])
             result["server_terminated"]=server is None or server.poll() is not None
             save(dep_file,dependencies); save(res_file,result)
