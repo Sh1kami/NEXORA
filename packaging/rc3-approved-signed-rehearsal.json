@@ -1,0 +1,101 @@
+{
+  "approved": true,
+  "build_run": 51927300514,
+  "candidate_source_sha": "7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf",
+  "candidate_source_tree": "c4cc1868642b58714f6478b0fd4c55e48a771880",
+  "oauth_build_approved": false,
+  "phase": "signed-updater-rehearsal",
+  "preflight_patch_sha256": "592f1934f31d2d309af30aad3086054db7dd3e1787c4aa235ff6caff5c53e1df",
+  "preflight_proposal_tree": "4040e9a4ccc6830abecf5c797044fc81b9e67d7c",
+  "production_release_authorized": false,
+  "publish_authorized": false,
+  "schema": 1,
+  "sign_approved": false,
+  "sign_artifact_id": 17917916635,
+  "sign_artifact_name": "nexora-rc3-signed-candidate-not-a-release",
+  "sign_artifact_sha256": "7cc426686a9b79cdb6ddeb524384fa408b7196f3a6793c37be5c72424dd3bc2e",
+  "sign_artifact_size": 213474024,
+  "sign_attempt": 1,
+  "sign_job_id": 160660897163,
+  "sign_run": 51963183034,
+  "sign_steps": [
+    {
+      "name": "Set up job",
+      "number": 1
+    },
+    {
+      "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+      "number": 2
+    },
+    {
+      "name": "Run actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+      "number": 3
+    },
+    {
+      "name": "Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+      "number": 4
+    },
+    {
+      "name": "Authenticate independently approved successful exact QA artifact",
+      "number": 5
+    },
+    {
+      "name": "Reverify exact frozen unsigned bytes without credentials",
+      "number": 6
+    },
+    {
+      "name": "Sign detached metadata only for exact approved bytes",
+      "number": 7
+    },
+    {
+      "name": "Verify frozen signed bytes and signatures without signing key",
+      "number": 8
+    },
+    {
+      "name": "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+      "number": 9
+    },
+    {
+      "name": "Post Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+      "number": 16
+    },
+    {
+      "name": "Post Run actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+      "number": 17
+    },
+    {
+      "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+      "number": 18
+    },
+    {
+      "name": "Complete job",
+      "number": 19
+    }
+  ],
+  "sign_workflow_id": 469265099,
+  "signed_proof_sha256": "ae381420048655cd109a39e407adfc2a9d9ffb849613044f85366d7fa761b125",
+  "signer_controller_sha": "859ac3930ed49381b14eed7da3ba3f368864db77",
+  "signer_controller_tree": "79c2551159a3d2b5beec8ecd560a50330e72e3fa",
+  "source_qa_archive_sha256": "fb4f4fd0b199ac1a398dd7f9af7c2e198a829cc5764ead017f55efaad757a932",
+  "source_qa_artifact_id": 17902142810,
+  "source_qa_run": 51921694998,
+  "source_qa_sha": "0731aa50fd51bef9eb686bdc508ef9b3181cecea",
+  "source_qa_unsigned_proof_sha256": "2a4d8a454321533cc4792e02e58eedc69a886aba80115b7d76e861e0d20c38f7",
+  "stage2_artifact_id": 17915723285,
+  "stage2_artifact_sha256": "55a3b56475274f139da737e190fb787b12427988e8df079c7adccfeb8e8482f0",
+  "stage2_artifact_size": 295947754,
+  "stage2_attempt": 1,
+  "stage2_controller": "ac729e29e7c8008525d677cb74af11e8f91f29e4",
+  "stage2_job": 160643511674,
+  "stage2_native_proof_sha256": "3c688e564452036e91cff4fec3d18b2990a27ca7ddb433ec7173e291e58ef980",
+  "stage2_run": 51957642914,
+  "stage2_tree": "8759b737412f6bc5ca8c8e6974b420d4b2594cd4",
+  "stage2_unsigned_proof_sha256": "096211131da89d49930dfefaff2ef53283a4962c2269998a637339d2d3c22615",
+  "stage2_workflow": 469161774,
+  "test_run": 51957642914,
+  "unsigned_proof_sha256": "096211131da89d49930dfefaff2ef53283a4962c2269998a637339d2d3c22615",
+  "vexora_sha256": "4f56b75f5d35a090566d3d74de4692f92947be0cf86f9a31f3374e9a65e7651c",
+  "vexora_size": 52503275,
+  "vexora_source_proof_sha256": "b31f09ad481aa1a8c529fbc504c6a4c5873ba9147bbb205c136a747d6eff8692",
+  "vexora_source_run": 51820613020
+}

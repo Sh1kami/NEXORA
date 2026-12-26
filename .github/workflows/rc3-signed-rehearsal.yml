@@ -1,0 +1,72 @@
+# Future inactive template. Only after actual sign run/artifact and fresh independent owner approval.
+name: RC3 exact signed predecessor updater rehearsal only
+on:
+  workflow_dispatch:
+    inputs:
+      approved_controller_sha:
+        type: string
+        required: true
+      approved_review_marker_sha256:
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: rc3-protected-stage4-rehearsal
+  cancel-in-progress: false
+env:
+  RC3_APPROVED_CONTROLLER_SHA: ${{ inputs.approved_controller_sha }}
+  RC3_APPROVED_MARKER_SHA256: ${{ inputs.approved_review_marker_sha256 }}
+  NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
+  NEXORA_UPDATE_SIGNING_KEY: ''
+  NEXORA_GOOGLE_CLIENT_ID: ''
+  NEXORA_GOOGLE_DESKTOP_SECRET: ''
+  GH_TOKEN: ''
+  GITHUB_TOKEN: ''
+  QA_ARTIFACT_TOKEN: ''
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONOPTIMIZE: '0'
+jobs:
+  rehearse:
+    if: github.repository == 'Sh1kami/NEXORA' && github.repository_id == '1493284579' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.24.0'
+      - name: Authenticate independently approved actual signer artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_HOST: github.com
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          python -I -B packaging/rc3-stage4-fetch.py
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - name: Actual exact legacy signed apply and recovery on isolated fixtures only
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          $base=Join-Path $env:RUNNER_TEMP 'nexora-rc3-stage4'
+          node packaging/verify-rc3-signed-upgrade.mjs "$base/signed" "$base/unsigned-proof.json" "$base/signed-proof.json" "$base/signed-artifact.zip" "$base/signed-artifact-metadata.json" "$base/rc3-signed-upgrade-rehearsal.json" "$env:RC3_APPROVED_MARKER_SHA256"
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nexora-rc3-actual-signed-legacy-rehearsal-not-a-release
+          path: ${{ runner.temp }}/nexora-rc3-stage4/rc3-signed-upgrade-rehearsal.json
+          if-no-files-found: error
+          retention-days: 7
