@@ -18,10 +18,9 @@
       const compact=adaptive||!high;
       const selectors=root.classList.contains('child-window')
         ? '.overlay:not(.widget-content-only)'
-        : 'dialog[open].glass,.glass-home .simple-balance,.shell .sidebar,.bottom-nav,.glass-home .finance-chart'+(high&&!adaptive?',.workspace .glass.card:not(.widget-setting),.workspace .glass.finance-panel':'');
+        : 'dialog[open].glass,.glass-home .simple-balance,.glass-home .finance-chart'+(high&&!adaptive?',.workspace .glass.card:not(.widget-setting),.workspace .glass.finance-panel':'');
       const desired=new Set(enabled?Array.from(document.querySelectorAll<HTMLElement>(selectors))
         .filter(element=>{const r=element.getBoundingClientRect();return r.width>4&&r.height>4&&r.bottom>0&&r.top<innerHeight;})
-        .sort((a,b)=>Number(b.matches('.bottom-nav'))-Number(a.matches('.bottom-nav')))
         .slice(0,high&&!adaptive?6:3):[]);
       for(const node of attached.keys()){
         if(!desired.has(node)){glass.remove(node);attached.delete(node);}

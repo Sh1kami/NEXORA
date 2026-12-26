@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+#[path="achievement_notice.rs"]
+pub(crate) mod achievement_notice;
 
 pub const WIDGETS: [&str; 10] = [
     "balance", "goals", "farm", "trade", "goal", "flows", "hourly", "players", "rankings", "chart",
@@ -536,8 +538,10 @@ fn monitor(app: AppHandle, state: State, tray_start: bool) {
     let mut next_checkpoint = std::time::Instant::now() + Duration::from_secs(30);
     let mut next_sync = std::time::Instant::now();
     let mut game_widgets_open = false;
+    let mut achievement_presenter=achievement_notice::Presenter::default();
     loop {
         std::thread::sleep(Duration::from_millis(400));
+        achievement_presenter.tick(&app,&state);
         #[cfg(windows)]
         if let Some(worker) = &worker {
             if last_check.elapsed() >= Duration::from_secs(3) {
@@ -610,11 +614,13 @@ fn monitor(app: AppHandle, state: State, tray_start: bool) {
             let state = state.clone();
             let app = app.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                if let Ok(status) = super::media::sync(&state, true) {
-                    if status["refreshed"].as_bool() == Some(true) {
+                match super::media::sync(&state, true) {
+                    Ok(status) if status["refreshed"].as_bool() == Some(true) => {
                         let _ = app.emit("nexora-refresh", ());
                         let _ = app.emit("nexora-photo-refresh", ());
                     }
+                    Err(_) => { let _ = app.emit("nexora-cloud-session-invalid", ()); }
+                    _ => {}
                 }
             });
         }

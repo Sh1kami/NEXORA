@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { ChevronRight, Clock3, Gamepad2, Target, Wallet, ArrowDownLeft, ArrowUpRight } from 'lucide-svelte';
+  import { tick } from 'svelte';
+  import { ChevronDown, ChevronRight, Clock3, Gamepad2, Target, Wallet, ArrowDownLeft, ArrowUpRight } from 'lucide-svelte';
   import { api, amount, date, duration, money, net, progress, signed, type Workspace } from './api';
   import { finishFarm, reconcile, startFarm, jobLabel, farmEntry, goal as goalForm, type FormSpec } from './forms';
   import {farmText, canCapture, hasResourceCounters} from './farm-mode';
@@ -17,6 +18,12 @@
   } = $props();
   const t=(key:string)=>tr(locale,key);
   const f=(key:FriendlyAction)=>friendly(locale,key);
+  async function openServerSettings(){
+    go('settings');
+    await tick();
+    const chooser=document.getElementById('settings-server');
+    if(chooser instanceof HTMLSelectElement){chooser.focus({preventScroll:true});chooser.scrollIntoView({block:'nearest',behavior:'auto'});}
+  }
 
   let farm = $derived(w.farm.find(item => item.state === 'Running') ?? w.farm.find(item => item.state === 'Paused'));
   let lastFarm = $derived(w.farm.find(item => item.state === 'Finished'));
@@ -57,7 +64,7 @@
       <h1>{t('hello')}{w.nickname ? ', ' + w.nickname : ''}!</h1>
       <p class="game-status" class:positive={w.game}><span class="status-dot"></span> {t(w.game?'gtaRunning':'gtaStopped')}</p>
     </div>
-    <div class="simple-tools"><span class="simple-server" title={t('server')}><Gamepad2 size={16}/> {w.server}</span>
+    <div class="simple-tools"><button type="button" class="simple-server" title={t('server')} aria-label={t('server')+': '+w.server} onclick={openServerSettings}><Gamepad2 size={16} aria-hidden="true"/> {w.server}<ChevronDown size={13} aria-hidden="true"/></button>
       <button class="text-button simple-quick-link" title={t('quickMenu')} aria-label={f('quickMenu')+' · '+t('quickMenu')} onclick={()=>api.native('quick')}><span>{f('quickMenu')}</span><kbd>Alt + N</kbd></button></div>
   </header>
 

@@ -813,9 +813,11 @@ fn confirm_payout(ledger:&mut nexora::Ledger,server:&str,session:&str,id:&str,st
         || candidate.observed_at<current.started||candidate.observed_at>now||candidate.amount<=0 {
         return Err("Для этой сессии отчёт недоступен или используется учёт HUD".into());
     }
+    let snapshot=super::native::achievement_notice::before_capital(ledger);
     ledger.post_farm_entry(session,&nexora::Entry{id:candidate.id,server,kind:nexora::Kind::Income,
         amount:candidate.amount,debit:None,credit:Some(&current.account),date:candidate.observed_at,
         category:"Фарм",comment:"Подтверждённый отчёт охотника (OCR)"}).map_err(err)?;
+    super::native::achievement_notice::after(ledger,snapshot);
     candidate.recorded=true;
     Ok(candidate.view())
 }
@@ -1131,9 +1133,12 @@ pub fn start(app: AppHandle, state: State) {
                     if stable {
                         pair_candidate=None;
                         let outcome=open(&state.path).and_then(|mut ledger|{
-                            ledger.observe_unified_farm_balance(server,session,generation,
+                            let snapshot=super::native::achievement_notice::before_capital(&ledger);
+                            let result=ledger.observe_unified_farm_balance(server,session,generation,
                                 [settings.slots[0].account.as_str(),settings.slots[1].account.as_str()],
-                                values,captured_at,!pair_initialized,settings.max_delta).map_err(err)
+                                values,captured_at,!pair_initialized,settings.max_delta).map_err(err);
+                            if matches!(&result,Ok(nexora::ObservedBalance::Recorded)){super::native::achievement_notice::after(&mut ledger,snapshot);}
+                            result
                         });
                         let state=match outcome {
                             Ok(nexora::ObservedBalance::Recorded)=>{changed=true;pair_initialized=true;"recorded"},
@@ -1202,7 +1207,12 @@ pub fn start(app: AppHandle, state: State) {
                                 if let Some(value)=report.observe(value) {
                                     match &value {
                                         ReportValue::Trip(trip)=>{
-                                            match open(&state.path).and_then(|mut ledger|ledger.record_farm_trip(server,session,super::now(),trip).map_err(err)){
+                                            match open(&state.path).and_then(|mut ledger|{
+                                                let snapshot=super::native::achievement_notice::before_capital(&ledger);
+                                                let result=ledger.record_farm_trip(server,session,super::now(),trip).map_err(err);
+                                                if matches!(&result,Ok(true)){super::native::achievement_notice::after(&mut ledger,snapshot);}
+                                                result
+                                            }){
                                                 Ok(recorded)=>{
                                                     report.mark_seen(value.clone());
                                                     report_status=Some(json!({"recorded":true,"report":trip}));

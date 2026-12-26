@@ -1,6 +1,8 @@
 <script lang="ts">
+  import {tick} from 'svelte';
+  import {achievementInfo,achievementText,achievementValue} from './achievement-details';
   import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Archive, Boxes, ChevronLeft, ChevronRight, Clock, Filter, Image, MoreHorizontal, Plus, RefreshCw, Search, Target, Trophy, UserRound, Wallet } from 'lucide-svelte';
-  import { api, amount, date, duration, kinds, message, money, net, progress, servers, signed, type Day, type Farm, type Money, type Row, type Workspace } from './api';
+  import { api, amount, date, duration, kinds, message, money, net, progress, servers, signed, type Achievement, type Day, type Farm, type Money, type Row, type Workspace } from './api';
   import * as forms from './forms';
   import {canCapture, farmText, farmJobGuidance, hasResourceCounters} from './farm-mode';
   import FarmResources from './FarmResources.svelte';
@@ -68,6 +70,14 @@
   let publicPhoto=$state<string|null>(null);
   let publicPhotoError=$state('');
   let photoDialog=$state<HTMLDialogElement>();
+  let achievementDialog=$state<HTMLDialogElement>();
+  let selectedAchievementId=$state<string|null>(null);
+  let selectedAchievement=$derived(w.achievements.find(item=>item.id===selectedAchievementId));
+  async function inspectAchievement(item:Achievement){
+    selectedAchievementId=item.id;
+    await tick();
+    achievementDialog?.showModal();
+  }
   type Player={nickname:string;cosmetics?:PlayerCosmetics|null;server:string;static_id?:string|null;stats:Record<string,string>;goals:{id:string;title:string;percent:number|null;photo:boolean;target?:string|null}[];last_work:string|null;last_sync:number|null};
   let players=$state<Player[]>([]);
   let directoryMore=$state(false);
@@ -393,13 +403,36 @@
 {:else if page==='achievements'}
   {@render heading(ui("Достижения"),ui("Вехи твоего финансового пути."))}
   <div class="achievement-grid">
-    {#each w.achievements as item}
+    {#each w.achievements as item (item.id)}
       {@const percent=progress(item.progress,item.target)}
-      <article class="glass card achievement"><span class="entry-icon" class:positive={percent===100}><Trophy size={20}/></span><div class="item-body">
-        <p class="muted">{item.category}</p><h3>{item.name}</h3><progress value={percent} max="100" aria-label={ui("Прогресс")}></progress>
-        <small class="muted">{percent===100?ui("Открыто"):percent+ui("% выполнено")}</small></div></article>
+      {@const info=achievementInfo(item.id,locale)}
+      <button type="button" class="glass card achievement achievement-button" onclick={()=>inspectAchievement(item)}
+        aria-label={(info?.title??item.name)+' · '+achievementText(locale,'details')}>
+        <span class="entry-icon" class:positive={percent===100}><Trophy size={20}/></span><span class="item-body">
+        <span class="muted achievement-category">{item.category}</span><strong>{info?.title??item.name}</strong>
+        <progress value={percent} max="100" aria-label={ui("Прогресс")}></progress>
+        <small class="muted">{percent===100?ui("Открыто"):percent+ui("% выполнено")}</small></span>
+        <ChevronRight size={15} aria-hidden="true"/>
+      </button>
     {/each}
   </div>
+  <dialog class="dialog glass achievement-dialog" aria-labelledby="achievement-name" bind:this={achievementDialog} onclose={()=>selectedAchievementId=null}>
+    {#if selectedAchievement}
+      {@const item=selectedAchievement}
+      {@const info=achievementInfo(item.id,locale)}
+      {@const percent=progress(item.progress,item.target)}
+      <header class="dialog-header"><div><p>{item.category}</p><h2 id="achievement-name">{info?.title??item.name}</h2></div><button class="secondary" onclick={()=>achievementDialog?.close()}>{t('close')}</button></header>
+      <div class="achievement-detail">
+        <span class="entry-icon" class:positive={percent===100}><Trophy size={26}/></span>
+        <span class="pill" class:positive={percent===100}>{achievementText(locale,percent===100?'unlocked':'locked')}</span>
+        {#if info}<p>{info.description}</p>{/if}
+        <dl><div><dt>{achievementText(locale,'current')}</dt><dd>{achievementValue(item.progress,info?.unit??'count',locale)}</dd></div>
+        <div><dt>{achievementText(locale,'target')}</dt><dd>{achievementValue(item.target,info?.unit??'count',locale)}</dd></div></dl>
+        <progress value={percent} max="100" aria-label={ui("Прогресс")}></progress>
+        <small class="muted">{percent}%</small>
+      </div>
+    {/if}
+  </dialog>
 {:else if page==='players'||page==='rankings'}
   {@render heading(t(page),t(page==='players'?'publicProfiles':'publicRankings'))}
   {#if !w.cloudActive}{@render empty(Target,t('cloudRequired'),t('communityNeedsCloud'))}
@@ -466,3 +499,20 @@
     </details>
   {/if}
 {/snippet}
+
+<style>
+  .achievement-button{min-width:0;text-align:left;justify-content:flex-start;align-items:flex-start;gap:10px;min-height:114px;width:100%;font-weight:400}
+  .achievement-button:hover{border-color:var(--accent-line)}
+  .achievement-button .item-body{display:grid;gap:6px;min-width:0;flex:1;overflow-wrap:anywhere}
+  .achievement-category{font-size:.82rem}
+  .achievement-button :global(svg){flex:none}
+  .achievement-button strong{font-size:1.03rem;line-height:1.25}
+  .achievement-button progress,.achievement-detail progress{width:100%;min-width:0}
+  .achievement-dialog>.dialog-header{margin-bottom:14px}
+  .achievement-dialog>.dialog-header>button{flex:none}
+  .achievement-detail{display:grid;gap:12px;justify-items:start}
+  .achievement-detail dl{display:grid;gap:8px;width:100%;margin:0}
+  .achievement-detail dl>div{display:flex;align-items:center;justify-content:space-between;gap:10px;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--accent-soft)}
+  .achievement-detail dd{margin:0;font-weight:650;white-space:nowrap}
+  .achievement-detail dt{color:var(--muted)}
+</style>

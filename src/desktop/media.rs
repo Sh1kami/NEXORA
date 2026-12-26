@@ -62,6 +62,61 @@ fn local_reset_requires_marker_and_only_removes_application_data() -> std::io::R
     std::fs::remove_dir(root)
 }
 
+fn session_error(error: &nexora::cloud::CloudError) -> &'static str {
+    use nexora::cloud::CloudError::*;
+    match error {
+        Network | Busy | Quota | AiIdentityUnavailable => "offline",
+        GoogleRequired | GoogleMismatch | GoogleProfileMissing | GoogleAlreadyLinked | Unauthorized => "signin",
+        _ => "unconfirmed",
+    }
+}
+
+fn google_session_error(error: &str) -> &'static str {
+    if error.contains("недоступен") || error.contains("подключиться к Google") { "offline" }
+    else if error.contains("Войдите в Google") || error.contains("Google отклонил вход") || error.contains("Повторно подключите Google") || error.contains("Google не подтвердил личность") { "signin" }
+    else { "unconfirmed" }
+}
+
+fn cloud_session(ledger: &Ledger) -> Result<Value> {
+    if setting(ledger, "cloud_disabled")?.as_deref() == Some("1") ||
+        ledger.cloud_profile().map_err(err)?.is_none() { return Ok(json!({"state":"local"})); }
+    let result = match super::google_drive::ensure_identity_token(ledger) {
+        Err(error) => google_session_error(&error),
+        Ok(()) => match ledger.verify_online_session() {
+            Ok(()) => "online",
+            Err(error) => session_error(&error),
+        },
+    };
+    Ok(json!({"state":result}))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn unverified_session_preserves_local_data_and_staged_profile() -> Result<()> {
+    let ledger=Ledger::open(":memory:").map_err(err)?;
+    let asset=ledger.add_rental_asset("QA","Synthetic asset","QA",123).map_err(err)?;
+    assert_eq!(cloud_session(&ledger)?["state"],"local");
+    ledger.stage_cloud_profile("https://script.google.com/macros/s/qa/exec","QA_Player","QA").map_err(err)?;
+    assert_eq!(cloud_session(&ledger)?["state"],"signin");
+    assert!(ledger.cloud_profile().map_err(err)?.is_some());
+    assert_eq!(ledger.rental_assets("QA").map_err(err)?[0].id,asset);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn cloud_session_failures_do_not_claim_authentication() {
+    use nexora::cloud::CloudError::*;
+    assert_eq!(session_error(&Network), "offline");
+    assert_eq!(session_error(&Busy), "offline");
+    assert_eq!(session_error(&GoogleMismatch), "signin");
+    assert_eq!(session_error(&GoogleRequired), "signin");
+    assert_eq!(session_error(&InvalidResponse), "unconfirmed");
+    assert_eq!(google_session_error("Google недоступен. Локальный режим остаётся доступен."), "offline");
+    assert_eq!(google_session_error("Google отклонил вход. Войдите в аккаунт снова."), "signin");
+    assert_eq!(google_session_error("Некорректный ответ Google"), "unconfirmed");
+}
+
 pub fn sync(state: &State, background: bool) -> Result<Value> {
     let _guard = if background {
         match state.cloud.try_lock() {
@@ -106,7 +161,10 @@ pub async fn cloud(
     let state = state.inner().clone();
     blocking(move || {
         if name=="sync" {
-            let status=sync(&state,false)?;
+            let status=match sync(&state,false) {
+                Ok(status)=>status,
+                Err(error)=>{let _=app.emit("nexora-cloud-session-invalid",());return Err(error);}
+            };
             if status["refreshed"].as_bool()==Some(true) {
                 let _=app.emit("nexora-refresh",());
                 let _=app.emit("nexora-photo-refresh",());
@@ -125,6 +183,7 @@ pub async fn cloud(
         }
         let get=|key|data[key].as_str().unwrap_or("");
         let result=match name.as_str() {
+            "session" => cloud_session(&ledger)?,
             "status" => {
                 let profile=ledger.cloud_profile().map_err(err)?;
                 json!({"connected":profile.as_ref().is_some_and(|p|p.owner.is_some()),
@@ -463,6 +522,7 @@ pub async fn preferences(state: tauri::State<'_, State>) -> Result<Value> {
         for key in [
             "game_widgets",
             "game_notices",
+            "achievement_notices",
             "game_hotkey",
             "ai_hotkey",
             "ai_voice_hotkey",

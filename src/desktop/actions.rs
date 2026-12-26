@@ -104,7 +104,9 @@ pub async fn action(
     );
     let result = blocking(move || {
         let mut ledger = open(&state.path)?;
+        let snapshot=if super::native::achievement_notice::can_change(&name){super::native::achievement_notice::before(&ledger)}else{None};
         let mut value = actions(&mut ledger, &name, &data, state.started)?;
+        super::native::achievement_notice::after(&mut ledger,snapshot);
         precise(&mut value);
         Ok(value)
     })
@@ -239,6 +241,7 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
             if ![
                 "game_widgets",
                 "game_notices",
+                "achievement_notices",
                 "game_hotkey",
                 "ai_hotkey",
                 "ai_voice_hotkey",
@@ -290,7 +293,7 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                     .is_ok_and(|value| value <= 100),
                 "ui_glass_blur" | "ui_backdrop_strength" => value.parse::<u8>().is_ok_and(|value| value <= 100),
                 "ui_glass_adaptive" | "ui_glass_system_blur" => matches!(value, "0" | "1"),
-                "ui_neon" | "ui_neon_animation" | "ui_fx_enabled" => matches!(value,"0"|"1"),
+                "achievement_notices" | "ui_neon" | "ui_neon_animation" | "ui_fx_enabled" => matches!(value,"0"|"1"),
                 _ => true,
             };
             if !allowed {
