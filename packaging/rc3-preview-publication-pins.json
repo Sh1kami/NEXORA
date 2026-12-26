@@ -1,0 +1,585 @@
+{
+  "candidate_source_sha": "7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf",
+  "candidate_source_tree": "c4cc1868642b58714f6478b0fd4c55e48a771880",
+  "candidate_tag": "v1.0.0-rc.3",
+  "candidate_version": "1.0.0-rc.3",
+  "environment": "rc3-publication",
+  "key_id": "33b352b0c266a14a5beb08093937f6f06f772e7cccff01ca12a163ffad803b86",
+  "prior_stable": {
+    "assets": {
+      "Nexora-Setup.exe": [
+        877390552,
+        17597061,
+        "a6ad5cacac05d666ae9a7b260c1265d803db33a0b5b0a60f3e66052730c0d15c"
+      ],
+      "Nexora.exe": [
+        877390622,
+        18749440,
+        "df24e14509c9ee992591ca7d4adc333035a0e78a83d8dabaddc1859b8190dcd1"
+      ],
+      "SHA256SUMS.sig": [
+        877390693,
+        89,
+        "4ee1f4a8f53c67fbc210e9867060589bb876892bf8f43baf5d7c4ead07afaf5c"
+      ],
+      "SHA256SUMS.txt": [
+        877390721,
+        496,
+        "088aa4438cbf0a492c90d59b0177d309fe10cb240e4b210b732bb4e708901ae0"
+      ],
+      "update-manifest.json": [
+        877390762,
+        600,
+        "70c298086dca68fe5e348cc0e19c1657d6caa31f305b9f1ab8cf5dbc124f7277"
+      ],
+      "update-manifest.sig": [
+        877390783,
+        89,
+        "29c05229d2cfb47ddffda664069c7bbdd5fa0d4bf7b44838c26543e46fbf6d77"
+      ],
+      "update-recovery.exe": [
+        877390821,
+        14997504,
+        "54699b751413e668b147aa39a5768df8bc9f22ce36a12de8f1ce30681443d080"
+      ],
+      "update.exe": [
+        877390883,
+        14997504,
+        "54699b751413e668b147aa39a5768df8bc9f22ce36a12de8f1ce30681443d080"
+      ]
+    },
+    "ref_sha": "6c9cab3f9f39f244259bbf26224cbc332d7636a8",
+    "ref_type": "tag",
+    "release_id": 481014827,
+    "tag": "v0.5.3"
+  },
+  "priors": {
+    "0.6.0-rc.14": {
+      "assets": {
+        "Nexora.exe": [
+          936402434,
+          80015872,
+          "def8ea47e6c47ca3cf04947ddb86be93ec10ff6ba9a419ca32042ddb19b35873"
+        ],
+        "SHA256SUMS.sig": [
+          936402772,
+          89,
+          "cd73725d99ffe86ab2588e604f5af50f67ddbef465167198e59f7b594d6de198"
+        ],
+        "SHA256SUMS.txt": [
+          936402851,
+          496,
+          "373503aa20a88c4b2bf556d1b9160f51386a76f9437135e0fbbd86f18ab2a8fa"
+        ],
+        "update-manifest.json": [
+          936402916,
+          606,
+          "d135e8c8cea47b3f7e9955a4577d7a773966fd4c7d5eb7cebe2867dd330b1cb5"
+        ],
+        "update-manifest.sig": [
+          936402963,
+          89,
+          "d32ee982053e9f2afa30ea8489421f3d8c332d4bbbd15ff39921feaa7911fa69"
+        ],
+        "update-recovery.exe": [
+          936403036,
+          15390208,
+          "91df9279d3a5d12c225110e210937ceece63fc00d0e7096dce6cc272354d8cdc"
+        ],
+        "update.exe": [
+          936403166,
+          15390208,
+          "91df9279d3a5d12c225110e210937ceece63fc00d0e7096dce6cc272354d8cdc"
+        ]
+      },
+      "installer": [
+        936402108,
+        133956175,
+        "974ec2d3e232b03aa7e36291d39b0e07c3d9b1bc9966cd1d7aeec1983b0b196b"
+      ],
+      "prerelease": true,
+      "ref_sha": "dbdb8b05974204604f5c7c100f29d003678fe990",
+      "ref_type": "commit",
+      "release_id": 496537263,
+      "schema": 21,
+      "source_sha": "dbdb8b05974204604f5c7c100f29d003678fe990"
+    },
+    "1.0.0-rc.1": {
+      "assets": {
+        "Nexora.exe": [
+          940403552,
+          80279040,
+          "eb9084482109488d1f46d8256dec2badad9a03be496f94aee92e4e89507165c9"
+        ],
+        "SHA256SUMS.sig": [
+          940403862,
+          89,
+          "e09e84d3ffe2201f990ff0dc26129de8a078cde82ff4127d24bac625a705513d"
+        ],
+        "SHA256SUMS.txt": [
+          940403906,
+          496,
+          "a0d1de98fc609c05f6407f16503306d13c775d16b1a3f64178748266847e5259"
+        ],
+        "update-manifest.json": [
+          940403952,
+          605,
+          "f36ec48f24d51e99bfcc8e2c5cda73e16ce4f8c7d9c9168e4c6a0f929b178e85"
+        ],
+        "update-manifest.sig": [
+          940404015,
+          89,
+          "ea5a42d87066cc711edf451a5647a6235f8a4b1813b629dc2afc4efb7a666496"
+        ],
+        "update-recovery.exe": [
+          940404062,
+          15448064,
+          "0a6913b508a2c12698344326e2011e83f656536f26387adb6b308dedca2dc467"
+        ],
+        "update.exe": [
+          940404956,
+          15448064,
+          "0a6913b508a2c12698344326e2011e83f656536f26387adb6b308dedca2dc467"
+        ]
+      },
+      "installer": [
+        940400901,
+        134092191,
+        "30f23ee7a2c50570a646522180cc48917f89f45fe7dc47ea0ba388b1c559a635"
+      ],
+      "prerelease": true,
+      "ref_sha": "f0b4517607607bc2d424d7dee95bc161fd38ff6c",
+      "ref_type": "commit",
+      "release_id": 497281173,
+      "schema": 21,
+      "source_sha": "f0b4517607607bc2d424d7dee95bc161fd38ff6c"
+    },
+    "1.0.0-rc.2": {
+      "assets": {
+        "Nexora.exe": [
+          943223546,
+          80707072,
+          "9a4190e98e68824d3726f8ad58eec27d981467ae8ea74799b48143b3d0b01744"
+        ],
+        "SHA256SUMS.sig": [
+          943225147,
+          89,
+          "eeaf1ab4b7936e40fc0942f77e921d06bd0d1628537b56016320db796254e2a0"
+        ],
+        "SHA256SUMS.txt": [
+          943225099,
+          496,
+          "579cf141c402d951f79e38e08015534342a2685576b23b2b2d4ac4cf0f47124c"
+        ],
+        "update-manifest.json": [
+          943225029,
+          605,
+          "b53fa5120f3e1e85dbd8ed4b781225515152b1db5753958cc21cfa79c88e50f3"
+        ],
+        "update-manifest.sig": [
+          943225064,
+          89,
+          "06507255762ddf67bc5976eb6a968f550f49245c607b726364c5c2dbbeda9d5f"
+        ],
+        "update-recovery.exe": [
+          943223945,
+          15452160,
+          "e6975e3bdf55293baad85aa71b22312e7b2de58d80e16b32291bc895ec9211f0"
+        ],
+        "update.exe": [
+          943223803,
+          15452160,
+          "e6975e3bdf55293baad85aa71b22312e7b2de58d80e16b32291bc895ec9211f0"
+        ]
+      },
+      "installer": [
+        943224072,
+        134299235,
+        "14d4248d2d48e22398712c7abfdf5c3e048bcdbb3ede9e8e3a310de633edb4c5"
+      ],
+      "prerelease": true,
+      "ref_sha": "658a4c51db11f997d76edd955da7e3b455ece03b",
+      "ref_type": "commit",
+      "release_id": 497811614,
+      "schema": 21,
+      "source_sha": "658a4c51db11f997d76edd955da7e3b455ece03b"
+    }
+  },
+  "rehearsal_proof": {
+    "build_run": 51927300514,
+    "candidate": {
+      "Nexora-Setup.exe": "8b1d510864853c9c1cd84e066a73a3b0125a2101910ef4739de915649cf67962",
+      "Nexora.exe": "10aaecf1b034d9a92e003a4d558088aae95baf0e3c73c9481569a743b6c0687e",
+      "SHA256SUMS.sig": "ef352851b05a1f7f65d5cfb16d73f1524e6227ddd5c9ffa0da166c7c0a0a4910",
+      "SHA256SUMS.txt": "7f7c6cf7fb651d9419abb9a6c0e12990d982336e42fcac5aa7cf911fa31fc0fc",
+      "update-manifest.json": "f14c0ce4182247710feddcd8a402f025d1e0a2f464ac622f8d01860c15dffbc8",
+      "update-manifest.sig": "7092d3c33e2ae197d7a15ebf46bbc387c82aa9f7e4901e5592f523648340c087",
+      "update-recovery.exe": "b2a73ef576970b653256312f57bde06f9c3123be5e83017b57ab8c764088f06f",
+      "update.exe": "b2a73ef576970b653256312f57bde06f9c3123be5e83017b57ab8c764088f06f"
+    },
+    "controller_sha": "f676c8c1a2c0157aa5fe6d52b0a415d1ed91bdb4",
+    "hardware_blur": false,
+    "host": "github-hosted-windows",
+    "legacy": {
+      "0.6.0-rc.14": {
+        "apply": {
+          "checks": {
+            "applied": true,
+            "backupVerified": true,
+            "candidateVerified": true,
+            "dataUnchanged": true,
+            "historyVerified": true,
+            "journalCleared": true,
+            "mediaUnchanged": true,
+            "newBinariesExact": true,
+            "oldVersionRecognized": true,
+            "recoveryRefreshed": true,
+            "tamperedPreserved": true,
+            "tamperedRejected": true
+          },
+          "input_schema": 21,
+          "prior_app_sha256": "def8ea47e6c47ca3cf04947ddb86be93ec10ff6ba9a419ca32042ddb19b35873",
+          "prior_recovery_sha256": "91df9279d3a5d12c225110e210937ceece63fc00d0e7096dce6cc272354d8cdc",
+          "prior_source_sha": "dbdb8b05974204604f5c7c100f29d003678fe990"
+        },
+        "rollback": {
+          "checks": {
+            "journalCleared": true,
+            "preservedDbMedia": true,
+            "preservedReceipt": true,
+            "restoredOldBinaries": true,
+            "rollbackHistory": true,
+            "secondRecoveryIdempotent": true
+          },
+          "prior_app_sha256": "def8ea47e6c47ca3cf04947ddb86be93ec10ff6ba9a419ca32042ddb19b35873",
+          "prior_recovery_sha256": "91df9279d3a5d12c225110e210937ceece63fc00d0e7096dce6cc272354d8cdc",
+          "prior_source_sha": "dbdb8b05974204604f5c7c100f29d003678fe990"
+        }
+      },
+      "1.0.0-rc.1": {
+        "apply": {
+          "checks": {
+            "applied": true,
+            "backupVerified": true,
+            "candidateVerified": true,
+            "dataUnchanged": true,
+            "historyVerified": true,
+            "journalCleared": true,
+            "mediaUnchanged": true,
+            "newBinariesExact": true,
+            "oldVersionRecognized": true,
+            "recoveryRefreshed": true,
+            "tamperedPreserved": true,
+            "tamperedRejected": true
+          },
+          "input_schema": 21,
+          "prior_app_sha256": "eb9084482109488d1f46d8256dec2badad9a03be496f94aee92e4e89507165c9",
+          "prior_recovery_sha256": "0a6913b508a2c12698344326e2011e83f656536f26387adb6b308dedca2dc467",
+          "prior_source_sha": "f0b4517607607bc2d424d7dee95bc161fd38ff6c"
+        },
+        "rollback": {
+          "checks": {
+            "journalCleared": true,
+            "preservedDbMedia": true,
+            "preservedReceipt": true,
+            "restoredOldBinaries": true,
+            "rollbackHistory": true,
+            "secondRecoveryIdempotent": true
+          },
+          "prior_app_sha256": "eb9084482109488d1f46d8256dec2badad9a03be496f94aee92e4e89507165c9",
+          "prior_recovery_sha256": "0a6913b508a2c12698344326e2011e83f656536f26387adb6b308dedca2dc467",
+          "prior_source_sha": "f0b4517607607bc2d424d7dee95bc161fd38ff6c"
+        }
+      },
+      "1.0.0-rc.2": {
+        "apply": {
+          "checks": {
+            "applied": true,
+            "backupVerified": true,
+            "candidateVerified": true,
+            "dataUnchanged": true,
+            "historyVerified": true,
+            "journalCleared": true,
+            "mediaUnchanged": true,
+            "newBinariesExact": true,
+            "oldVersionRecognized": true,
+            "recoveryRefreshed": true,
+            "tamperedPreserved": true,
+            "tamperedRejected": true
+          },
+          "input_schema": 21,
+          "prior_app_sha256": "9a4190e98e68824d3726f8ad58eec27d981467ae8ea74799b48143b3d0b01744",
+          "prior_recovery_sha256": "e6975e3bdf55293baad85aa71b22312e7b2de58d80e16b32291bc895ec9211f0",
+          "prior_source_sha": "658a4c51db11f997d76edd955da7e3b455ece03b"
+        },
+        "rollback": {
+          "checks": {
+            "journalCleared": true,
+            "preservedDbMedia": true,
+            "preservedReceipt": true,
+            "restoredOldBinaries": true,
+            "rollbackHistory": true,
+            "secondRecoveryIdempotent": true
+          },
+          "prior_app_sha256": "9a4190e98e68824d3726f8ad58eec27d981467ae8ea74799b48143b3d0b01744",
+          "prior_recovery_sha256": "e6975e3bdf55293baad85aa71b22312e7b2de58d80e16b32291bc895ec9211f0",
+          "prior_source_sha": "658a4c51db11f997d76edd955da7e3b455ece03b"
+        }
+      }
+    },
+    "marker_sha256": "17996aeb217cd6d1a3da1b0a0193f1d5e3b6835870b4851445c5f91b0bb6790c",
+    "physical_game": false,
+    "pin_sha256": "2dd317ebfff31927870f8dd2cb1450ba9f83bcf65126539dca2b2c9e42cbbc54",
+    "preflight_proposal_tree": "4040e9a4ccc6830abecf5c797044fc81b9e67d7c",
+    "production_deployed": false,
+    "published": false,
+    "real_google": false,
+    "schema": 1,
+    "sign_artifact_id": 17917916635,
+    "sign_artifact_name": "nexora-rc3-signed-candidate-not-a-release",
+    "sign_artifact_sha256": "7cc426686a9b79cdb6ddeb524384fa408b7196f3a6793c37be5c72424dd3bc2e",
+    "sign_artifact_size": 213474024,
+    "sign_attempt": 1,
+    "sign_job_id": 160660897163,
+    "sign_run": 51963183034,
+    "signed_archive_bytes": 213474024,
+    "signed_archive_sha256": "7cc426686a9b79cdb6ddeb524384fa408b7196f3a6793c37be5c72424dd3bc2e",
+    "signed_proof_sha256": "ae381420048655cd109a39e407adfc2a9d9ffb849613044f85366d7fa761b125",
+    "signer_controller_sha": "859ac3930ed49381b14eed7da3ba3f368864db77",
+    "signer_controller_tree": "79c2551159a3d2b5beec8ecd560a50330e72e3fa",
+    "source_qa_artifact_id": 17902142810,
+    "source_qa_sha": "0731aa50fd51bef9eb686bdc508ef9b3181cecea",
+    "source_sha": "7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf",
+    "stage2_artifact_id": 17915723285,
+    "stage2_artifact_sha256": "55a3b56475274f139da737e190fb787b12427988e8df079c7adccfeb8e8482f0",
+    "stage2_native_proof_sha256": "3c688e564452036e91cff4fec3d18b2990a27ca7ddb433ec7173e291e58ef980",
+    "status": "verified",
+    "test_run": 51957642914,
+    "unsigned_proof_sha256": "096211131da89d49930dfefaff2ef53283a4962c2269998a637339d2d3c22615",
+    "version": "1.0.0-rc.3"
+  },
+  "repository": "Sh1kami/NEXORA",
+  "repository_id": 1493284579,
+  "schema": 1,
+  "signed_asset_sizes": {
+    "Nexora-Setup.exe": 134321215,
+    "Nexora.exe": 80753152,
+    "SHA256SUMS.sig": 89,
+    "SHA256SUMS.txt": 496,
+    "update-manifest.json": 605,
+    "update-manifest.sig": 89,
+    "update-recovery.exe": 15457280,
+    "update.exe": 15457280
+  },
+  "signed_candidate": {
+    "Nexora-Setup.exe": "8b1d510864853c9c1cd84e066a73a3b0125a2101910ef4739de915649cf67962",
+    "Nexora.exe": "10aaecf1b034d9a92e003a4d558088aae95baf0e3c73c9481569a743b6c0687e",
+    "SHA256SUMS.sig": "ef352851b05a1f7f65d5cfb16d73f1524e6227ddd5c9ffa0da166c7c0a0a4910",
+    "SHA256SUMS.txt": "7f7c6cf7fb651d9419abb9a6c0e12990d982336e42fcac5aa7cf911fa31fc0fc",
+    "update-manifest.json": "f14c0ce4182247710feddcd8a402f025d1e0a2f464ac622f8d01860c15dffbc8",
+    "update-manifest.sig": "7092d3c33e2ae197d7a15ebf46bbc387c82aa9f7e4901e5592f523648340c087",
+    "update-recovery.exe": "b2a73ef576970b653256312f57bde06f9c3123be5e83017b57ab8c764088f06f",
+    "update.exe": "b2a73ef576970b653256312f57bde06f9c3123be5e83017b57ab8c764088f06f"
+  },
+  "signed_proof": {
+    "build_run": 51927300514,
+    "candidate": {
+      "Nexora-Setup.exe": "8b1d510864853c9c1cd84e066a73a3b0125a2101910ef4739de915649cf67962",
+      "Nexora.exe": "10aaecf1b034d9a92e003a4d558088aae95baf0e3c73c9481569a743b6c0687e",
+      "SHA256SUMS.sig": "ef352851b05a1f7f65d5cfb16d73f1524e6227ddd5c9ffa0da166c7c0a0a4910",
+      "SHA256SUMS.txt": "7f7c6cf7fb651d9419abb9a6c0e12990d982336e42fcac5aa7cf911fa31fc0fc",
+      "update-manifest.json": "f14c0ce4182247710feddcd8a402f025d1e0a2f464ac622f8d01860c15dffbc8",
+      "update-manifest.sig": "7092d3c33e2ae197d7a15ebf46bbc387c82aa9f7e4901e5592f523648340c087",
+      "update-recovery.exe": "b2a73ef576970b653256312f57bde06f9c3123be5e83017b57ab8c764088f06f",
+      "update.exe": "b2a73ef576970b653256312f57bde06f9c3123be5e83017b57ab8c764088f06f"
+    },
+    "controller_sha": "859ac3930ed49381b14eed7da3ba3f368864db77",
+    "hardware_blur": false,
+    "native_proof_sha256": "3c688e564452036e91cff4fec3d18b2990a27ca7ddb433ec7173e291e58ef980",
+    "physical_game": false,
+    "production_deployed": false,
+    "published": false,
+    "real_google": false,
+    "schema": 1,
+    "sign_attempt": 1,
+    "sign_run": 51963183034,
+    "source_qa_sha": "0731aa50fd51bef9eb686bdc508ef9b3181cecea",
+    "source_sha": "7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf",
+    "source_sidecar_proof_sha256": "b31f09ad481aa1a8c529fbc504c6a4c5873ba9147bbb205c136a747d6eff8692",
+    "source_tree": "c4cc1868642b58714f6478b0fd4c55e48a771880",
+    "test_artifact_id": 17915723285,
+    "test_artifact_sha256": "55a3b56475274f139da737e190fb787b12427988e8df079c7adccfeb8e8482f0",
+    "test_attempt": 1,
+    "test_controller_sha": "ac729e29e7c8008525d677cb74af11e8f91f29e4",
+    "test_controller_tree": "8759b737412f6bc5ca8c8e6974b420d4b2594cd4",
+    "test_run": 51957642914,
+    "unsigned_proof_sha256": "096211131da89d49930dfefaff2ef53283a4962c2269998a637339d2d3c22615",
+    "version": "1.0.0-rc.3",
+    "vexora_source_run": 51820613020
+  },
+  "stage1": {
+    "artifact": {
+      "id": 17910475210,
+      "sha256": "a28cc972baa5afd10185b36148250f9d6afd4923fa354aaac220e07f362f70af",
+      "size_bytes": 293166152
+    },
+    "attempt": 1,
+    "attestation_sha256": "d4e5f2ef02ca4ac2b6938796c2877d5b1df14564888eed61745565f1abf43fc5",
+    "controller_sha": "cf35d74b0ee05a853a6cf3e5acab5175c54858ee",
+    "controller_tree": "c7d8ceb1d4f931bd648e03263d1faa023b83cbd4",
+    "file_sizes": {
+      "NEXORA-Portable-1.0.0-rc.3.zip": 79740036,
+      "Nexora-Setup.exe": 134321215,
+      "Nexora.exe": 80753152,
+      "update-recovery.exe": 15457280,
+      "update.exe": 15457280
+    },
+    "files": {
+      "NEXORA-Portable-1.0.0-rc.3.zip": "dfdad2ff9d7e53b363d8477588d1ff0945f851a8a77dbf058aee582851c8211d",
+      "Nexora-Setup.exe": "8b1d510864853c9c1cd84e066a73a3b0125a2101910ef4739de915649cf67962",
+      "Nexora.exe": "10aaecf1b034d9a92e003a4d558088aae95baf0e3c73c9481569a743b6c0687e",
+      "update-recovery.exe": "b2a73ef576970b653256312f57bde06f9c3123be5e83017b57ab8c764088f06f",
+      "update.exe": "b2a73ef576970b653256312f57bde06f9c3123be5e83017b57ab8c764088f06f"
+    },
+    "job": 160548128850,
+    "run": 51927300514,
+    "setup_size": 134321215,
+    "sidecar_proof_sha256": "b31f09ad481aa1a8c529fbc504c6a4c5873ba9147bbb205c136a747d6eff8692"
+  },
+  "stage2": {
+    "artifact": 17915723285,
+    "native_proof_sha256": "3c688e564452036e91cff4fec3d18b2990a27ca7ddb433ec7173e291e58ef980",
+    "run": 51957642914,
+    "sha256": "55a3b56475274f139da737e190fb787b12427988e8df079c7adccfeb8e8482f0",
+    "unsigned_proof_sha256": "096211131da89d49930dfefaff2ef53283a4962c2269998a637339d2d3c22615"
+  },
+  "stage3": {
+    "sign_artifact_id": 17917916635,
+    "sign_artifact_name": "nexora-rc3-signed-candidate-not-a-release",
+    "sign_artifact_sha256": "7cc426686a9b79cdb6ddeb524384fa408b7196f3a6793c37be5c72424dd3bc2e",
+    "sign_artifact_size": 213474024,
+    "sign_attempt": 1,
+    "sign_job_id": 160660897163,
+    "sign_run": 51963183034,
+    "sign_steps": [
+      {
+        "name": "Set up job",
+        "number": 1
+      },
+      {
+        "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+        "number": 2
+      },
+      {
+        "name": "Run actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+        "number": 3
+      },
+      {
+        "name": "Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "number": 4
+      },
+      {
+        "name": "Authenticate independently approved successful exact QA artifact",
+        "number": 5
+      },
+      {
+        "name": "Reverify exact frozen unsigned bytes without credentials",
+        "number": 6
+      },
+      {
+        "name": "Sign detached metadata only for exact approved bytes",
+        "number": 7
+      },
+      {
+        "name": "Verify frozen signed bytes and signatures without signing key",
+        "number": 8
+      },
+      {
+        "name": "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "number": 9
+      },
+      {
+        "name": "Post Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "number": 16
+      },
+      {
+        "name": "Post Run actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+        "number": 17
+      },
+      {
+        "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+        "number": 18
+      },
+      {
+        "name": "Complete job",
+        "number": 19
+      }
+    ],
+    "sign_workflow_id": 469265099,
+    "signed_proof_sha256": "ae381420048655cd109a39e407adfc2a9d9ffb849613044f85366d7fa761b125",
+    "signer_controller_sha": "859ac3930ed49381b14eed7da3ba3f368864db77",
+    "signer_controller_tree": "79c2551159a3d2b5beec8ecd560a50330e72e3fa"
+  },
+  "stage4": {
+    "artifact": 17919180899,
+    "artifact_name": "nexora-rc3-actual-signed-legacy-rehearsal-not-a-release",
+    "attempt": 1,
+    "controller": "f676c8c1a2c0157aa5fe6d52b0a415d1ed91bdb4",
+    "job": 160667914509,
+    "marker_sha256": "17996aeb217cd6d1a3da1b0a0193f1d5e3b6835870b4851445c5f91b0bb6790c",
+    "pin_sha256": "2dd317ebfff31927870f8dd2cb1450ba9f83bcf65126539dca2b2c9e42cbbc54",
+    "proof_sha256": "2a839298d14011613efbdc95fd660f975aaee2e6ae95a0b21ffc674c1b9bb641",
+    "proof_size": 6585,
+    "run": 51965407554,
+    "sha256": "4f3da6efb2b5f6d06bdd98a54c434f4cd70b10f6e6149eb2232909f7df1112cf",
+    "size": 2023,
+    "steps": [
+      {
+        "name": "Set up job",
+        "number": 1
+      },
+      {
+        "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+        "number": 2
+      },
+      {
+        "name": "Run actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+        "number": 3
+      },
+      {
+        "name": "Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "number": 4
+      },
+      {
+        "name": "Authenticate independently approved actual signer artifact",
+        "number": 5
+      },
+      {
+        "name": "Actual exact legacy signed apply and recovery on isolated fixtures only",
+        "number": 6
+      },
+      {
+        "name": "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "number": 7
+      },
+      {
+        "name": "Post Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "number": 12
+      },
+      {
+        "name": "Post Run actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+        "number": 13
+      },
+      {
+        "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+        "number": 14
+      },
+      {
+        "name": "Complete job",
+        "number": 15
+      }
+    ],
+    "tree": "979eb5e66b34882ea7a1bec0d26703016a70222d",
+    "workflow": 469283307
+  }
+}
