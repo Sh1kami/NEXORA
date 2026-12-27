@@ -75,11 +75,28 @@ jobs:
           & ./packaging/rc4-native-source-gates.ps1
           if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
       - name: Actual exact protected unsigned RC4 package native QA
+        id: native_qa
         run: |
           $ErrorActionPreference='Stop'
           Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
           & ./packaging/rc4-native-test-stage.ps1
           if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - name: Validate bounded synthetic paired-window failure diagnostic only
+        id: paired_failure_diagnostic
+        if: ${{ failure() && steps.native_qa.outcome == 'failure' }}
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          python -B packaging/rc4-native-overlays/rc4_main_qa_binding.py verify-failure-diagnostic --candidate candidate-src
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - name: Upload only verified paired-window failure diagnostic
+        if: ${{ failure() && steps.native_qa.outcome == 'failure' && steps.paired_failure_diagnostic.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nexora-rc4-paired-window-failure-diagnostic-only
+          path: ${{ runner.temp }}/rc4-paired-widget-failure-verified.json
+          if-no-files-found: warn
+          retention-days: 7
       - name: Freeze exact validated unsigned package and native evidence
         run: |
           $ErrorActionPreference='Stop'

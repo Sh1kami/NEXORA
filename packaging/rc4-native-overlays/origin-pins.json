@@ -307,7 +307,7 @@
       "template_sha256": "76771008b008d0384b0b369c56fcdfb0e5599ae764dd8f52faa66b4ba6488019"
     },
     "rc4-main-installer-smoke.py": {
-      "overlay_sha256": "daec547e9f8a8f854315c89063de9d58bc360a1912c1378f7400622322798bf7",
+      "overlay_sha256": "ac8a51f69eef0d3aa55933f7ef5599f87f5d1f5b3958570e2fbdf23d992b25dc",
       "source_blob": "fb11fe8221d201235004f845d7b57a2bf46f194a",
       "source_path": "packaging/rc3-run-installer-smoke.py",
       "source_sha256": "ceea0d7fe7883e80b26bd98e2fe2d601798409e166ab4b442390262ac34bc1a6",

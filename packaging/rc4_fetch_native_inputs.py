@@ -86,13 +86,34 @@ def verify_public_prior(release):
         q=PRIOR_RELEASE['assets'][x['name']]
         need(x.get('id')==q['id'] and x.get('size')==q['bytes'] and x.get('digest')=='sha256:'+q['sha256'] and x.get('state')=='uploaded','Published RC3 asset differs')
 
+FAILED_NATIVE={"controller_sha":"e39e9b93235f2f7542374c0a023fd253bc16b351","controller_tree":"f190d0e1378e1b80355fe163e8986826160fbbc0","workflow_id":469780169,"run":52037866326,"job":160899450388,"attempt":1,"gate":"paired-app-owned-widget-windows-missing"}
+FAILED_STEPS=[[1,"Set up job","completed","success"],[2,"Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262","completed","success"],[3,"Run actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065","completed","success"],[4,"Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020","completed","success"],[5,"Authenticate exact approved stage-2 inputs on trusted controller only","completed","success"],[6,"Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262","completed","success"],[7,"Exact credential-free source contract browser and synthetic lease gates","completed","success"],[8,"Actual exact protected unsigned RC4 package native QA","completed","failure"],[9,"Freeze exact validated unsigned package and native evidence","completed","skipped"],[10,"Reverify frozen package and every evidence byte immediately before upload","completed","skipped"],[11,"Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02","completed","skipped"],[19,"Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262","completed","success"],[20,"Post Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020","completed","skipped"],[21,"Post Run actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065","completed","skipped"],[22,"Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262","completed","success"],[23,"Complete job","completed","success"]]
+FAILED_MARKER_SHA='d0c1981daef2bc0a13e85ae82b29db343bcde03f6a313c640e5a80d15a32dc1c'
+DIAGNOSTIC_PATHS=[".github/workflows/rc4-protected-native-test.yml","packaging/rc4-native-overlays/origin-pins.json","packaging/rc4-native-overlays/rc4-main-installer-smoke.py","packaging/rc4-native-overlays/rc4_main_qa_binding.py","packaging/rc4-protected-native-test-review.json","packaging/rc4_fetch_native_inputs.py"]
+
+def validate_failed_native(run,jobs,artifacts):
+    f=FAILED_NATIVE
+    expected={'id':f['run'],'head_sha':f['controller_sha'],'head_branch':'main','path':WORKFLOW,'workflow_id':f['workflow_id'],'event':'workflow_dispatch','run_attempt':1,'status':'completed','conclusion':'failure'}
+    need(all(type(run.get(k)) is type(v) and run[k]==v for k,v in expected.items()),'Exact failed native run identity differs')
+    for name in ('repository','head_repository'):
+        need(run.get(name,{}).get('id')==REPO_ID and run[name].get('full_name')==REPO,'Unexpected failed run repository')
+    listing=jobs.get('jobs')
+    need(type(jobs.get('total_count')) is int and type(listing) is list and jobs['total_count']==len(listing)==1,'Exact failed native job inventory differs')
+    job=listing[0]
+    expected={'id':f['job'],'run_id':f['run'],'head_sha':f['controller_sha'],'head_branch':'main','run_attempt':1,'name':'native-test','status':'completed','conclusion':'failure'}
+    need(all(type(job.get(k)) is type(v) and job[k]==v for k,v in expected.items()),'Exact failed native job identity differs')
+    ss=job.get('steps')
+    need(type(ss) is list and [ [x.get('number'),x.get('name'),x.get('status'),x.get('conclusion')] for x in ss]==FAILED_STEPS and all(type(x.get('number')) is int for x in ss),'Exact failed native ordered step outcomes differ')
+    need(type(artifacts.get('total_count')) is int and artifacts['total_count']==0 and artifacts.get('artifacts')==[],'Unexpected artifact from failed native run')
+
 def context(root):
     expected={'GITHUB_REPOSITORY':REPO,'GITHUB_REPOSITORY_ID':str(REPO_ID),'GITHUB_REF':'refs/heads/main','GITHUB_EVENT_NAME':'workflow_dispatch','GITHUB_ACTIONS':'true','RUNNER_ENVIRONMENT':'github-hosted','GITHUB_RUN_ATTEMPT':'1','GITHUB_WORKFLOW_REF':f'{REPO}/{WORKFLOW}@refs/heads/main','PYTHONDONTWRITEBYTECODE':'1'}
     need(os.name=='nt' and __debug__ and sys.dont_write_bytecode and all(os.environ.get(k)==v for k,v in expected.items()),'Exact hosted stage-2 context required')
     forbidden=('NEXORA_GOOGLE_CLIENT_ID','NEXORA_GOOGLE_DESKTOP_SECRET','NEXORA_UPDATE_SIGNING_KEY','ACTIONS_RUNTIME_TOKEN','ACTIONS_ID_TOKEN_REQUEST_TOKEN','GITHUB_TOKEN','QA_ARTIFACT_TOKEN')
     need(bool(os.environ.get('GH_TOKEN')) and os.environ.get('GH_HOST','github.com')=='github.com' and not any(os.environ.get(k) for k in forbidden),'Only read-only Actions fetch credential permitted')
     ordinary(root,True);need(root.resolve(strict=True)==root and git(root,'rev-parse','--show-toplevel').decode().strip().replace('\\','/').casefold()==root.as_posix().casefold(),'Unexpected controller root')
-    head=os.environ.get('GITHUB_SHA');need(hx(head,40) and head==os.environ.get('RC4_APPROVED_CONTROLLER_SHA')==os.environ.get('GITHUB_WORKFLOW_SHA') and git(root,'rev-parse','HEAD').decode().strip()==head and git(root,'rev-list','--parents','-n','1','HEAD').decode().split()==[head,STAGE1] and git(root,'rev-parse',STAGE1+'^{tree}').decode().strip()==STAGE1_TREE,'Unexpected exact reviewed controller ancestry')
+    head=os.environ.get('GITHUB_SHA');need(hx(head,40) and head==os.environ.get('RC4_APPROVED_CONTROLLER_SHA')==os.environ.get('GITHUB_WORKFLOW_SHA') and git(root,'rev-parse','HEAD').decode().strip()==head and git(root,'rev-list','--parents','-n','1','HEAD').decode().split()==[head,FAILED_NATIVE['controller_sha']] and git(root,'rev-list','--parents','-n','1',FAILED_NATIVE['controller_sha']).decode().split()==[FAILED_NATIVE['controller_sha'],STAGE1] and git(root,'rev-parse',FAILED_NATIVE['controller_sha']+'^{tree}').decode().strip()==FAILED_NATIVE['controller_tree'] and git(root,'rev-parse',STAGE1+'^{tree}').decode().strip()==STAGE1_TREE,'Unexpected exact diagnostic child controller ancestry')
+    need(sorted(git(root,'diff','--name-status',FAILED_NATIVE['controller_sha'],head).decode().splitlines())==sorted('M\t'+x for x in DIAGNOSTIC_PATHS) and sha(git(root,'cat-file','blob',FAILED_NATIVE['controller_sha']+':'+MARKER))==FAILED_MARKER_SHA,'Only exact reviewed failure-diagnostic controller changes allowed')
     expected_paths=['.github/workflows/rc4-protected-native-test.yml', 'packaging/rc4-native-overlays/origin-pins.json', 'packaging/rc4-native-overlays/rc4-main-achievement-native-case.mjs', 'packaging/rc4-native-overlays/rc4-main-installer-smoke.py', 'packaging/rc4-native-overlays/rc4-main-native-user-cases.mjs', 'packaging/rc4-native-overlays/rc4-main-native-user-smoke.py', 'packaging/rc4-native-overlays/rc4-main-public-safe-qa.py', 'packaging/rc4-native-overlays/rc4_main_qa_binding.py', 'packaging/rc4-native-source-gates.ps1', 'packaging/rc4-native-test-stage.ps1', 'packaging/rc4-protected-native-test-review.json', 'packaging/rc4_fetch_native_inputs.py']
     need(sorted(git(root,'diff','--name-status',STAGE1,head).decode().splitlines())==sorted('A\t'+x for x in expected_paths),'Only exact reviewed stage-2 additions permitted')
     need(not git(root,'status','--porcelain','--untracked-files=all').strip(),'Controller not clean before fetch')
@@ -126,6 +147,8 @@ def fetch(root):
         base=f'repos/{REPO}/actions'
         validate_meta(api(f'{base}/runs/{rid}'),api(f'{base}/runs/{rid}/attempts/1/jobs?per_page=100'),api(f'{base}/artifacts/{aid}'),prior)
     verify_public_prior(api(f'repos/{REPO}/releases/{PRIOR_RELEASE["id"]}'))
+    failed=FAILED_NATIVE['run'];base=f'repos/{REPO}/actions'
+    validate_failed_native(api(f'{base}/runs/{failed}'),api(f'{base}/runs/{failed}/attempts/1/jobs?per_page=100'),api(f'{base}/runs/{failed}/artifacts?per_page=100'))
     temp=Path(os.environ['RUNNER_TEMP']);ordinary(temp,True);need(temp.is_absolute() and temp.resolve(strict=True)==temp,'Unsafe runner temp')
     transfer=root/'build-transfer';stage=temp/'nexora-rc4-exact-prior'
     need(not transfer.exists() and not transfer.is_symlink() and not stage.exists() and not stage.is_symlink(),'Input destinations must be fresh')

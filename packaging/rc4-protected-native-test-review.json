@@ -45,6 +45,15 @@
   "candidate_parent": "7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf",
   "candidate_source": "47fa0a85dbcc084f2f77162e9a85317a3235899a",
   "candidate_tree": "5e1b278842cf6cd5ec3161647c888adf52afefbe",
+  "diagnostic_retry_of": {
+    "attempt": 1,
+    "controller_sha": "e39e9b93235f2f7542374c0a023fd253bc16b351",
+    "controller_tree": "f190d0e1378e1b80355fe163e8986826160fbbc0",
+    "gate": "paired-app-owned-widget-windows-missing",
+    "job": 160899450388,
+    "run": 52037866326,
+    "workflow_id": 469780169
+  },
   "oauth_build_approved": false,
   "production_release_authorized": false,
   "publish_approved": false,

@@ -340,6 +340,72 @@ def require_same_original_context(prior,candidate):
     require_same_external(prior["probe"],candidate["probe"])
 
 
+def paired_window_failure_evidence(smoke, process, db, phase, binary, elapsed_ms):
+    """Only synthetic app-owned presence and process state; no raw titles or profile data."""
+    import sqlite3
+    from contextlib import closing
+    require(phase in ("prior", "candidate"), "Invalid paired diagnostic phase")
+    report={"schema":1,"gate":"paired-app-owned-windows","phase":phase,
+            "version":"1.0.0-rc.3" if phase=="prior" else "1.0.0-rc.4",
+            "binarySha256":binary,"deadlineMs":20000,"elapsedMs":max(0,min(120000,int(elapsed_ms))),
+            "processState":"unavailable","exitCode":None,
+            "mainVisible":None,"balanceVisible":None,"goalsVisible":None,
+            "otherVisibleTitleCount":None,"syntheticFixtureReadable":False,
+            "schema21":None,"activeServerPhoenix":None,"cloudDisabled":None,
+            "widgetLayoutAtLeastTwo":None,"balanceEnabled":None,"goalsEnabled":None,
+            "balancePassThrough":None,"goalsPassThrough":None}
+    try:
+        wait=smoke.wait_process(process.process,0)
+        if wait==258:report["processState"]="running"
+        elif wait==0:
+            report["processState"]="exited"
+            code=smoke.w.DWORD()
+            if smoke.exit_code(process.process,smoke.c.byref(code)):
+                report["exitCode"]=int(code.value)
+    except Exception:
+        pass
+    try:
+        windows=set(process.windows())
+        known={"NEXORA","NEXORA · Баланс","NEXORA · Цели"}
+        for key,title in (("mainVisible","NEXORA"),("balanceVisible","NEXORA · Баланс"),("goalsVisible","NEXORA · Цели")):
+            report[key]=title in windows
+        report["otherVisibleTitleCount"]=min(100,len(windows-known))
+    except Exception:
+        pass
+    try:
+        with closing(sqlite3.connect(db.resolve().as_uri()+"?mode=ro",uri=True,timeout=.25)) as conn:
+            schema=conn.execute("PRAGMA user_version").fetchone()
+            prefs=dict(conn.execute("SELECT key,value FROM local_settings WHERE key IN ('active_server','cloud_disabled','widgets_layout')"))
+        report["syntheticFixtureReadable"]=True
+        report["schema21"]=schema==(21,)
+        report["activeServerPhoenix"]=prefs.get("active_server")=="Phoenix"
+        report["cloudDisabled"]=prefs.get("cloud_disabled")=="1"
+        layouts=json.loads(prefs.get("widgets_layout","null"))
+        report["widgetLayoutAtLeastTwo"]=isinstance(layouts,list) and len(layouts)>=2
+        if report["widgetLayoutAtLeastTwo"] and all(isinstance(v,dict) for v in layouts[:2]):
+            report["balanceEnabled"]=layouts[0].get("enabled") is True
+            report["goalsEnabled"]=layouts[1].get("enabled") is True
+            report["balancePassThrough"]=layouts[0].get("passthrough") is True
+            report["goalsPassThrough"]=layouts[1].get("passthrough") is True
+    except Exception:
+        pass
+    return report
+
+
+def record_paired_window_failure(smoke, process, db, phase, binary, launched):
+    # Emit the bounded synthetic diagnostic independently of failed final proof.
+    # Never turn a failing gate into a success if diagnostic collection fails.
+    try:
+        report=paired_window_failure_evidence(smoke,process,db,phase,binary,round((time.monotonic()-launched)*1000))
+        message=json.dumps(report,ensure_ascii=True,separators=(",",":"))
+        print("native | paired-widget-failure "+message,flush=True)
+        path=Path(os.environ["RUNNER_TEMP"])/"rc4-paired-widget-failure.json"
+        with path.open("x",encoding="utf-8",newline="\n") as out:
+            out.write(message+"\n")
+    except Exception:
+        print("native | paired-widget-failure evidence unavailable",flush=True)
+
+
 def paired_widget_probe(smoke, adapter, desktop, work, dist, prior, result, diagnostics):
     import shutil, sqlite3
     from contextlib import closing
@@ -373,7 +439,11 @@ def paired_widget_probe(smoke, adapter, desktop, work, dist, prior, result, diag
         launched=time.monotonic()
         with adapter.cdp_registry(port),desktop.start(exe,environment={**{k:None for k in os.environ if k not in env},**env}) as process:
             main_title, balance_title, goals_title="NEXORA","NEXORA · Баланс","NEXORA · Цели"
-            adapter.wait_for(lambda:{main_title,balance_title,goals_title}<=process.windows().keys(),20,"Paired app-owned widget windows missing")
+            try:
+                adapter.wait_for(lambda:{main_title,balance_title,goals_title}<=process.windows().keys(),20,"Paired app-owned widget windows missing")
+            except AssertionError:
+                record_paired_window_failure(smoke,process,db,name,binary,launched)
+                raise
             case["firstWindowsMs"]=round((time.monotonic()-launched)*1000);record()
             windows=process.windows();hwnd=windows[goals_title];balance=windows[balance_title]
             require(smoke.window_style(balance,-20)&0x0020 and smoke.window_style(balance,-20)&0x0008,"Balance widget lost click-through/topmost")
