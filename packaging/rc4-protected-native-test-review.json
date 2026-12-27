@@ -45,6 +45,15 @@
   "candidate_parent": "7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf",
   "candidate_source": "47fa0a85dbcc084f2f77162e9a85317a3235899a",
   "candidate_tree": "5e1b278842cf6cd5ec3161647c888adf52afefbe",
+  "crc_validation_retry_of": {
+    "attempt": 1,
+    "controller_sha": "ea6c02653ba8dae72d2d498ad11691e1edc1cb7d",
+    "controller_tree": "9a7968fe977142cfba60130b138dd2e1667b3fcb",
+    "gate": "png-header-crc32-function-typo",
+    "job": 160907632925,
+    "run": 52040431295,
+    "workflow_id": 469780169
+  },
   "diagnostic_retry_of": {
     "attempt": 1,
     "controller_sha": "e39e9b93235f2f7542374c0a023fd253bc16b351",
