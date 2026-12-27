@@ -1526,3 +1526,49 @@ fn recognizes_official_hunter_result(){
     let rows=image_rows(&engine,&image,2.0).unwrap();
     assert_eq!(parse_hunter_report(&rows),Some(5600),"{rows:?}");
 }
+
+/// Narrow screen OCR for the optional local connection monitor. This reuses the
+/// existing foreground-only, known-GTA-client capture boundary; no images are
+/// written, returned to the WebView, or transmitted.
+pub(super) fn afk_observation(
+    engine:&OcrEngine, english:Option<&OcrEngine>, target:&crate::afk_monitor::Target,
+    still_active:impl Fn()->bool,
+)->Result<crate::afk_monitor::Observation>{
+    use crate::afk_monitor::{self,Observation};
+    let names=crate::game_monitor::GAME_PROCESSES;
+    let Some(game)=foreground_game(names) else{return Ok(Observation::Waiting);};
+    let mut images=Vec::new();
+    for edges in [afk_monitor::HEADER,afk_monitor::CENTER,afk_monitor::DIALOG]{
+        if !still_active()||foreground_game(names)!=Some(game){return Ok(Observation::Waiting);}
+        let Some((x,y,w,h))=afk_monitor::relative_crop(game.client.width,game.client.height,edges) else{return Ok(Observation::Uncertain);};
+        let region=Region{x:game.client.x.saturating_add(x as i32),y:game.client.y.saturating_add(y as i32),width:w,height:h};
+        let scale=(2048.0/f64::from(w.max(h))).min(3.0);
+        let width=(f64::from(w)*scale).round().max(1.0) as u32;
+        let height=(f64::from(h)*scale).round().max(1.0) as u32;
+        let pixels=capture(region,width,height)?;
+        images.push((pixels,width,height));
+    }
+    if !still_active()||foreground_game(names)!=Some(game){return Ok(Observation::Waiting);}
+    let mut rows=Vec::new();
+    for (pixels,w,h) in &images{
+        if !still_active(){return Ok(Observation::Waiting);}
+        rows.push(recognize_rows(engine,pixels,*w,*h)?);
+    }
+    // A second local language may recover the known English reason from the
+    // same captured dialog. Merge only exact lines; an unknown reason remains unknown.
+    if let Some(english)=english {
+        if still_active() {
+            let (pixels,w,h)=&images[2];
+            if let Ok(extra)=recognize_rows(english,pixels,*w,*h){
+                for line in extra{if !rows[2].contains(&line){rows[2].push(line);}}
+            }
+        }
+    }
+    if !still_active()||foreground_game(names)!=Some(game){return Ok(Observation::Waiting);}
+    Ok(afk_monitor::classify(target,&rows[0],&rows[1],&rows[2]))
+}
+pub(super) fn afk_engines()->windows::core::Result<(OcrEngine,Option<OcrEngine>)>{
+    let primary=create_engine()?;
+    let english=Language::CreateLanguage(&"en-US".into()).and_then(|language|OcrEngine::TryCreateFromLanguage(&language)).ok();
+    Ok((primary,english))
+}

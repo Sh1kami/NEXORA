@@ -12,6 +12,8 @@
   import FinanceDashboard from './FinanceDashboard.svelte';
   import Pages from './Pages.svelte';
   import Settings from './Settings.svelte';
+  import {afkText,isAlert,type AfkEvent} from './afk-monitor';
+  let afkNotice=$state<AfkEvent|null>(null);
   import Operation from './Operation.svelte';
   import Reconcile from './Reconcile.svelte';
   import Overlay from './Overlay.svelte';
@@ -311,6 +313,7 @@
     let disposed=false;
     function keep(unlisten:UnlistenFn){if(disposed)unlisten();else teardown.push(unlisten)}
     void listen('nexora-refresh',()=>void refresh()).then(keep).catch(()=>{});
+    if(view==='main')void listen<AfkEvent>('nexora-afk-alert',event=>{if(page!=='settings'&&isAlert(event.payload))afkNotice=event.payload;}).then(keep).catch(()=>{});
     void listen('nexora-cloud-session-invalid',()=>{if(!sessionPending)void checkCloudSession(true);}).then(keep).catch(()=>{});
     if(view==='main')void listen<VexoraAccess>('nexora-vexora-access',event=>{
       vexoraAccessGeneration++;setVexoraAccess(event.payload);
@@ -398,7 +401,7 @@
     if(next==='vexora'){openVexora();return;}
     switchApplication('nexora');
     if(remember&&next!==page){tabHistory=tabHistory.slice(0,tabIndex+1);tabHistory.push(next);tabIndex=tabHistory.length-1;}
-    page=next;error='';form=null;if(['profile','settings'].includes(next)&&!sessionPending)void checkCloudSession(true);if(next==='goals')sharedPending=0;document.querySelector('.workspace')?.scrollTo(0,0);
+    page=next;if(next==='settings')afkNotice=null;error='';form=null;if(['profile','settings'].includes(next)&&!sessionPending)void checkCloudSession(true);if(next==='goals')sharedPending=0;document.querySelector('.workspace')?.scrollTo(0,0);
   }
   function mouseHistory(event:PointerEvent){
     if(view!=='main'||!w||activeApp!=='nexora'||![3,4].includes(event.button))return;
@@ -629,6 +632,7 @@
 
 {#if view==='main'}
 <div class="notification-stack">
+{#if activeApp==='nexora'&&page!=='settings'&&afkNotice}<aside class="toast glass" role="status"><span>{afkText(locale,afkNotice.reason)}</span><button class="secondary" onclick={()=>{afkNotice=null;go('settings')}}>{afkText(locale,'open')}</button><button class="icon-button" aria-label={afkText(locale,'dismiss')} onclick={()=>afkNotice=null}><X size={17}/></button></aside>{/if}
 {#if activeApp==='nexora'&&starPrompt&&!w?.game&&!guide&&!form&&!successOffer&&!offer}
   <aside class="toast glass" role="status"><span>{t('starPrompt')}</span><button class="secondary" onclick={()=>dismissStar(true)}>{t('starAction')}</button><button class="icon-button" aria-label={t('close')} onclick={()=>dismissStar()}><X size={17}/></button></aside>
 {/if}

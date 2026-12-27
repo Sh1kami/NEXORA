@@ -6,6 +6,7 @@
   import { Cloud, Database, ExternalLink, Gamepad2, KeyRound, LayoutGrid, Settings2, Shield, X } from 'lucide-svelte';
   import { api, message, money, servers, type Workspace } from './api';
   import UpdatePanel from './UpdatePanel.svelte';
+  import AfkMonitor from './AfkMonitor.svelte';
   import StaticIdentityEditor from './StaticIdentityEditor.svelte';
   import SyncBackupPanel from './SyncBackupPanel.svelte';
   import { syncBackupState } from './sync-backup-state';
@@ -259,6 +260,7 @@
     <div class="actions"><button class="secondary" onclick={()=>helper?.showModal()}><Gamepad2 size={17}/> {ui("Игровой помощник")}</button>
       <button class="secondary" disabled={busy} onclick={()=>run(()=>api.native('start-menu'),ui("Ярлык открыт. Нажмите его правой кнопкой и выберите закрепление в «Пуске»."))}>{ui("Ярлык в меню «Пуск»")} <ExternalLink size={15}/></button></div>
   </section>
+  <AfkMonitor {w} {locale}/>
   <section class="glass card settings-card">
     <h2><LayoutGrid size={19}/> {ui("Внешний вид")}</h2>
     <div class="field-line"><label for="settings-language">{t('language')}</label><select id="settings-language" value={locale} onchange={event=>saveLocale(event.currentTarget.value as Locale)}>{#each Object.entries(languages) as [code,label]}<option value={code}>{label}</option>{/each}</select></div>

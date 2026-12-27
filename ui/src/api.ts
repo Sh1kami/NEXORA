@@ -47,6 +47,7 @@ export const api={
   legal:<T=unknown>(name:string, data:Record<string,unknown>={})=>invoke<T>('legal',{name,data}),
   assistant:<T=unknown>(name:string, data:Record<string,unknown>={})=>invoke<T>('assistant',{name,data}),
   speech:<T=unknown>(name:string,data:Record<string,unknown>={})=>invoke<T>('speech',{name,data}),
+  afkMonitor:<T=unknown>(name:string,data:Payload={})=>invoke<T>('afk_monitor',{name,data}),
   farmCapture:<T=unknown>(name:string,data:Payload={})=>invoke<T>('farm_capture',{name,data}),
   googleDrive:<T=unknown>(name:string,requestId?:string,confirmed?:boolean)=>invoke<T>('google_drive',{name,requestId,confirmed}),
   storage:<T=unknown>(name:string,data:Payload={})=>invoke<T>('storage',{name,data}),

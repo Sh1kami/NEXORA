@@ -307,3 +307,5 @@ pub(crate) mod backdrop;
 mod ollama_backend;
 #[cfg(windows)]
 pub mod farm_capture;
+#[cfg(windows)]
+pub mod afk_monitor;

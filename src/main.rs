@@ -2,6 +2,8 @@
 
 mod desktop;
 #[cfg(windows)]
+mod afk_monitor;
+#[cfg(windows)]
 mod game_monitor;
 mod listing;
 #[cfg(windows)]
@@ -116,6 +118,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             #[cfg(windows)]
             desktop::farm_capture::start(app.handle().clone(),state.inner().clone());
+            #[cfg(windows)]
+            desktop::afk_monitor::start(app.handle().clone(),state.inner().clone());
             desktop::legal::start(app.handle().clone(), state.path.clone());
             desktop::vexora::start_watchdog(app.handle().clone(),state.inner().clone());
             Ok(())
@@ -142,6 +146,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             desktop::vexora::stop_vexora,
             #[cfg(windows)]
             desktop::farm_capture::farm_capture,
+            #[cfg(windows)]
+            desktop::afk_monitor::afk_monitor,
             updates::update_command
         ])
         .build(tauri::generate_context!())?
