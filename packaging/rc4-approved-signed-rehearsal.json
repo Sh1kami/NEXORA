@@ -1,0 +1,106 @@
+{
+  "approved": true,
+  "build_run": 52033211291,
+  "candidate_source_sha": "47fa0a85dbcc084f2f77162e9a85317a3235899a",
+  "candidate_source_tree": "5e1b278842cf6cd5ec3161647c888adf52afefbe",
+  "oauth_build_approved": false,
+  "phase": "signed-updater-rehearsal",
+  "production_release_authorized": false,
+  "publish_authorized": false,
+  "schema": 1,
+  "sign_approved": false,
+  "sign_artifact_id": 17956550578,
+  "sign_artifact_name": "nexora-rc4-signed-candidate-not-a-release",
+  "sign_artifact_sha256": "dfa0ff700c18cf00426beba5766b5441d7ee4a928496cf0ca5291fc525cc6f2d",
+  "sign_artifact_size": 213272405,
+  "sign_attempt": 1,
+  "sign_job_id": 160930960055,
+  "sign_run": 52047638335,
+  "sign_steps": [
+    {
+      "number": 1,
+      "name": "Set up job"
+    },
+    {
+      "number": 2,
+      "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+    },
+    {
+      "number": 3,
+      "name": "Run actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065"
+    },
+    {
+      "number": 4,
+      "name": "Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020"
+    },
+    {
+      "number": 5,
+      "name": "Authenticate independently approved successful exact QA artifact"
+    },
+    {
+      "number": 6,
+      "name": "Reverify exact frozen unsigned bytes without credentials"
+    },
+    {
+      "number": 7,
+      "name": "Sign detached metadata only for exact approved bytes"
+    },
+    {
+      "number": 8,
+      "name": "Verify frozen signed bytes and signatures without signing key"
+    },
+    {
+      "number": 9,
+      "name": "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
+    },
+    {
+      "number": 16,
+      "name": "Post Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020"
+    },
+    {
+      "number": 17,
+      "name": "Post Run actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065"
+    },
+    {
+      "number": 18,
+      "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+    },
+    {
+      "number": 19,
+      "name": "Complete job"
+    }
+  ],
+  "sign_workflow_id": 469837472,
+  "signed_proof_sha256": "1fcd3fcae03afc30e8a084b2f5cc69a641df88012cf10cdd3c5db3130f5ab22c",
+  "signer_controller_sha": "47c91e51466265b7f25a0212d7de53180333f6c8",
+  "signer_controller_tree": "d96591fde4eb1d898bcb4aa879a5dbc14d549b4e",
+  "source_check": {
+    "archive_bytes": 794,
+    "archive_sha256": "ef139316300209712e7a59c58c65f1d502b49786b6edc8187d73a7ee73cb7e66",
+    "artifact_id": 17941669629,
+    "attempt": 1,
+    "controller_sha": "3704a89226b4dbc2c707f1929c85651f48cb62c5",
+    "controller_tree": "4128caf526ae66e8d8a8ea145374bbcb96be56aa",
+    "job": 160844703407,
+    "report_sha256": "cf651ae2010b67794286662f03f4792d09938c23ba7bc024d905d1d1518c5741",
+    "run": 52020873753,
+    "workflow": 469678832
+  },
+  "stage2_artifact_id": 17950505211,
+  "stage2_artifact_sha256": "7a5c77bdd6d1311d26d3f1117174d54db969cfa84d6526d91593d31151666b51",
+  "stage2_artifact_size": 295261912,
+  "stage2_attempt": 1,
+  "stage2_controller": "62351307b4a55af0539fccf6c58d949dadda1b77",
+  "stage2_job": 160919038469,
+  "stage2_native_proof_sha256": "a17ce183ae11acebc15d61411bed9df417b7a60dacc93ecc3330f3ab7d50da50",
+  "stage2_run": 52043963969,
+  "stage2_tree": "45a23b8d642dd07511731beccd1a5a16a512f3b0",
+  "stage2_unsigned_proof_sha256": "911cc3952f6d541401dbf866cb0ac9ffe5271526cb579c5e31b6e069e9c5e16d",
+  "stage2_workflow": 469780169,
+  "test_run": 52043963969,
+  "unsigned_proof_sha256": "911cc3952f6d541401dbf866cb0ac9ffe5271526cb579c5e31b6e069e9c5e16d",
+  "vexora_sha256": "4f56b75f5d35a090566d3d74de4692f92947be0cf86f9a31f3374e9a65e7651c",
+  "vexora_size": 52503275,
+  "vexora_source_proof_sha256": "b31f09ad481aa1a8c529fbc504c6a4c5873ba9147bbb205c136a747d6eff8692",
+  "vexora_source_run": 51820613020
+}
