@@ -68,7 +68,7 @@ function Hero({stable,preview,downloads,cloud,releaseState,language,t}:{stable:R
         <h1 id="hero-heading">{t.heroTitle}<br/><span>{t.heroAccent}</span></h1>
         <p className="hero-lead">{t.heroLead}</p>
         <div className="hero-actions"><a className="button primary" href="#download"><ArrowDownToLine size={19}/> {t.downloadWindows} <ArrowRight size={17}/></a><a className="button secondary" href="#demo">{t.viewNexora} <ChevronDown size={17}/></a></div>
-        <div className="platform-meta"><Monitor size={15}/> Windows x64 <span/> {t.free} <span/> {t.localMode} {stable?<><span/> {stable.tag_name} {t.stableBadge}</>:preview?<><span/> {preview.tag_name} {t.preview}</>:null}</div>
+        <div className="platform-meta"><Monitor size={15}/> Windows x64 <span/> {t.free} <span/> {t.localMode} {preview?<><span/> {preview.tag_name} {t.preview}</>:stable?<><span/> {stable.tag_name} {t.stableBadge}</>:null}</div>
       </div>
       <figure className="hero-display">
         <figcaption><span><i className="figure-marker"/> {t.actualInterface}</span><span>{t.previewProfile}</span></figcaption>
@@ -160,7 +160,8 @@ function Ecosystem({t}:{t:SiteCopy}){
 }
 function Download({stable,preview,state,t}:{stable:Release|undefined;preview:Release|undefined;state:ReturnType<typeof useReleases>['state'];t:SiteCopy}){
   const [selected,setChannel]=useState<'stable'|'preview'|null>(null);
-  const channel=selected==='stable'&&stable?'stable':selected==='preview'&&preview?'preview':stable?'stable':'preview';
+  // Preserve an explicit tab choice even when that channel has no public release.
+  const channel=selected??(preview?'preview':stable?'stable':'preview');
   const chosen=channel==='stable'?stable:preview;
   const chosenPage=chosen?.html_url;
   const setup=releaseAsset(chosen,'Nexora-Setup.exe');
@@ -179,9 +180,9 @@ function Download({stable,preview,state,t}:{stable:Release|undefined;preview:Rel
       </div>
       <div className="download-card surface" data-reveal data-glow>
         <div className="download-card-top"><div className="card-label"><span className="status-light" data-active={!!chosen&&'true'}/><span>{channel==='stable'?t.stableChannel:t.previewChannel}</span></div><span className="version-pill">{chosen?chosen.tag_name:state==='loading'?t.checking:'GitHub'}</span></div>
-        <div className="segmented release-switch" role="group" aria-label={t.channelsLabel}>{stable&&<button type="button" aria-pressed={channel==='stable'} className={channel==='stable'?'selected':''} onClick={()=>setChannel('stable')}><Check size={16}/> {t.stable} {<small>{stable.tag_name.slice(1)}</small>}</button>}{(preview||!stable)&&<button type="button" aria-pressed={channel==='preview'} className={channel==='preview'?'selected':''} onClick={()=>setChannel('preview')}><Sparkles size={16}/> {t.preview} {preview&&<small>{preview.tag_name.slice(1)}</small>}</button>}</div>
-        {channel==='preview'&&<p className="release-warning">{t.previewWarning}</p>}
-        {setup?<a className="download-row recommended" href={setup}><span className="download-icon"><ArrowDownToLine size={23}/></span><span><span className="recommend-label">{t.recommend}</span><strong>{t.installer}</strong><small>Nexora-Setup.exe · Windows x64</small></span><ArrowDownToLine size={21}/></a>:chosenPage?<a className="download-row" href={chosenPage}><span className="download-icon"><Github size={23}/></span><span><strong>{t.officialRelease}</strong><small>{t.releaseFiles}</small></span><ExternalLink size={18}/></a>:<p className="release-warning" role="status">{state==='loading'?t.checking:t.dataUnavailable}</p>}
+        <div className="segmented release-switch" role="group" aria-label={t.channelsLabel}><button type="button" aria-pressed={channel==='stable'} className={channel==='stable'?'selected':''} onClick={()=>setChannel('stable')}><Check size={16}/> {t.stable} {stable&&<small>{stable.tag_name.slice(1)}</small>}</button><button type="button" aria-pressed={channel==='preview'} className={channel==='preview'?'selected':''} onClick={()=>setChannel('preview')}><Sparkles size={16}/> {t.preview} {preview&&<small>{preview.tag_name.slice(1)}</small>}</button></div>
+        {channel==='preview'&&chosen&&<p className="release-warning">{t.previewWarning}</p>}
+        {setup?<a className="download-row recommended" href={setup}><span className="download-icon"><ArrowDownToLine size={23}/></span><span><span className="recommend-label">{t.recommend}</span><strong>{t.installer}</strong><small>Nexora-Setup.exe · Windows x64</small></span><ArrowDownToLine size={21}/></a>:chosenPage?<a className="download-row" href={chosenPage}><span className="download-icon"><Github size={23}/></span><span><strong>{t.officialRelease}</strong><small>{t.releaseFiles}</small></span><ExternalLink size={18}/></a>:<p className="release-warning" role="status">{state==='loading'?t.checking:state==='ready'?(channel==='stable'?t.noCurrentStable:t.noCurrentPreview):t.dataUnavailable}</p>}
         {portable&&<a className="download-row" href={portable}><span className="download-icon"><Box size={23}/></span><span><strong>{t.portable}</strong><small>{t.noInstall}</small></span><ArrowDownToLine size={20}/></a>}
         {zip&&<a className="download-row" href={zip}><span className="download-icon"><Box size={22}/></span><span><strong>{t.portableZip}</strong><small>{t.zipDesc}</small></span><ArrowDownToLine size={20}/></a>}
         <div className="verification">

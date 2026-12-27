@@ -45,6 +45,7 @@ def install_test_routes(context):
                       release("v0.6.0-rc.9", True, 10),
                       release("v0.6.0-rc.13", True, 40),
                       release("v1.0.0-rc.1", True, 0),
+                      release("v1.0.0-rc.4", True, 0),
                       release("v0.5.3", False, 20),
                       release("v0.6.0-rc.12", True, 30),
                       {**release("v0.7.0", False, 10000), "draft": True},
@@ -101,12 +102,19 @@ def check_loaded(browser):
         expect(page.get_by_role("heading", name="От желания к покупке.")).to_be_visible()
         # Actual URLs from the release API, without visiting/downloading external files.
         panel = page.locator("#download")
-        expect(panel.get_by_role("button", name="Стабильная", exact=False)).to_have_count(0)
-        expect(panel.get_by_role("button", name="Предварительная 1.0.0-rc.1")).to_have_attribute("aria-pressed","true")
+        expect(panel.get_by_role("button", name="Стабильная", exact=True)).to_have_attribute("aria-pressed","false")
+        expect(panel.get_by_role("button", name="Предварительная 1.0.0-rc.4")).to_have_attribute("aria-pressed","true")
         expect(page.locator('a[href*="/releases/download/v0."]')).to_have_count(0)
-        expect(panel.get_by_role("link", name="РЕКОМЕНДУЕМ Установщик Nexora-Setup.exe · Windows x64")).to_have_attribute("href", REPO+"/download/v1.0.0-rc.1/Nexora-Setup.exe")
-        expect(panel.get_by_role("link", name="Подпись", exact=True)).to_have_attribute("href", REPO+"/download/v1.0.0-rc.1/SHA256SUMS.sig")
-        expect(panel.get_by_role("link", name="SHA-256")).to_have_attribute("href", REPO+"/download/v1.0.0-rc.1/SHA256SUMS.txt")
+        expect(panel.get_by_role("link", name="РЕКОМЕНДУЕМ Установщик Nexora-Setup.exe · Windows x64")).to_have_attribute("href", REPO+"/download/v1.0.0-rc.4/Nexora-Setup.exe")
+        expect(panel.get_by_role("link", name="Подпись", exact=True)).to_have_attribute("href", REPO+"/download/v1.0.0-rc.4/SHA256SUMS.sig")
+        expect(panel.get_by_role("link", name="SHA-256")).to_have_attribute("href", REPO+"/download/v1.0.0-rc.4/SHA256SUMS.txt")
+        # Historical stable 0.5.3 must never be offered under the empty stable tab.
+        panel.get_by_role("button", name="Стабильная", exact=True).click()
+        expect(panel.get_by_role("button", name="Стабильная", exact=True)).to_have_attribute("aria-pressed","true")
+        expect(panel.get_by_role("status")).to_have_text("Стабильная версия ещё не выпущена.")
+        expect(panel.locator('a[href*="/releases/download/"],a[href*="/releases/tag/"]')).to_have_count(0)
+        panel.get_by_role("button", name="Предварительная 1.0.0-rc.4").click()
+        expect(panel.get_by_role("link", name="РЕКОМЕНДУЕМ Установщик Nexora-Setup.exe · Windows x64")).to_have_attribute("href", REPO+"/download/v1.0.0-rc.4/Nexora-Setup.exe")
         # FAQ and genuine help remain; donation UI is deferred in stable.
         page.get_by_text("Чем отличаются Setup и Portable?", exact=True).click()
         expect(page.get_by_text("Setup устанавливает программу", exact=False)).to_be_visible()
@@ -123,13 +131,22 @@ def check_loaded(browser):
         expect(page.get_by_role("heading",name="Капітал у фокусі. Гра в пріоритеті.")).to_be_visible()
         expect(page.get_by_text("Чи потрібна підписка або реєстрація?",exact=True)).to_be_visible()
         expect(page.get_by_role("link",name="Конфіденційність")).to_have_attribute("href","/NEXORA/privacy.html")
+        panel.get_by_role("button",name="Стабільна",exact=True).click()
+        expect(panel.get_by_role("status")).to_have_text("Стабільну версію ще не випущено.")
+        expect(panel.locator('a[href*="/releases/download/"]')).to_have_count(0)
+        panel.get_by_role("button",name="Попередня 1.0.0-rc.4").click()
+        expect(panel.locator(".download-row.recommended")).to_have_attribute("href",REPO+"/download/v1.0.0-rc.4/Nexora-Setup.exe")
         expect(page.locator("section.supporters-section")).to_have_count(0)
         language.get_by_role("button", name="EN — English").click()
         expect(page.locator("html")).to_have_attribute("lang","en")
         expect(page.get_by_role("heading",name="Capital in focus. Game comes first.")).to_be_visible()
         expect(page.get_by_text("Do I need a subscription or an account?",exact=True)).to_be_visible()
         expect(page.get_by_role("link",name="Privacy",exact=True)).to_have_attribute("href","/NEXORA/privacy.html")
-        expect(page.locator("#download").get_by_role("link",name="RECOMMENDED Installer Nexora-Setup.exe · Windows x64")).to_have_attribute("href",REPO+"/download/v1.0.0-rc.1/Nexora-Setup.exe")
+        panel.get_by_role("button",name="Stable",exact=True).click()
+        expect(panel.get_by_role("status")).to_have_text("A stable version has not been released yet.")
+        expect(panel.locator('a[href*="/releases/download/"]')).to_have_count(0)
+        panel.get_by_role("button",name="Preview 1.0.0-rc.4").click()
+        expect(page.locator("#download").get_by_role("link",name="RECOMMENDED Installer Nexora-Setup.exe · Windows x64")).to_have_attribute("href",REPO+"/download/v1.0.0-rc.4/Nexora-Setup.exe")
         expect(page.locator("section.supporters-section")).to_have_count(0)
         # Language selection is site-wide and persists across a reload.
         page.reload(wait_until="networkidle")
@@ -191,10 +208,51 @@ def check_first_stable(browser):
         page.goto(BASE,wait_until="networkidle")
         panel=page.locator("#download")
         expect(panel.get_by_role("button",name="Стабильная 1.0.0")).to_have_attribute("aria-pressed","true")
-        expect(panel.get_by_role("button",name="Предварительная",exact=False)).to_have_count(0)
+        expect(panel.get_by_role("button",name="Предварительная",exact=True)).to_have_attribute("aria-pressed","false")
         expect(panel.get_by_role("link",name="РЕКОМЕНДУЕМ Установщик Nexora-Setup.exe · Windows x64")).to_have_attribute("href",REPO+"/download/v1.0.0/Nexora-Setup.exe")
         expect(page.locator('a[href*="/releases/download/v0."],a[href*="/releases/download/v1.0.0-rc.1"]')).to_have_count(0)
-        print("PASS: first real 1.0 stable automatically replaces historical preview and archived 0.x",flush=True)
+        panel.get_by_role("button",name="Предварительная",exact=True).click()
+        expect(panel.get_by_role("status")).to_have_text("Актуальная предварительная версия пока недоступна.")
+        expect(panel.locator('a[href*="/releases/download/"]')).to_have_count(0)
+        panel.get_by_role("button",name="Стабильная 1.0.0").click()
+        expect(panel.locator(".download-row.recommended")).to_have_attribute("href",REPO+"/download/v1.0.0/Nexora-Setup.exe")
+        print("PASS: eligible real 1.0 stable stays available; empty preview does not fallback",flush=True)
+    finally:
+        context.close()
+
+
+def check_preview_preferred(browser):
+    context=browser.new_context(viewport={"width":1280,"height":800},locale="ru-RU",reduced_motion="reduce")
+    install_test_routes(context)
+    context.route("https://api.github.com/repos/Sh1kami/NEXORA/releases?**", lambda route: json_response(route, [
+        release("v1.0.0",False,10),release("v1.1.0-rc.1",True,10),release("v0.5.3",False,10)]))
+    try:
+        page=context.new_page()
+        page.goto(BASE,wait_until="networkidle")
+        panel=page.locator("#download")
+        expect(panel.get_by_role("button",name="Предварительная 1.1.0-rc.1")).to_have_attribute("aria-pressed","true")
+        expect(panel.locator(".download-row.recommended")).to_have_attribute("href",REPO+"/download/v1.1.0-rc.1/Nexora-Setup.exe")
+        panel.get_by_role("button",name="Стабильная 1.0.0").click()
+        expect(panel.locator(".download-row.recommended")).to_have_attribute("href",REPO+"/download/v1.0.0/Nexora-Setup.exe")
+        expect(page.locator('a[href*="/releases/download/v0."]')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def check_no_eligible_release(browser):
+    context=browser.new_context(viewport={"width":1280,"height":800},locale="ru-RU",reduced_motion="reduce")
+    install_test_routes(context)
+    context.route("https://api.github.com/repos/Sh1kami/NEXORA/releases?**", lambda route: json_response(route, [
+        release("v0.5.3",False,10),release("v0.6.0-rc.14",True,10)]))
+    try:
+        page=context.new_page()
+        page.goto(BASE,wait_until="networkidle")
+        panel=page.locator("#download")
+        expect(panel.get_by_role("button",name="Предварительная",exact=True)).to_have_attribute("aria-pressed","true")
+        expect(panel.get_by_role("status")).to_have_text("Актуальная предварительная версия пока недоступна.")
+        panel.get_by_role("button",name="Стабильная",exact=True).click()
+        expect(panel.get_by_role("status")).to_have_text("Стабильная версия ещё не выпущена.")
+        expect(page.locator('a[href*="/releases/download/"],a[href*="/releases/latest/download/"]')).to_have_count(0)
     finally:
         context.close()
 
@@ -245,6 +303,8 @@ def main():
                 check_legacy_support_link(browser)
                 check_unavailable(browser)
                 check_first_stable(browser)
+                check_preview_preferred(browser)
+                check_no_eligible_release(browser)
             finally:
                 browser.close()
     finally:
