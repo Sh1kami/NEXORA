@@ -1,0 +1,37 @@
+{
+  "candidate_parent": "7ba01cab9efe21fc7dc7d1288a0785d53c51ddcf",
+  "candidate_source": "47fa0a85dbcc084f2f77162e9a85317a3235899a",
+  "candidate_tree": "5e1b278842cf6cd5ec3161647c888adf52afefbe",
+  "controller_parent": "3704a89226b4dbc2c707f1929c85651f48cb62c5",
+  "controller_parent_tree": "4128caf526ae66e8d8a8ea145374bbcb96be56aa",
+  "environment": "rc2-oauth-build",
+  "environment_id": "32141185824",
+  "native_test_approved": false,
+  "oauth_build_approved": true,
+  "production_release_authorized": false,
+  "publish_approved": false,
+  "purpose": "RC4_PROTECTED_UNSIGNED_OAUTH_BUILD_ONLY",
+  "rehearsal_approved": false,
+  "schema": 1,
+  "sidecar": {
+    "run": 51820613020,
+    "sha256": "4f56b75f5d35a090566d3d74de4692f92947be0cf86f9a31f3374e9a65e7651c",
+    "size": 52503275,
+    "source_proof_sha256": "b31f09ad481aa1a8c529fbc504c6a4c5873ba9147bbb205c136a747d6eff8692",
+    "source_qa": "595f272bbced8b30e4cf7046819112831e5b2815"
+  },
+  "sign_approved": false,
+  "source_check": {
+    "archive_bytes": 794,
+    "archive_sha256": "ef139316300209712e7a59c58c65f1d502b49786b6edc8187d73a7ee73cb7e66",
+    "artifact_id": 17941669629,
+    "attempt": 1,
+    "controller_sha": "3704a89226b4dbc2c707f1929c85651f48cb62c5",
+    "controller_tree": "4128caf526ae66e8d8a8ea145374bbcb96be56aa",
+    "job": 160844703407,
+    "report_sha256": "cf651ae2010b67794286662f03f4792d09938c23ba7bc024d905d1d1518c5741",
+    "run": 52020873753,
+    "workflow": 469678832
+  },
+  "version": "1.0.0-rc.4"
+}
