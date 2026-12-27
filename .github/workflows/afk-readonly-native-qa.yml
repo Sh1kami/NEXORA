@@ -1,0 +1,269 @@
+name: NEXORA isolated AFK observation source QA
+
+# Inactive until separately approved onto this exact new branch. No main,
+# tag, PR, dispatch or release trigger.
+on:
+  push:
+    branches: ['preview/afk-readonly-native-qa']
+    paths: ['.github/workflows/afk-readonly-native-qa.yml']
+
+permissions:
+  contents: read
+concurrency:
+  group: nexora-afk-readonly-native-qa
+  cancel-in-progress: false
+
+jobs:
+  synthetic-source-tests:
+    if: github.repository == 'Sh1kami/NEXORA' && github.ref == 'refs/heads/preview/afk-readonly-native-qa' && github.event_name == 'push'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GH_TOKEN: ''
+      GITHUB_TOKEN: ''
+      NODE_AUTH_TOKEN: ''
+      NPM_TOKEN: ''
+      CARGO_REGISTRIES_CRATES_IO_TOKEN: ''
+      NEXORA_GOOGLE_CLIENT_ID: ''
+      NEXORA_GOOGLE_DESKTOP_SECRET: ''
+      NEXORA_UPDATE_SIGNING_KEY: ''
+      NEXORA_UPDATE_PUBLIC_KEY: ''
+      NEXORA_CLOUD_ENDPOINT: 'http://127.0.0.1:1/afk-synthetic-only'
+      NEXORA_AI_ENDPOINT: 'http://127.0.0.1:1/afk-synthetic-only'
+      NEXORA_ALLOW_QA_ENDPOINT_OVERRIDE: '0'
+      CI: 'true'
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Verify exact RC4 base, reviewed source tree, and sole controller addition
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          function GitText([string[]]$arguments) {
+            $text=(& git @arguments | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw 'Git metadata check failed' }
+            return $text
+          }
+          $base='47fa0a85dbcc084f2f77162e9a85317a3235899a'
+          $baseTree='5e1b278842cf6cd5ec3161647c888adf52afefbe'
+          $reviewedTree='6a90cd12f56c85a06af9c8f1ebcd95cfdedc98e7'
+          $workflow='.github/workflows/afk-readonly-native-qa.yml'
+          $head=GitText @('rev-parse','HEAD')
+          if ($head -cne $env:GITHUB_SHA) { throw 'Wrong event checkout' }
+          $controllerParents=(GitText @('rev-list','--parents','-n','1','HEAD')).Split(' ',[StringSplitOptions]::RemoveEmptyEntries)
+          if ($controllerParents.Count -ne 2) { throw 'Controller must have one parent' }
+          $source=$controllerParents[1]
+          $sourceParents=(GitText @('rev-list','--parents','-n','1',$source)).Split(' ',[StringSplitOptions]::RemoveEmptyEntries)
+          if ($sourceParents.Count -ne 2 -or $sourceParents[1] -cne $base) { throw 'Reviewed source must have the exact public RC4 parent' }
+          if ((GitText @('rev-parse',"${base}^{tree}")) -cne $baseTree -or
+              (GitText @('rev-parse',"${source}^{tree}")) -cne $reviewedTree) { throw 'Wrong base or reviewed source tree' }
+          $change=GitText @('diff','--name-status',$source,$head)
+          if ($change -cne "A`t$workflow") { throw 'Controller must add only this workflow' }
+          if ((GitText @('status','--porcelain','--untracked-files=all')) -ne '') { throw 'Checkout not clean' }
+          # Do not print credential config values.
+          $headers=@(& git config --local --name-only --get-regexp '^http\..*\.extraheader$' 2>$null)
+          if ($LASTEXITCODE -ne 1 -or $headers.Count -ne 0) { throw 'Unexpected persisted checkout HTTP credential config' }
+          "AFK_REVIEWED_SOURCE=$source" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+          Write-Host "Verified exact public RC4 base, reviewed source $source / $reviewedTree, sole workflow addition."
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.24.0'
+
+      - name: Provision pinned public toolchain
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((node --version).Trim() -cne 'v22.24.0' -or (npm --version).Trim() -cne '10.9.9') { throw 'Unexpected Node/npm version' }
+          rustup toolchain install 1.101.0 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:RUSTUP_TOOLCHAIN='1.101.0'
+          $rust=rustc -vV | Out-String
+          if ($LASTEXITCODE -ne 0 -or $rust -notmatch '(?m)^release: 1\.101\.0\r?$' -or $rust -notmatch '(?m)^host: x86_64-pc-windows-msvc\r?$') { throw 'Unexpected Rust or host target' }
+          'RUSTUP_TOOLCHAIN=1.101.0' | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+
+      - name: Exact source archive, offline compile and bounded synthetic tests
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $repo=$env:GITHUB_WORKSPACE
+          $source=$env:AFK_REVIEWED_SOURCE
+          if ($source -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing reviewed source binding' }
+          $qaRoot=(New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP ('afk-source-qa-'+[Guid]::NewGuid().ToString('N')))).FullName
+          $stage=(New-Item -ItemType Directory (Join-Path $qaRoot 'source')).FullName
+          $rules=[System.Collections.Generic.List[string]]::new()
+          $locationChanged=$false
+          function CheckNative([string]$label) {
+            if ($LASTEXITCODE -ne 0) { throw "$label failed ($LASTEXITCODE)" }
+          }
+          function BlockExternal([string]$program) {
+            if (-not (Test-Path -LiteralPath $program -PathType Leaf)) { throw 'Expected test program missing' }
+            $name='NEXORA-AFK-QA-'+[Guid]::NewGuid().ToString('N')
+            $remote=@('0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::/0')
+            $rules.Add($name)
+            New-NetFirewallRule -Name $name -DisplayName $name -Direction Outbound -Action Block -Enabled True -Profile Any -Program $program -RemoteAddress $remote | Out-Null
+            $rule=Get-NetFirewallRule -PolicyStore ActiveStore -Name $name
+            if (@($rule).Count -ne 1 -or $rule.Enabled -ne 'True' -or $rule.Action -ne 'Block' -or $rule.Direction -ne 'Outbound') { throw 'Test egress block not active' }
+            $filter=$rule | Get-NetFirewallApplicationFilter
+            if ($filter.Program -ine $program) { throw 'Test egress block has wrong program' }
+            $addresses=@(($rule | Get-NetFirewallAddressFilter).RemoteAddress) | Sort-Object
+            if (Compare-Object ($remote | Sort-Object) $addresses) { throw 'Test egress block address scope differs' }
+          }
+          try {
+            # Materialize Git object bytes, not an auto-CRLF checkout or
+            # token-bearing .git directory. Audit every exact regular blob.
+            $archive=Join-Path $qaRoot 'source.tar'
+            & git -C $repo archive --format=tar "--output=$archive" $source
+            CheckNative 'Git source archive'
+            & tar.exe -xf $archive -C $stage
+            CheckNative 'Source archive extraction'
+            @'
+          const fs=require('node:fs'), path=require('node:path'), crypto=require('node:crypto'), cp=require('node:child_process');
+          const [repo,source,stage]=process.argv.slice(2), root=path.resolve(stage);
+          const entries=cp.execFileSync('git',['-C',repo,'ls-tree','-rz','--full-tree',source],{maxBuffer:8*1024*1024}).toString('utf8').split('\0').filter(Boolean);
+          const expected=new Set();
+          if(entries.length!==502)throw Error('Unexpected reviewed source file count');
+          for(const entry of entries){
+            const m=/^(100644|100755) blob ([a-f0-9]{40})\t(.+)$/s.exec(entry);
+            if(!m)throw Error('Unexpected nonregular Git tree entry');
+            const [,mode,sha,p]=m,parts=p.split('/');
+            if(parts.some(x=>!x||x==='.'||x==='..'||x.includes('\\')||x.includes(':')))throw Error('Invalid archive path');
+            const file=path.resolve(root,...parts);
+            if(!file.startsWith(root+path.sep)||expected.has(p)||!fs.lstatSync(file).isFile())throw Error('Invalid archive member');
+            const bytes=fs.readFileSync(file);
+            const actual=crypto.createHash('sha1').update(Buffer.from('blob '+bytes.length+'\0')).update(bytes).digest('hex');
+            if(actual!==sha)throw Error('Archive bytes differ from reviewed Git object: '+p);
+            expected.add(p);
+          }
+          const seen=new Set();
+          function walk(dir,relative=''){
+            for(const entry of fs.readdirSync(dir,{withFileTypes:true})){
+              const p=relative?relative+'/'+entry.name:entry.name,f=path.join(dir,entry.name);
+              if(entry.isDirectory())walk(f,p);
+              else if(entry.isFile())seen.add(p);
+              else throw Error('Unexpected nonregular extracted object');
+            }
+          }
+          walk(root);
+          if(seen.size!==expected.size||[...seen].some(p=>!expected.has(p)))throw Error('Extra or missing archive content');
+          console.log('Verified all '+seen.size+' exact regular Git blobs; no .git or extra archive content; no newly supplied game screenshots.');
+          '@ | node --input-type=commonjs - $repo $source $stage
+            CheckNative 'Source byte verification'
+
+            # Fresh dependency locations and no credential/config inheritance.
+            $env:CARGO_HOME=(New-Item -ItemType Directory (Join-Path $qaRoot 'cargo')).FullName
+            $env:CARGO_TARGET_DIR=Join-Path $stage 'target'
+            $env:NPM_CONFIG_CACHE=(New-Item -ItemType Directory (Join-Path $qaRoot 'npm-cache')).FullName
+            $env:NPM_CONFIG_USERCONFIG=(New-Item -ItemType File (Join-Path $qaRoot 'npm-userconfig')).FullName
+            $env:NPM_CONFIG_GLOBALCONFIG=(New-Item -ItemType File (Join-Path $qaRoot 'npm-globalconfig')).FullName
+            $env:NPM_CONFIG_UPDATE_NOTIFIER='false'
+            $env:NPM_CONFIG_AUDIT='false'
+            $env:NPM_CONFIG_FUND='false'
+            Remove-Item Env:NEXORA_LEGAL_CORPUS,Env:NEXORA_VEXORA_PATH,Env:NEXORA_VEXORA_SHA256 -ErrorAction SilentlyContinue
+            Push-Location -LiteralPath $stage
+            $locationChanged=$true
+            # Only locked public package provisioning may access registries.
+            npm --prefix ui ci --ignore-scripts --no-audit --no-fund
+            CheckNative 'Locked UI dependencies'
+            cargo fetch --locked --target x86_64-pc-windows-msvc
+            CheckNative 'Locked Rust dependencies'
+
+            # All subsequent work is offline. Deny external traffic from the
+            # exact Node, Chrome and (after linking) Rust test programs.
+            $env:CARGO_NET_OFFLINE='true'
+            $env:NPM_CONFIG_OFFLINE='true'
+            $env:HTTP_PROXY='http://127.0.0.1:1'
+            $env:HTTPS_PROXY='http://127.0.0.1:1'
+            $env:ALL_PROXY='http://127.0.0.1:1'
+            $env:NO_PROXY='localhost,127.0.0.1'
+            $env:PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD='1'
+            $env:TEMP=(New-Item -ItemType Directory (Join-Path $qaRoot 'temp')).FullName
+            $env:TMP=$env:TEMP
+            $env:LOCALAPPDATA=(New-Item -ItemType Directory (Join-Path $qaRoot 'local')).FullName
+            $env:APPDATA=(New-Item -ItemType Directory (Join-Path $qaRoot 'roaming')).FullName
+            $env:NEXORA_AFK_QA_OUTPUT=(New-Item -ItemType Directory (Join-Path $qaRoot 'synthetic-screenshot')).FullName
+            $chrome=Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+            $node=(Get-Command node.exe -ErrorAction Stop).Source
+            $profiles=@(Get-NetFirewallProfile -PolicyStore ActiveStore)
+            if ($profiles.Count -lt 1 -or @($profiles | Where-Object {$_.Enabled -ne 'True'}).Count -ne 0) { throw 'Hosted firewall must already be enabled on all profiles; do not change global policy' }
+            BlockExternal $node
+            BlockExternal $chrome
+            $env:NEXORA_CHROMIUM_EXECUTABLE=$chrome
+
+            npm --prefix ui run check -- --fail-on-warnings
+            CheckNative 'Svelte type check'
+            $unit=(& node --experimental-strip-types --test --test-reporter=tap ui/tests/afk-monitor.test.mjs | Out-String)
+            CheckNative 'Synthetic UI unit tests'
+            Write-Host $unit
+            if ($unit -notmatch '(?m)^# tests 2\r?$' -or $unit -notmatch '(?m)^# pass 2\r?$' -or $unit -notmatch '(?m)^# fail 0\r?$') { throw 'Exactly two UI unit tests must pass' }
+            npm --prefix ui run build
+            CheckNative 'Production web build'
+
+            # Compile the actual Windows desktop binary's unit-test harness,
+            # not an installer or app launch. Exact artifact comes from Cargo.
+            $messages=@(& cargo test --offline --locked --target x86_64-pc-windows-msvc --bin nexora --no-run --message-format=json)
+            $compileExit=$LASTEXITCODE
+            $artifacts=@()
+            foreach ($line in $messages) {
+              $message=$line | ConvertFrom-Json
+              if ($message.reason -eq 'compiler-message' -and $message.message.level -eq 'error') { Write-Host $message.message.rendered }
+              if ($message.reason -eq 'compiler-artifact' -and $message.target.name -ceq 'nexora' -and
+                  $message.target.kind -contains 'bin' -and $message.profile.test -eq $true -and $message.executable) {
+                $artifacts+=@($message.executable)
+              }
+            }
+            if ($compileExit -ne 0 -or $artifacts.Count -ne 1) { throw 'Exact native test harness compilation/link failed or artifact ambiguous' }
+            $testExe=[IO.Path]::GetFullPath($artifacts[0])
+            $targetDir=Join-Path $stage 'target/x86_64-pc-windows-msvc/debug/deps'
+            if (-not $testExe.StartsWith(([IO.Path]::GetFullPath($targetDir)+[IO.Path]::DirectorySeparatorChar),[StringComparison]::OrdinalIgnoreCase) -or
+                [IO.Path]::GetFileName($testExe) -cnotmatch '\Anexora-[0-9a-f]+\.exe\z') { throw 'Unexpected native test executable path' }
+            BlockExternal $testExe
+            $filter='afk_monitor::tests::'
+            $expected=@(
+              'afk_monitor::tests::crops_are_client_relative_and_bounded',
+              'afk_monitor::tests::evidence_expires_across_sleep_or_clock_reversal',
+              'afk_monitor::tests::minute_cadence_bounded_confirmation_and_recovery',
+              'afk_monitor::tests::sanctions_unknown_loading_and_false_chat_never_reconnect',
+              'afk_monitor::tests::timeout_requires_three_exact_anchors_and_debounce',
+              'desktop::afk_monitor::tests::disabled_stale_and_halted_observations_do_not_append',
+              'desktop::afk_monitor::tests::post_ocr_server_change_and_stale_sample_do_not_commit_disconnect'
+            ) | Sort-Object
+            $listed=@(& $testExe $filter --list)
+            CheckNative 'List exact synthetic native tests'
+            $names=@($listed | Where-Object {$_ -match ': test$'} | ForEach-Object {$_ -replace ': test$',''} | Sort-Object)
+            if ($names.Count -ne 7 -or (Compare-Object $expected $names)) { throw 'Unexpected native test selection' }
+            $native=(& $testExe $filter --test-threads=1 | Out-String)
+            CheckNative 'Synthetic native policy tests'
+            Write-Host $native
+            if ($native -notmatch '7 passed; 0 failed; 0 ignored; 0 measured') { throw 'Seven exact native policy tests must pass' }
+            foreach ($name in $expected) {
+              if ($native -notmatch ('(?m)^test '+[regex]::Escape($name)+' \.\.\. ok\r?$')) { throw 'Missing native test pass' }
+            }
+
+            # Actual compiled web UI, only synthetic IPC and loopback browser
+            # routes. No screenshot attachment/artifact or app/game launch.
+            $browser=(& node ui/tests/afk-monitor-smoke.mjs | Out-String)
+            CheckNative 'Synthetic compiled browser acceptance'
+            Write-Host $browser
+            foreach ($case in @('ru 800 600 1 ','uk 1920 1080 1 ','en 2560 1440 1.25 ','kk 3440 1440 1.5 ','en 3840 2160 1 ')) {
+              if ($browser -notmatch ('(?m)^PASS '+[regex]::Escape($case))) { throw 'Missing reviewed browser case' }
+            }
+            if ([regex]::Matches($browser,'(?m)^PASS ').Count -ne 5) { throw 'Exactly five browser acceptance cases required' }
+            Write-Host 'PASS: exact source, Svelte 0/0, compiled web UI, 2 UI unit, 7 Windows Rust policy, 5 synthetic browser cases. NOT native OCR/game or a release.'
+          } finally {
+            if ($locationChanged) { Pop-Location }
+            $remaining=@()
+            foreach ($name in $rules) {
+              Remove-NetFirewallRule -Name $name -ErrorAction SilentlyContinue
+              if (Get-NetFirewallRule -PolicyStore ActiveStore -Name $name -ErrorAction SilentlyContinue) { $remaining+=@($name) }
+            }
+            Remove-Item -LiteralPath $qaRoot -Recurse -Force -ErrorAction Stop
+            if ($remaining.Count -ne 0) { throw 'Failed to remove disposable runner test egress rules' }
+          }
