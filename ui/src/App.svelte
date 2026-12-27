@@ -32,7 +32,7 @@
   import Guide from './Guide.svelte';
   import VexoraCenter from './VexoraCenter.svelte';
   import { identityText } from './static-identity';
-  import { parseSession, sessionLabel, type CloudSession } from './cloud-session';
+  import { parseSession, parseSessionReason, restoreSyncLabel, sessionLabel, type CloudSession, type CloudSessionReason } from './cloud-session';
   const params=new URL(location.href).searchParams;
   const view=params.get('view')??'main';
   const widget=params.get('widget')??'balance';
@@ -43,18 +43,20 @@
   let w=$state<Workspace|null>(null);
   let page=$state('home');
   let cloudSession=$state<CloudSession>('local');
+  let cloudSessionReason=$state<CloudSessionReason|null>(null);
+  let restoreSyncReason=$state<CloudSessionReason|null>(null);
   let sessionGeneration=0,sessionChecked=0,sessionPending=false;
   async function checkCloudSession(force=false){
     if(!['main','assistant'].includes(view))return;
-    if(!w?.cloudActive){sessionGeneration++;cloudSession='local';sessionChecked=0;sessionPending=false;return;}
-    if(navigator.onLine===false){sessionGeneration++;cloudSession='offline';sessionChecked=0;sessionPending=false;return;}
+    if(!w?.cloudActive){sessionGeneration++;cloudSession='local';cloudSessionReason=null;sessionChecked=0;sessionPending=false;return;}
+    if(navigator.onLine===false){sessionGeneration++;cloudSession='offline';cloudSessionReason='cloud_network';sessionChecked=0;sessionPending=false;return;}
     if(!force&&(sessionPending||Date.now()-sessionChecked<300000))return;
     const generation=++sessionGeneration;
-    sessionPending=true;cloudSession='checking';
+    sessionPending=true;cloudSession='checking';cloudSessionReason=null;
     try{
       const receipt=await api.cloud('session');
-      if(generation===sessionGeneration)cloudSession=parseSession(receipt);
-    }catch{if(generation===sessionGeneration)cloudSession='unconfirmed';}
+      if(generation===sessionGeneration){cloudSession=parseSession(receipt);cloudSessionReason=cloudSession==='online'||cloudSession==='local'?null:parseSessionReason(receipt);}
+    }catch{if(generation===sessionGeneration){cloudSession='unconfirmed';cloudSessionReason='cloud_unconfirmed';}}
     finally{if(generation===sessionGeneration){sessionChecked=Date.now();sessionPending=false;}}
   }
   async function refreshSession(){await refresh();await checkCloudSession(true);}
@@ -528,7 +530,7 @@
       </form>
     </section></main>
   {:else if boot&&!boot.server}
-    <Onboarding {boot} {locale} onDone={async()=>{await initialize();await showPreferences();guide=true;}}/>
+    <Onboarding {boot} {locale} onDone={async(reason)=>{await initialize();await showPreferences();guide=true;restoreSyncReason=reason??null;}}/>
   {:else if w}
     <div id="app-panel-nexora" class="nexora-workspace" role={vexoraOpen?'tabpanel':undefined} aria-labelledby={vexoraOpen?'app-tab-nexora':undefined} hidden={activeApp==='vexora'} inert={activeApp==='vexora'}>
     <div class="shell" class:glass-home={page==='home'} class:simple-shell={!w.advanced} class:sidebar-collapsed={w.advanced&&sidebarCollapsed}>
@@ -562,6 +564,9 @@
       <main class="workspace" use:trackWorkspaceFade aria-label={page==='assistant'?'NEXORA AI':t(page)}>
         {#if guide}<Guide {locale} {go} close={()=>guide=false}/>{/if}
         <div class="workspace-content" class:finance-home={w.advanced&&page==='home'} class:simple-home={!w.advanced&&page==='home'}>
+          {#if restoreSyncReason&&(page==='home'||page==='profile'||page==='settings')}
+            <div class="notice" role="status"><span>{restoreSyncLabel(locale,restoreSyncReason)}</span><button class="secondary" onclick={()=>restoreSyncReason=null}>{t('close')}</button></div>
+          {/if}
           {#if page==='home'&&w.cloudActive&&cloudSession!=='online'}
             <div class="notice" role="status"><span>{sessionLabel(locale,cloudSession)}</span> {#if cloudSession!=='checking'}<button class="secondary" onclick={()=>go('profile')}>{identityText(locale,'signIn')}</button>{/if}</div>
           {/if}
@@ -594,9 +599,9 @@
           {:else if page==='legal'}{#key w.server}<div class="page-enter"><LegalCenter {locale} server={w.server}/></div>{/key}
           {:else if page==='assistant'}<div class="page-enter"><AssistantCenter {locale} {cloudSession} game={w.game}/></div>
           {:else if donationUiEnabled&&page==='supporters'}<div class="page-enter"><Supporters {locale}/></div>
-          {:else if page==='profile'||page==='about'}{#key page}<div class="page-enter"><ProfileCenter {page} {w} {locale} {cloudSession} {saveLocale} refresh={refreshSession} openSettings={()=>go('settings')}/></div>{/key}
+          {:else if page==='profile'||page==='about'}{#key page}<div class="page-enter"><ProfileCenter {page} {w} {locale} {cloudSession} {cloudSessionReason} {saveLocale} refresh={refreshSession} openSettings={()=>go('settings')}/></div>{/key}
           {:else if page==='settings'||page==='widgets'}{#key page}<div class="page-enter">
-            <Settings {page} {w} {cloudSession} refresh={refreshSession} {locale} {saveLocale} openProfile={()=>go('profile')}/></div>{/key}
+            <Settings {page} {w} {cloudSession} {cloudSessionReason} refresh={refreshSession} {locale} {saveLocale} openProfile={()=>go('profile')}/></div>{/key}
           {:else}{#key page}<div class="page-enter"><Pages {page} {w} {locale} open={(spec)=>form=spec} {run} {revision}/></div>{/key}{/if}
         </div>
       </main>

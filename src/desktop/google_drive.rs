@@ -948,6 +948,7 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
                 Err(message) => json!({"connected":true,"copied":false,"backupError":message}),
             });
         }
+        let mut restore_sync_reason=None;
         match name.as_str() {
             "backup" | "backup-linked" => {
                 if let Some(owner) = ledger.cloud_profile().map_err(err)?.and_then(|profile|profile.owner) {
@@ -981,14 +982,16 @@ pub async fn google_drive(app:tauri::AppHandle,state: tauri::State<'_, State>, n
                         Ok(())
                     })?;
                 ledger.set_local_setting("cloud_disabled","0").map_err(err)?;
-                let _ = ledger.sync_once();
+                // The Drive restore is already committed. Preserve it even
+                // when the initial sync cannot run, and report that separately.
+                restore_sync_reason=ledger.sync_once().err().map(|error|super::media::session_reason(&error));
             }
             _ => return Err("Неизвестное действие Google Drive".into()),
         }
         if let Some(protected) = protected {
             ledger.set_local_setting(CREDENTIAL,&STANDARD.encode(protected)).map_err(err)?;
         }
-        Ok(json!({"copied":name=="backup"||name=="backup-linked"}))
+        Ok(json!({"copied":name=="backup"||name=="backup-linked","restored":matches!(name.as_str(),"restore"|"recover-identity"),"syncReason":restore_sync_reason}))
     }).await
 }
 

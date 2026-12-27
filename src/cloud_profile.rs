@@ -19,6 +19,42 @@ pub(crate) struct CloudCredentials {
     pub secret: Secret,
 }
 
+// Authenticate the exact profile first so a legitimately unlinked legacy
+// profile can be bound by the authoritative server route. Google identity
+// and server-confirmed linkage remain mandatory; discovery alone is not auth.
+fn verify_session_checks(
+    owner: Uuid,
+    require_google: impl FnOnce() -> Result<()>,
+    authenticate: impl FnOnce() -> Result<Uuid>,
+    discover: impl FnOnce() -> Result<bool>,
+) -> Result<()> {
+    require_google()?;
+    if authenticate()? != owner {
+        return Err(CloudError::GoogleMismatch);
+    }
+    if !discover()? {
+        return Err(CloudError::GoogleProfileMissing);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn session_authenticates_exact_google_owner_before_discovery() {
+    let owner=Uuid::new_v4();
+    let trail=std::cell::RefCell::new(Vec::new());
+    verify_session_checks(owner,
+        ||{trail.borrow_mut().push("token");Ok(())},
+        ||{trail.borrow_mut().push("owner");Ok(owner)},
+        ||{trail.borrow_mut().push("discovery");Ok(true)}).unwrap();
+    assert_eq!(*trail.borrow(),vec!["token","owner","discovery"]);
+    assert!(matches!(verify_session_checks(owner,||Err(CloudError::GoogleRequired),||panic!("auth forbidden without token"),||panic!("discovery forbidden")),Err(CloudError::GoogleRequired)));
+    assert!(matches!(verify_session_checks(owner,||Ok(()),||Ok(Uuid::new_v4()),||panic!("wrong owner")),Err(CloudError::GoogleMismatch)));
+    assert!(matches!(verify_session_checks(owner,||Ok(()),||Ok(owner),||Ok(false)),Err(CloudError::GoogleProfileMissing)));
+    assert!(matches!(verify_session_checks(owner,||Ok(()),||Err(CloudError::Unauthorized),||panic!("credential rejected")),Err(CloudError::Unauthorized)));
+    assert!(matches!(verify_session_checks(owner,||Ok(()),||Ok(owner),||Err(CloudError::Network)),Err(CloudError::Network)));
+}
+
 impl Ledger {
     pub(crate) fn cloud_api(&self, endpoint: &str) -> Result<Api> {
         let owner=self.cloud_profile()?.and_then(|profile|profile.owner);
@@ -52,10 +88,10 @@ impl Ledger {
         let auth = self.cloud_credentials()?.ok_or(CloudError::Credential)?;
         let owner = auth.profile.owner.ok_or(CloudError::GoogleProfileMissing)?;
         let api = self.cloud_api(&auth.profile.endpoint)?;
-        if !api.google_profile_exists()? { return Err(CloudError::GoogleProfileMissing); }
-        let identity = api.authenticate_owner(&auth.profile.nickname, &auth.secret, owner)?;
-        if identity.owner != owner { return Err(CloudError::GoogleMismatch); }
-        Ok(())
+        verify_session_checks(owner,
+            || api.require_google_token(),
+            || api.authenticate_owner(&auth.profile.nickname, &auth.secret, owner).map(|identity| identity.owner),
+            || api.google_profile_exists())
     }
 
     /// A new cloud registration must not stage a local credential when the

@@ -297,8 +297,7 @@
 .nexora-workspace .bottom-nav button,.nexora-workspace .sidebar nav button{border-radius:999px}
 .nexora-workspace .bottom-nav button:active{transform:none}
 .nexora-workspace .sidebar nav button.active{
-  background:linear-gradient(150deg,rgb(var(--material)/.65),rgb(var(--canvas)/.38));
-  box-shadow:inset 0 1px var(--divider);
+  background:linear-gradient(150deg,rgb(var(--material)/.48),rgb(var(--canvas)/.24));
 }
 :root[data-effects=minimal] .bottom-nav::before,:root.reduce-motion .bottom-nav::before,:root[data-glass-adaptive="1"][data-glass-game="1"] .bottom-nav::before{transition:none!important}
 @media(prefers-reduced-motion:reduce){.nexora-workspace .bottom-nav::before{transition:none!important}}

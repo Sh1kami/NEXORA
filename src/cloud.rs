@@ -230,6 +230,16 @@ impl Api {
         self
     }
 
+    // Cloud-session confirmation is only valid for an API configured with
+    // the trusted Google identity; cloud_api never attaches it to other URLs.
+    pub(crate) fn require_google_token(&self) -> Result<()> {
+        if self.google_token.as_ref().is_some_and(|token| !token.is_empty()) {
+            Ok(())
+        } else {
+            Err(CloudError::GoogleRequired)
+        }
+    }
+
     pub(crate) fn recover_google(&self, secret:&Secret)->Result<Identity> {
         if self.google_token.is_none(){return Err(CloudError::GoogleRequired);}
         parse_ok(self.post("google_recover","google-recovery",secret,serde_json::json!({}))?)

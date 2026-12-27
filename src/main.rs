@@ -5,6 +5,8 @@ mod desktop;
 mod game_monitor;
 mod listing;
 #[cfg(windows)]
+mod local_reset_restart;
+#[cfg(windows)]
 mod start_menu;
 #[cfg(windows)]
 mod startup;
@@ -15,6 +17,8 @@ use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use tauri::Manager;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    if !local_reset_restart::wait_for_previous()? { return Ok(()); }
     update_paths::initialize_transparent_webview();
     let probe = std::env::args_os().any(|value| value == "--update-probe");
     let tray_start = std::env::args_os().any(|value| value == "--tray");

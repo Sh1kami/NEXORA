@@ -5,7 +5,8 @@
   import Logo from './Logo.svelte';
   import { tr, type Locale } from './i18n';
   import { identityText, normalizeStatic, type StaticText } from './static-identity';
-  let { boot, locale, onDone }: {boot:Boot;locale:Locale;onDone:()=>Promise<void>}=$props();
+  import {parseRestoreSyncReason,type CloudSessionReason} from './cloud-session';
+  let { boot, locale, onDone }: {boot:Boot;locale:Locale;onDone:(reason?:CloudSessionReason|null)=>Promise<void>}=$props();
   const t=(key:string)=>tr(locale,key);
   const u=(key:StaticText)=>identityText(locale,key);
   let step=$state<'choose'|'details'|'review'|'existing'|'unknown'|'file'|'recover-key'>('choose');
@@ -61,13 +62,13 @@
   }
   async function restoreGoogle(){
     const attempt=++generation;error='';busy=true;backupFailed=false;
-    try{if(!await connectGoogle(attempt))return;await api.googleDrive('restore');await onDone();}
+    try{if(!await connectGoogle(attempt))return;const receipt=await api.googleDrive('restore');await onDone(parseRestoreSyncReason(receipt));}
     catch(cause){if(attempt===generation){error=message(cause);backupFailed=true;}}finally{if(attempt===generation){busy=false;waitingGoogle=false;loginRequest=null;}}
   }
   async function recoverWithNewKey(){
     if(step!=='recover-key'||!backupFailed||busy)return;
     const attempt=++generation;error='';busy=true;
-    try{if(!await connectGoogle(attempt))return;await api.googleDrive('recover-identity',undefined,true);await onDone();}
+    try{if(!await connectGoogle(attempt))return;const receipt=await api.googleDrive('recover-identity',undefined,true);await onDone(parseRestoreSyncReason(receipt));}
     catch(cause){if(attempt===generation)error=message(cause)}finally{if(attempt===generation){busy=false;waitingGoogle=false;loginRequest=null;}}
   }
   async function restoreProfile(event:SubmitEvent){

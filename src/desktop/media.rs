@@ -71,6 +71,24 @@ fn session_error(error: &nexora::cloud::CloudError) -> &'static str {
     }
 }
 
+/// Stable, non-sensitive failure categories for UI diagnostics. Never return
+/// credentials, account identifiers, response bodies, or raw backend errors.
+pub(super) fn session_reason(error: &nexora::cloud::CloudError) -> &'static str {
+    use nexora::cloud::CloudError::*;
+    match error {
+        Network => "cloud_network",
+        Busy | Quota => "cloud_busy",
+        RequiresLogin | InvalidEndpoint | NotInitialized => "cloud_configuration",
+        GoogleRequired => "google_required",
+        GoogleMismatch => "google_mismatch",
+        GoogleProfileMissing => "profile_missing",
+        GoogleAlreadyLinked => "google_already_linked",
+        Unauthorized | Credential => "profile_key",
+        AiIdentityUnavailable => "google_unavailable",
+        _ => "cloud_unconfirmed",
+    }
+}
+
 fn google_session_error(error: &str) -> &'static str {
     if error.contains("недоступен") || error.contains("подключиться к Google") { "offline" }
     else if error.contains("Войдите в Google") || error.contains("Google отклонил вход") || error.contains("Повторно подключите Google") || error.contains("Google не подтвердил личность") { "signin" }
@@ -80,14 +98,21 @@ fn google_session_error(error: &str) -> &'static str {
 fn cloud_session(ledger: &Ledger) -> Result<Value> {
     if setting(ledger, "cloud_disabled")?.as_deref() == Some("1") ||
         ledger.cloud_profile().map_err(err)?.is_none() { return Ok(json!({"state":"local"})); }
-    let result = match super::google_drive::ensure_identity_token(ledger) {
-        Err(error) => google_session_error(&error),
+    let (result, reason) = match super::google_drive::ensure_identity_token(ledger) {
+        Err(error) => {
+            let state=google_session_error(&error);
+            let reason=match state {
+                "signin" => "google_reauth", "offline" => "google_unavailable",
+                _ => "google_unconfirmed",
+            };
+            (state, Some(reason))
+        }
         Ok(()) => match ledger.verify_online_session() {
-            Ok(()) => "online",
-            Err(error) => session_error(&error),
+            Ok(()) => ("online", None),
+            Err(error) => (session_error(&error), Some(session_reason(&error))),
         },
     };
-    Ok(json!({"state":result}))
+    Ok(json!({"state":result,"reason":reason}))
 }
 
 #[cfg(all(test, windows))]
@@ -112,6 +137,12 @@ fn cloud_session_failures_do_not_claim_authentication() {
     assert_eq!(session_error(&GoogleMismatch), "signin");
     assert_eq!(session_error(&GoogleRequired), "signin");
     assert_eq!(session_error(&InvalidResponse), "unconfirmed");
+    assert_eq!(session_reason(&GoogleRequired), "google_required");
+    assert_eq!(session_reason(&GoogleMismatch), "google_mismatch");
+    assert_eq!(session_reason(&Unauthorized), "profile_key");
+    assert_eq!(session_reason(&Network), "cloud_network");
+    assert_eq!(session_reason(&Quota), "cloud_busy");
+    assert_eq!(session_reason(&InvalidResponse), "cloud_unconfirmed");
     assert_eq!(google_session_error("Google недоступен. Локальный режим остаётся доступен."), "offline");
     assert_eq!(google_session_error("Google отклонил вход. Войдите в аккаунт снова."), "signin");
     assert_eq!(google_session_error("Некорректный ответ Google"), "unconfirmed");
@@ -360,6 +391,10 @@ pub async fn storage(app: AppHandle, state: tauri::State<'_, State>, name: Strin
                     ledger.set_local_setting("cloud_disabled", "1").map_err(err)?;
                 }
                 schedule_local_reset(path)?;
+                #[cfg(windows)]
+                if name == "purge-local" {
+                    crate::local_reset_restart::launch(path).map_err(|error| format!("Очистка запланирована, но автоматический перезапуск недоступен: {}. Закройте и запустите NEXORA вручную.", error))?;
+                }
                 app.exit(0);
                 Value::Null
             }

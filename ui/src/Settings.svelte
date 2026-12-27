@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { sessionLabel, type CloudSession } from './cloud-session';
+  import { sessionLabel, sessionReasonLabel, type CloudSession, type CloudSessionReason } from './cloud-session';
   import {achievementText} from './achievement-details';
   import { onMount } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
@@ -17,7 +17,7 @@
 
   type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null;background:boolean;outline:boolean;blur:number|null};
   type CloudInfo={available:boolean;enabled:boolean;connected:boolean;staged:boolean;endpoint:string|null;profileEndpoint:string|null;owner:string|null;status:{pending:number;conflicts:number;blocked:number};conflicts:{entity:string;id:string;local:string;remote:string}[];stockRejections:[string,string,number][]};
-  let { page,w,refresh,locale,cloudSession,saveLocale,openProfile }: {page:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale;cloudSession:CloudSession;saveLocale:(next:Locale)=>Promise<void>;openProfile:()=>void}=$props();
+  let { page,w,refresh,locale,cloudSession,cloudSessionReason,saveLocale,openProfile }: {page:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale;cloudSession:CloudSession;cloudSessionReason?:CloudSessionReason|null;saveLocale:(next:Locale)=>Promise<void>;openProfile:()=>void}=$props();
   const ui=(text:string)=>uiText(locale,text);
   const t=(key:string)=>tr(locale,key);
   const widgetTitles=['Баланс','Выбранная цель','Фарм','Перекуп','Цель','Доходы и расходы','Заработок в час','Игроки','Рейтинги','График капитала'];
@@ -314,6 +314,7 @@
     <h2><Cloud size={19}/> {ui("Облачный профиль")}</h2>
     {#if googleLoginRequest}<p role="status" class="muted">{t('googleWaiting')}</p><button class="secondary" disabled={googleCancelling} onclick={cancelGoogle}>{t(googleCancelling?'googleCancelling':'cancel')}</button>{/if}
     <p class="muted">{sessionLabel(locale,cloudSession)}</p>
+    {#if cloudSessionReason&&cloudSession!=='online'}<p class="muted" role="status">{sessionReasonLabel(locale,cloudSessionReason)}</p>{/if}
     {#if cloudSession!=='online'&&cloudSession!=='checking'}<button class="primary" onclick={openProfile}>{identityText(locale,'signIn')}</button>{/if}
     {#if info?.staged&&info.enabled}<SyncBackupPanel {locale} cloud={info} {google} disabled={busy||!!switchServer||cloudSession!=='online'} onDone={syncDone}/>
     {:else if info?.available}<button class="primary" disabled={busy||syncBusy} onclick={()=>cloudTask('enable')}>{ui("Подключить облако")}</button>{/if}

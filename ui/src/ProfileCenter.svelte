@@ -12,9 +12,9 @@
   import { api, message, type Workspace } from './api';
   import { languages, tr, type Locale } from './i18n';
   import { update, messages, type UpdateResult } from './update';
-  import { sessionLabel, type CloudSession } from './cloud-session';
+  import { sessionLabel, sessionReasonLabel, type CloudSession, type CloudSessionReason } from './cloud-session';
   import { uiText } from './ui-text';
-  let {page,w,locale,cloudSession,saveLocale,refresh,openSettings}:{page:string;w:Workspace;locale:Locale;cloudSession:CloudSession;saveLocale:(next:Locale)=>Promise<void>;refresh:()=>Promise<void>;openSettings:()=>void}=$props();
+  let {page,w,locale,cloudSession,cloudSessionReason,saveLocale,refresh,openSettings}:{page:string;w:Workspace;locale:Locale;cloudSession:CloudSession;cloudSessionReason?:CloudSessionReason|null;saveLocale:(next:Locale)=>Promise<void>;refresh:()=>Promise<void>;openSettings:()=>void}=$props();
   const t=(key:string)=>tr(locale,key);
   const ui=(label:string)=>uiText(locale,label);
   const idText=(key:StaticText)=>identityText(locale,key);
@@ -129,8 +129,9 @@
     <h2>Google · NEXORA</h2>
     <p class="muted">{cloudSession==='online'?idText('googleLinked'):sessionLabel(locale,cloudSession)}</p>
     {#if google?.connected&&cloudSession!=='online'}<p class="muted" role="status">{idText('googleGrantStored')}</p>{/if}
+    {#if cloudSessionReason&&cloudSession!=='online'}<p class="muted" role="status">{sessionReasonLabel(locale,cloudSessionReason)}</p>{/if}
     {#if loginRequest}<p class="muted" role="status">{t('googleWaiting')}</p>{/if}
-    {#if google?.available}<div class="actions">{#if cloudSession==='offline'||cloudSession==='unconfirmed'}<button class="secondary" disabled={busy||syncBusy} onclick={refresh}>{t('refresh')}</button>{/if}<button class={cloudSession==='online'?'secondary':'primary'} disabled={busy||syncBusy} onclick={signIn}>{cloudSession==='online'?idText('googleRetry'):idText('signIn')}</button>
+    {#if google?.available}<div class="actions">{#if cloudSession==='offline'||cloudSession==='unconfirmed'||(cloudSession==='signin'&&google?.connected)}<button class="secondary" disabled={busy||syncBusy} onclick={refresh}>{t('refresh')}</button>{/if}<button class={cloudSession==='online'?'secondary':'primary'} disabled={busy||syncBusy} onclick={signIn}>{cloudSession==='online'?idText('googleRetry'):idText('signIn')}</button>
       {#if loginRequest}<button class="secondary" onclick={cancelSignIn}>{t('cancel')}</button>{/if}</div>{/if}
     {#if w.cloudActive||syncCloud}<SyncBackupPanel {locale} cloud={syncCloud} {google} disabled={busy||cloudSession!=='online'} onDone={syncDone}/>{/if}
     <p class="muted">{idText('recoverHint')}</p>
