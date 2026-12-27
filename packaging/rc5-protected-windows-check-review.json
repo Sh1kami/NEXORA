@@ -1,0 +1,42 @@
+{
+  "all_targets": true,
+  "artifact_scope": "json-evidence-only",
+  "binary_tests": [
+    "desktop::google_drive::successful_initial_identity_does_not_depend_on_a_second_refresh",
+    "desktop::google_drive::refresh_failures_do_not_confuse_outage_with_revoked_grant",
+    "desktop::google_drive::google_callback_requires_the_same_state_and_expected_path",
+    "desktop::google_drive::cancelled_google_attempt_does_not_start_oauth_or_cancel_next_attempt",
+    "desktop::media::cloud_session_failures_do_not_claim_authentication",
+    "desktop::media::unverified_session_preserves_local_data_and_staged_profile",
+    "local_reset_restart::tests::restart_requires_regular_marker_at_expected_name",
+    "local_reset_restart::tests::ordinary_and_tray_launches_never_wait",
+    "local_reset_restart::tests::only_exact_valid_restart_arguments_are_accepted"
+  ],
+  "controller_parent": "0761f35ed2236d571effb1194bab5c60aaf5db7c",
+  "controller_parent_tree": "c8ccd7c349108d1c27e0b16cb25d826e314aa461",
+  "distribution_build_approved": false,
+  "environment": "rc2-oauth-build",
+  "environment_id": "32141185824",
+  "frontend_tests": [
+    "cloud-session.test.mjs",
+    "friendly-actions.test.mjs",
+    "identity-cosmetics.test.mjs",
+    "manual-sync.test.mjs",
+    "service-monitor.test.mjs"
+  ],
+  "library_tests": [
+    "cloud_profile::session_authenticates_exact_google_owner_before_discovery"
+  ],
+  "live_oauth_approved": false,
+  "publication_approved": false,
+  "repository": "Sh1kami/NEXORA",
+  "repository_id": "1493284579",
+  "schema": 1,
+  "signing_approved": false,
+  "source_branch": "preview/rc5-login-reset-neon-qa",
+  "source_commit": "6699a99e25f2aacb98e293d3efe3298ba28c7ed4",
+  "source_parent": "47fa0a85dbcc084f2f77162e9a85317a3235899a",
+  "source_tree": "72fe591ac4178f3b4308270cb3d1be96ab87e1d1",
+  "version": "1.0.0-rc.5",
+  "windows_check_approved": true
+}
