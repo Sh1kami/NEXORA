@@ -1,0 +1,138 @@
+# PROPOSED ACTIVE STAGE2 SOURCE FOR SEPARATE OWNER REVIEW. Not committed or dispatched.
+# Exact protected controller inputs remain required.
+name: RC5 exact protected build native QA only
+on:
+  workflow_dispatch:
+    inputs:
+      approved_controller_sha:
+        type: string
+        required: true
+      approved_review_marker_sha256:
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: rc5-protected-native-test
+  cancel-in-progress: false
+env:
+  RC5_APPROVED_CONTROLLER_SHA: ${{ inputs.approved_controller_sha }}
+  RC5_APPROVED_MARKER_SHA256: ${{ inputs.approved_review_marker_sha256 }}
+  NEXORA_UPDATE_PUBLIC_KEY: ${{ vars.NEXORA_UPDATE_PUBLIC_KEY }}
+  NEXORA_UPDATE_SIGNING_KEY: ''
+  NEXORA_GOOGLE_CLIENT_ID: ''
+  NEXORA_GOOGLE_DESKTOP_SECRET: ''
+  NEXORA_CLOUD_ENDPOINT: 'https://script.google.com/macros/s/rc5-unsigned-qa-offline/exec'
+  NEXORA_AI_ENDPOINT: 'https://example.invalid/'
+  QA_ARTIFACT_TOKEN: ''
+  GITHUB_TOKEN: ''
+  GH_TOKEN: ''
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONOPTIMIZE: '0'
+jobs:
+  native-test:
+    # Exact hosted main/attempt/owner-input scope; protected environment gate remains.
+    if: ${{ github.repository == 'Sh1kami/NEXORA' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && inputs.approved_controller_sha == github.sha }}
+    environment: rc2-oauth-build
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Parse reviewed PowerShell gates without executing them
+        run: |
+          $ErrorActionPreference='Stop'
+          Set-StrictMode -Version Latest
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          if ($env:GH_TOKEN -or $env:GITHUB_TOKEN -or $env:QA_ARTIFACT_TOKEN -or $env:ACTIONS_RUNTIME_TOKEN -or $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -or $env:NEXORA_GOOGLE_CLIENT_ID -or $env:NEXORA_GOOGLE_DESKTOP_SECRET -or $env:NEXORA_UPDATE_SIGNING_KEY) { throw 'Credential in parser-only preflight' }
+          if ($env:GITHUB_REPOSITORY -cne 'Sh1kami/NEXORA' -or $env:GITHUB_REPOSITORY_ID -cne '1493284579' -or $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_RUN_ATTEMPT -cne '1') { throw 'Unexpected parser-only hosted scope' }
+          if ($env:GITHUB_SHA -cne $env:RC5_APPROVED_CONTROLLER_SHA -or $env:GITHUB_SHA -cne $env:GITHUB_WORKFLOW_SHA -or $env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or $env:GITHUB_SHA -cne (git rev-parse HEAD).Trim()) { throw 'Unexpected parser-only controller identity' }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $root=(Get-Location).Path
+          foreach ($name in @('packaging/rc5-native-source-gates.ps1','packaging/rc5-native-test-stage.ps1')) {
+            $file=Get-Item -LiteralPath (Join-Path $root $name)
+            if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Invalid parser-only input: $name" }
+            $tokens=$null
+            $parseErrors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$tokens,[ref]$parseErrors)
+            if ($null -ne $parseErrors -and $parseErrors.Count -gt 0) { throw "PowerShell parser rejected: $name" }
+          }
+          Write-Output 'Both exact reviewed PowerShell gates parsed without execution.'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.24.0'
+      - name: Authenticate exact approved stage-2 inputs on trusted controller only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_HOST: github.com
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          python -I -B packaging/rc5_fetch_native_inputs.py
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+          "PRIOR_STAGE=$(Join-Path $env:RUNNER_TEMP 'nexora-rc5-exact-prior')" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: Sh1kami/NEXORA
+          ref: '6699a99e25f2aacb98e293d3efe3298ba28c7ed4'
+          path: candidate-src
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Exact credential-free source contract browser and synthetic lease gates
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          & ./packaging/rc5-native-source-gates.ps1
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - name: Actual exact protected unsigned RC5 package native QA
+        id: native_qa
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          & ./packaging/rc5-native-test-stage.ps1
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - name: Validate bounded synthetic paired-window failure diagnostic only
+        id: paired_failure_diagnostic
+        if: ${{ failure() && steps.native_qa.outcome == 'failure' }}
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          python -B packaging/rc5-native-overlays/rc5_main_qa_binding.py verify-failure-diagnostic --candidate candidate-src
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - name: Upload only verified paired-window failure diagnostic
+        if: ${{ failure() && steps.native_qa.outcome == 'failure' && steps.paired_failure_diagnostic.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nexora-rc5-paired-window-failure-diagnostic-only
+          path: ${{ runner.temp }}/rc5-paired-widget-failure-verified.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Freeze exact validated unsigned package and native evidence
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          python -B packaging/rc5-native-overlays/rc5_main_qa_binding.py freeze --candidate candidate-src
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - name: Reverify frozen package and every evidence byte immediately before upload
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          python -B packaging/rc5-native-overlays/rc5_main_qa_binding.py verify-frozen --candidate candidate-src
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nexora-rc5-verified-unsigned-not-a-release
+          path: frozen-transfer/
+          if-no-files-found: error
+          retention-days: 7
