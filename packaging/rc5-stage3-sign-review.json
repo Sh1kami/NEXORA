@@ -1,0 +1,82 @@
+{
+  "approved_build": {
+    "artifact": {
+      "id": 18052481785,
+      "sha256": "9a5847d8e5ba1abb3d146c7f25e150820c80a10a84575e6bc4a2d838880c1efe",
+      "size_bytes": 293221336
+    },
+    "attempt": 1,
+    "attestation_sha256": "232fad7a3f9060a3702b3413f9a3aa330e0416403846c07e395621e132f88dab",
+    "controller_sha": "a492a9b0b602adc3831478c4f00b920eec9fa4e2",
+    "controller_tree": "a332640616d46b4a27a11bdb30e52dacefd813d2",
+    "file_sizes": {
+      "NEXORA-Portable-1.0.0-rc.5.zip": 79751357,
+      "Nexora-Setup.exe": 134352692,
+      "Nexora.exe": 80775168,
+      "update-recovery.exe": 15457280,
+      "update.exe": 15457280
+    },
+    "files": {
+      "NEXORA-Portable-1.0.0-rc.5.zip": "2b3bfe8bee1f6ce5e3723017acad617462b557a75072e3f8d42ca73a87072955",
+      "Nexora-Setup.exe": "89a01fa0925a798601aedff276af0a06086ac00589dd7b12090aeefc32aacd9b",
+      "Nexora.exe": "1a7e6d0bab97a5d1e93ef72965255e4daa420a2e8fe78f7abd8ce09373f664f7",
+      "update-recovery.exe": "cfa42c479f7204214ca0d52ca485b1183c26b181bb1a381f5399ceec88d61bb4",
+      "update.exe": "cfa42c479f7204214ca0d52ca485b1183c26b181bb1a381f5399ceec88d61bb4"
+    },
+    "job": 161722890999,
+    "run": 52293595222,
+    "setup_size": 134352692,
+    "sidecar_proof_sha256": "b31f09ad481aa1a8c529fbc504c6a4c5873ba9147bbb205c136a747d6eff8692",
+    "source_check": {
+      "archive_bytes": 1032,
+      "archive_sha256": "431276af5071fcdf0c0acd45f89210dda6c5c9c3c1d78c122375522964e063ec",
+      "artifact_id": 18002824719,
+      "attempt": 1,
+      "controller_sha": "946456f222b4528b1b501381144bd083bf947ada",
+      "controller_tree": "f175f012a0ab574f0cb949799774daa21b08d151",
+      "job": 161352900354,
+      "report_sha256": "de7f92739bad462148f8a62cb4985a2a708b999a2f72418a6ea547b1f391a60d",
+      "run": 52179375762,
+      "workflow": 470827544
+    },
+    "source_check_proof_sha256": "de7f92739bad462148f8a62cb4985a2a708b999a2f72418a6ea547b1f391a60d",
+    "source_check_proof_size": 2754,
+    "workflow": 471516738
+  },
+  "candidate_source": "6699a99e25f2aacb98e293d3efe3298ba28c7ed4",
+  "candidate_tree": "72fe591ac4178f3b4308270cb3d1be96ab87e1d1",
+  "native_proof_sha256": "64bedd58735d5ec62b81606acee98abcb9e596315abd536a655f64087395dc4f",
+  "native_test_approved": false,
+  "oauth_build_approved": false,
+  "production_release_authorized": false,
+  "publish_approved": false,
+  "purpose": "RC5_EXACT_STAGE3_SIGN_ONLY",
+  "rehearsal_approved": false,
+  "schema": 1,
+  "sign_approved": true,
+  "source_check": {
+    "archive_bytes": 1032,
+    "archive_sha256": "431276af5071fcdf0c0acd45f89210dda6c5c9c3c1d78c122375522964e063ec",
+    "artifact_id": 18002824719,
+    "attempt": 1,
+    "controller_sha": "946456f222b4528b1b501381144bd083bf947ada",
+    "controller_tree": "f175f012a0ab574f0cb949799774daa21b08d151",
+    "job": 161352900354,
+    "report_sha256": "de7f92739bad462148f8a62cb4985a2a708b999a2f72418a6ea547b1f391a60d",
+    "run": 52179375762,
+    "workflow": 470827544
+  },
+  "stage2_artifact": {
+    "id": 18065835552,
+    "sha256": "162ea624c9a2770aa316cf85f670220b560de93fb4c11004c67e4fb2800e0d83",
+    "size": 295619573
+  },
+  "stage2_attempt": 1,
+  "stage2_controller": "31226d70060134a44b7136134cebdb816374c078",
+  "stage2_job": 161796093520,
+  "stage2_marker_sha256": "25febfdbe1629616c158e92b2b391c45a5db224d75d7af63045d3884573179a8",
+  "stage2_run": 52315351778,
+  "stage2_tree": "2308932b700698f9b7edfaaa6b8a7a35b1a6bf5a",
+  "stage2_workflow": 471663941,
+  "unsigned_proof_sha256": "7b3b7d1dd2b5285d154dfdbfe92374e2387cc7f12d550a3bc86e0e1c02e013c0"
+}

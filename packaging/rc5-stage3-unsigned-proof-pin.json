@@ -1,0 +1,140 @@
+{
+  "schema": 1,
+  "version": "1.0.0-rc.5",
+  "source_sha": "6699a99e25f2aacb98e293d3efe3298ba28c7ed4",
+  "source_tree": "72fe591ac4178f3b4308270cb3d1be96ab87e1d1",
+  "controller_sha": "31226d70060134a44b7136134cebdb816374c078",
+  "controller_tree": "2308932b700698f9b7edfaaa6b8a7a35b1a6bf5a",
+  "test_run": 52315351778,
+  "test_attempt": 1,
+  "source_check": {
+    "archive_bytes": 1032,
+    "archive_sha256": "431276af5071fcdf0c0acd45f89210dda6c5c9c3c1d78c122375522964e063ec",
+    "artifact_id": 18002824719,
+    "attempt": 1,
+    "controller_sha": "946456f222b4528b1b501381144bd083bf947ada",
+    "controller_tree": "f175f012a0ab574f0cb949799774daa21b08d151",
+    "job": 161352900354,
+    "report_sha256": "de7f92739bad462148f8a62cb4985a2a708b999a2f72418a6ea547b1f391a60d",
+    "run": 52179375762,
+    "workflow": 470827544
+  },
+  "approved_build": {
+    "artifact": {
+      "id": 18052481785,
+      "sha256": "9a5847d8e5ba1abb3d146c7f25e150820c80a10a84575e6bc4a2d838880c1efe",
+      "size_bytes": 293221336
+    },
+    "attempt": 1,
+    "attestation_sha256": "232fad7a3f9060a3702b3413f9a3aa330e0416403846c07e395621e132f88dab",
+    "controller_sha": "a492a9b0b602adc3831478c4f00b920eec9fa4e2",
+    "controller_tree": "a332640616d46b4a27a11bdb30e52dacefd813d2",
+    "file_sizes": {
+      "NEXORA-Portable-1.0.0-rc.5.zip": 79751357,
+      "Nexora-Setup.exe": 134352692,
+      "Nexora.exe": 80775168,
+      "update-recovery.exe": 15457280,
+      "update.exe": 15457280
+    },
+    "files": {
+      "NEXORA-Portable-1.0.0-rc.5.zip": "2b3bfe8bee1f6ce5e3723017acad617462b557a75072e3f8d42ca73a87072955",
+      "Nexora-Setup.exe": "89a01fa0925a798601aedff276af0a06086ac00589dd7b12090aeefc32aacd9b",
+      "Nexora.exe": "1a7e6d0bab97a5d1e93ef72965255e4daa420a2e8fe78f7abd8ce09373f664f7",
+      "update-recovery.exe": "cfa42c479f7204214ca0d52ca485b1183c26b181bb1a381f5399ceec88d61bb4",
+      "update.exe": "cfa42c479f7204214ca0d52ca485b1183c26b181bb1a381f5399ceec88d61bb4"
+    },
+    "job": 161722890999,
+    "run": 52293595222,
+    "setup_size": 134352692,
+    "sidecar_proof_sha256": "b31f09ad481aa1a8c529fbc504c6a4c5873ba9147bbb205c136a747d6eff8692",
+    "source_check": {
+      "archive_bytes": 1032,
+      "archive_sha256": "431276af5071fcdf0c0acd45f89210dda6c5c9c3c1d78c122375522964e063ec",
+      "artifact_id": 18002824719,
+      "attempt": 1,
+      "controller_sha": "946456f222b4528b1b501381144bd083bf947ada",
+      "controller_tree": "f175f012a0ab574f0cb949799774daa21b08d151",
+      "job": 161352900354,
+      "report_sha256": "de7f92739bad462148f8a62cb4985a2a708b999a2f72418a6ea547b1f391a60d",
+      "run": 52179375762,
+      "workflow": 470827544
+    },
+    "source_check_proof_sha256": "de7f92739bad462148f8a62cb4985a2a708b999a2f72418a6ea547b1f391a60d",
+    "source_check_proof_size": 2754,
+    "workflow": 471516738
+  },
+  "build_run": 52293595222,
+  "build_attestation_sha256": "232fad7a3f9060a3702b3413f9a3aa330e0416403846c07e395621e132f88dab",
+  "source_sidecar_proof_sha256": "b31f09ad481aa1a8c529fbc504c6a4c5873ba9147bbb205c136a747d6eff8692",
+  "vexora_source_run": 51820613020,
+  "vexora_sha256": "4f56b75f5d35a090566d3d74de4692f92947be0cf86f9a31f3374e9a65e7651c",
+  "candidate": {
+    "Nexora.exe": {
+      "size": 80775168,
+      "sha256": "1a7e6d0bab97a5d1e93ef72965255e4daa420a2e8fe78f7abd8ce09373f664f7"
+    },
+    "update.exe": {
+      "size": 15457280,
+      "sha256": "cfa42c479f7204214ca0d52ca485b1183c26b181bb1a381f5399ceec88d61bb4"
+    },
+    "update-recovery.exe": {
+      "size": 15457280,
+      "sha256": "cfa42c479f7204214ca0d52ca485b1183c26b181bb1a381f5399ceec88d61bb4"
+    },
+    "Nexora-Setup.exe": {
+      "size": 134352692,
+      "sha256": "89a01fa0925a798601aedff276af0a06086ac00589dd7b12090aeefc32aacd9b"
+    },
+    "NEXORA-Portable-1.0.0-rc.5.zip": {
+      "size": 79751357,
+      "sha256": "2b3bfe8bee1f6ce5e3723017acad617462b557a75072e3f8d42ca73a87072955"
+    }
+  },
+  "native_proof_sha256": "64bedd58735d5ec62b81606acee98abcb9e596315abd536a655f64087395dc4f",
+  "evidence_sha256": {
+    "achievement-native.json": "35e5bd51f8bcb6826b6b5ac3833246888b90597e19c330768cc2fbc5e5486ebe",
+    "build-attestation.json": "232fad7a3f9060a3702b3413f9a3aa330e0416403846c07e395621e132f88dab",
+    "exact-prior-proof.json": "3e3b2c2d885938a84134a507fd7bbd2a00289f697b7974fa078ace8c85945d32",
+    "installer-diagnostics.json": "bf9779c57787dd61c24995a280982f0c72e81c74065e461bbc0bef2f49f3e00c",
+    "installer-pe-version.json": "6009af9eae0ac4346df51c6cce3f30261f700284a5b1e4e565541b4867418f1b",
+    "installer-smoke.json": "02a371f07203924ed167093a8aa3e3c911647d1b81d97474acfa62f2b5b59d7e",
+    "native-lease-test.log": "8739e34a859c1350c690f453d389787dd2f8e92151f23a7a4c08f39f1d9aae5e",
+    "native-navigation-alpha.json": "dcb1f2849999df9f3056ade96fe6d9b2ec12b74c5df8ee2525b2caaf745a3e7c",
+    "native-rc5-proof.json": "64bedd58735d5ec62b81606acee98abcb9e596315abd536a655f64087395dc4f",
+    "rc4-copy-probe.json": "55c12706254639aef8c29173217612ccfb892dd9ff8659a6ff5bb57b1fd3c336",
+    "reset-native.json": "bf8242dee80066b159e6c854851e352ba84f17c9fada333746479ba30778f99c",
+    "source-gates.json": "644265775a0777d0bd4d87419fc8a034e82a004771e428ad951887339682060b",
+    "stable-user-native-report.json": "1ff69925693053113c1f12b1bce19e8f20c693596b5f3c0461380ea1d4a70afe",
+    "verified-source-sidecar.json": "b31f09ad481aa1a8c529fbc504c6a4c5873ba9147bbb205c136a747d6eff8692",
+    "vexora-denial.json": "72c8284b5957a3f98935a342a704717c1e4b50b52eefc47bb6d9fb55b920a92c",
+    "visual/blurred-fine-0.png": "8e357e4560d9a0fac403084265f892033948c29fde0caceef0d4da28f8b9383f",
+    "visual/blurred-fine-1.png": "4073b8cd9f54178706934d1d04311462f0c76d0c5a37795590bf1305c67f06ee",
+    "visual/blurred-uniform-0.png": "8066f08c268a14e099d75b0408d44ee5796677afa251983265122874eb18a8d5",
+    "visual/blurred-uniform-1.png": "4084f8e8f0cd40af8b36d3f83b77eff349fa350ee0786fe8a48e10c9ed903fa0",
+    "visual/clear-fine-0.png": "8e357e4560d9a0fac403084265f892033948c29fde0caceef0d4da28f8b9383f",
+    "visual/clear-fine-1.png": "4073b8cd9f54178706934d1d04311462f0c76d0c5a37795590bf1305c67f06ee",
+    "visual/clear-uniform-0.png": "8066f08c268a14e099d75b0408d44ee5796677afa251983265122874eb18a8d5",
+    "visual/clear-uniform-1.png": "4084f8e8f0cd40af8b36d3f83b77eff349fa350ee0786fe8a48e10c9ed903fa0",
+    "visual/metrics.json": "e7e71bb6dd08ad86b05f335727f52d01a03cb8f9a7bedebc9509104a54a6aae4",
+    "visual/opaque-uniform-0.png": "d3e749abd23891fe6289b0237f87fcfcfb34ed74d3f290d22036e67ee7bf18ac",
+    "visual/opaque-uniform-1.png": "1b48b4f16c0e92fdac29362c7455e43f9db77cd336009295966629aff2457c20",
+    "visual/perimeter-blurred-uniform-0.png": "986ee6b2fb9cb31aa19256b42e73b6bc70ca67d85cf2205d1d3a72c16709c5e5",
+    "visual/perimeter-blurred-uniform-1.png": "830fee80df9e5248b5bb04f3d26e8d507c02df6e63d1f8aea20ba42f20c2f15e",
+    "visual/perimeter-clear-uniform-0.png": "986ee6b2fb9cb31aa19256b42e73b6bc70ca67d85cf2205d1d3a72c16709c5e5",
+    "visual/perimeter-clear-uniform-1.png": "830fee80df9e5248b5bb04f3d26e8d507c02df6e63d1f8aea20ba42f20c2f15e",
+    "windows-source-check-proof.json": "de7f92739bad462148f8a62cb4985a2a708b999a2f72418a6ea547b1f391a60d"
+  },
+  "ui_and_rust": true,
+  "apps_script_and_worker": true,
+  "browser_regressions": true,
+  "native_test_only_accepted_lease_and_revocation": true,
+  "native_qa": true,
+  "reset_native_qa": true,
+  "cloud_desktop_oauth_configured": true,
+  "real_google_authorized_packaged_lifecycle": false,
+  "signed": false,
+  "published": false,
+  "production_deployed": false,
+  "physical_game": false,
+  "hardware_blur": false
+}
