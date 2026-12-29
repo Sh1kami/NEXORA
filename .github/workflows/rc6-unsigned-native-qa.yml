@@ -1,0 +1,161 @@
+# Inactive RC6 native QA proposal; owner review required before activation.
+name: RC6 unsigned isolated native installer QA
+on:
+  workflow_dispatch:
+    inputs:
+      approved_controller_sha:
+        description: Exact reviewed main controller commit
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: rc6-unsigned-native-qa
+  cancel-in-progress: false
+env:
+  APPROVED_CONTROLLER_SHA: ${{ inputs.approved_controller_sha }}
+  NEXORA_CLOUD_ENDPOINT: 'https://example.invalid/nexora-rc6-native-qa'
+  NEXORA_AI_ENDPOINT: 'https://example.invalid/nexora-rc6-native-qa'
+  NEXORA_GOOGLE_CLIENT_ID: ''
+  NEXORA_GOOGLE_DESKTOP_SECRET: ''
+  NEXORA_UPDATE_SIGNING_KEY: ''
+  NEXORA_UPDATE_PUBLIC_KEY: ''
+  NEXORA_VEXORA_PATH: ''
+  NEXORA_VEXORA_SHA256: ''
+  NEXORA_ALLOW_QA_ENDPOINT_OVERRIDE: ''
+  NEXORA_TEST_API_URL: ''
+  GH_TOKEN: ''
+  GITHUB_TOKEN: ''
+  QA_ARTIFACT_TOKEN: ''
+  PYTHONOPTIMIZE: '0'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  native-qa:
+    if: ${{ github.repository == 'Sh1kami/NEXORA' && github.repository_id == '1493284579' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && inputs.approved_controller_sha == github.sha }}
+    environment: rc2-oauth-build
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: controller-src
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5404d0787f47b958c9d87bdfe6fa433391ad4170
+          path: qa-source
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.24.0'
+      - name: Authenticate exact source and verified harness bytes
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          @'
+          import os,hashlib,subprocess
+          from pathlib import Path
+          root=Path("controller-src")
+          path="packaging/rc6-unsigned-native-qa.py"
+          want="32223d3f32a465d1a2dafabc6170d1fe3cf127b3"
+          raw=subprocess.check_output(["git","-C",str(root),"cat-file","blob",want],timeout=15)
+          expected=f"100644 blob {want}\t{path}\n".encode()
+          assert subprocess.check_output(["git","-C",str(root),"ls-tree","HEAD","--",path])==expected
+          assert len(raw)==15854 and hashlib.sha256(raw).hexdigest()=="8fa2b3727f1be18f3a03ff11a242fa67a48a12686766a0e9edd38d9106ae7d12"
+          assert hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()==want
+          target=Path(os.environ["RUNNER_TEMP"])/"rc6-unsigned-native-qa.py"
+          with target.open("xb") as f:f.write(raw)
+          '@ | python -I -B -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $qa=Join-Path $env:RUNNER_TEMP 'rc6-unsigned-native-qa.py'
+          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne '8fa2b3727f1be18f3a03ff11a242fa67a48a12686766a0e9edd38d9106ae7d12') { throw 'Harness bytes changed' }
+          python -B $qa controller-src qa-source preflight
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Pin existing verified compiler, locked dependencies and test source
+        working-directory: qa-source
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          $iscc=Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf) -or (Get-FileHash -LiteralPath $iscc -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'eb6f4410c8db367a5f74127e8025ad2ccacc0afabbe783959d237df3050f97fb') { throw 'Reviewed Inno Setup compiler missing or changed' }
+          $probeRoot=New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP ('rc6-inno-probe-'+[Guid]::NewGuid().ToString('N')))
+          $iss=Join-Path $probeRoot.FullName 'engine-probe.iss'
+          try {
+            @"
+          [Setup]
+          AppName=NEXORA QA engine probe
+          AppVersion=0.0.0
+          CreateAppDir=no
+          DefaultDirName={tmp}
+          Uninstallable=no
+          PrivilegesRequired=lowest
+          OutputDir=$($probeRoot.FullName)
+          OutputBaseFilename=engine-probe
+          Compression=none
+          "@ | Set-Content -LiteralPath $iss -Encoding ascii
+            $banner=(& $iscc $iss 2>&1 | Out-String)
+            if ($LASTEXITCODE -ne 0 -or $banner -notmatch '(?m)^Compiler engine version:\s*Inno Setup 6\.7\.1[ \t]*\r?$') { throw 'Unexpected Inno Setup engine' }
+          } finally { Remove-Item -LiteralPath $probeRoot.FullName -Recurse -Force }
+          "NEXORA_VERIFIED_ISCC=$iscc" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+          rustup toolchain install 1.101.0 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:RUSTUP_TOOLCHAIN='1.101.0'
+          if ((rustc --version) -notmatch '^rustc 1\.101\.0 ' -or (rustc -vV | Out-String) -notmatch 'host: x86_64-pc-windows-msvc') { throw 'Rust toolchain mismatch' }
+          'RUSTUP_TOOLCHAIN=1.101.0' | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+          npm --prefix ui ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix ui run check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tests=@(Get-ChildItem -LiteralPath ui/tests -Filter '*.test.mjs' -File | ForEach-Object {$_.FullName})
+          if ($tests.Count -eq 0) { throw 'No frontend tests' }
+          node --experimental-strip-types --test @tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix ui run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build unsigned exact non-production installer and run locked Rust QA
+        working-directory: qa-source
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          if ((Get-FileHash -LiteralPath $env:NEXORA_VERIFIED_ISCC -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'eb6f4410c8db367a5f74127e8025ad2ccacc0afabbe783959d237df3050f97fb') { throw 'Compiler changed' }
+          $env:CARGO_NET_OFFLINE='true'
+          # No CloudEndpoint argument: exact invalid compile witness, not production Apps Script.
+          ./packaging/build.ps1 -SkipInstall -Iscc $env:NEXORA_VERIFIED_ISCC
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:HTTP_PROXY='http://127.0.0.1:1';$env:HTTPS_PROXY=$env:HTTP_PROXY;$env:ALL_PROXY=$env:HTTP_PROXY;$env:NO_PROXY='localhost,127.0.0.1'
+          cargo test --locked --offline --target x86_64-pc-windows-msvc --all-targets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Actual isolated native install, version, user flows and reset
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          $qa=Join-Path $env:RUNNER_TEMP 'rc6-unsigned-native-qa.py'
+          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne '8fa2b3727f1be18f3a03ff11a242fa67a48a12686766a0e9edd38d9106ae7d12') { throw 'Harness bytes changed' }
+          python -B $qa controller-src qa-source native
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Validate exact proof-only upload allowlist
+        run: |
+          $ErrorActionPreference='Stop'
+          $folder=Join-Path $env:RUNNER_TEMP 'nexora-rc6-unsigned-native-proof'
+          $items=@(Get-ChildItem -LiteralPath $folder -Force)
+          if ($items.Count -ne 1 -or $items[0].Name -cne 'native-proof.json' -or $items[0].PSIsContainer -or ($items[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -or $items[0].Length -gt 16384) { throw 'Proof-only allowlist mismatch' }
+          $proof=Get-Content -LiteralPath $items[0].FullName -Raw | ConvertFrom-Json
+          if ($proof.source -cne '5404d0787f47b958c9d87bdfe6fa433391ad4170' -or $proof.source_tree -cne 'f3158ec344e306152f337cab7a40bec7fdac3550' -or $proof.controller -cne $env:GITHUB_SHA -or $proof.version -cne '1.0.0-rc.6' -or $proof.unsigned -ne $true -or $proof.binary_uploaded -ne $false -or $proof.real_google -ne $false -or $proof.release_candidate -ne $false -or $proof.production_deployed -ne $false -or $proof.reset_native_qa -ne $true -or $proof.installed_exact_version_receipt -ne $true -or $proof.compiled_icons_match -ne $true) { throw 'Proof fields mismatch' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nexora-rc6-unsigned-native-proof-not-a-release
+          path: ${{ runner.temp }}/nexora-rc6-unsigned-native-proof/native-proof.json
+          if-no-files-found: error
+          retention-days: 1

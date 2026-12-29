@@ -1,0 +1,218 @@
+"""Disposable hosted Windows unsigned installer QA; not a release or signed candidate."""
+import hashlib, json, os, re, socket, struct, subprocess, sys, tempfile, zlib
+from pathlib import Path
+SOURCE="5404d0787f47b958c9d87bdfe6fa433391ad4170"
+TREE="f3158ec344e306152f337cab7a40bec7fdac3550"
+PARENT="abb0dbcd95b3314b97d8d09cdbeb7d12cf12bd3f"
+MAIN="9d36f18bcabaf55c2293906906f32ad32e2fb0e9"
+MAIN_TREE="4725288d67c7afb6caa001d20b3061df1b894719"
+ENDPOINT="https://example.invalid/nexora-rc6-native-qa"
+VERSION="1.0.0-rc.6"
+WORKFLOW=".github/workflows/rc6-unsigned-native-qa.yml"
+HARNESS="packaging/rc6-unsigned-native-qa.py"
+PRODUCT={
+"Cargo.lock":"c3b04360fbf09ce425abdfec692e47176751d50b",
+"Cargo.toml":"194d43d1e8d56b3ac74249a41803fd8e314d471f",
+"assets/brand/nexora-mark.png":"a80bca749839c18f4f04138f2c90d6b05a2a69aa",
+"assets/brand/nexora-mark.svg":"7602486b6d8a073ca092a03fbdfc118672bd82cc",
+"packaging/generate_icon.py":"86311b8dbfe6854f19c09f6c963dab8e70f0fa8c",
+"packaging/installer-scene.webp":"effd71da29a2d10b380342e46263ca948ad3f669",
+"packaging/nexora.ico":"9f91745ff9e9a4ca135fc173001f6cf6829d1c31",
+"packaging/nexora.rgba":"a5ff40a5fd470df1476a007e5d352e386b557471",
+"packaging/wizard-brand.png":"e5e4272c00637a71a5386020de8f159f4b1a0fee",
+"packaging/wizard-mark.png":"b0789db17df3f0e3f4d34109c0147d9fa02d731a",
+"tauri.conf.json":"a4d5c6be13ed8d1ff1199852f09fb1ea2ff638a0",
+"ui/package-lock.json":"502c3a625b73b4e08ca2286ae1e293d0144e401c",
+"ui/package.json":"fdc504717604ba07b22937ae602f00dc9e5d4dd6",
+}
+RESET={"reset_native_smoke.py":"06126b26e2eaadcaf1ec3004f04e7599f1a77108","reset_native_smoke.mjs":"7c8241ce451175c84b7a52987f67dbbe520902e3"}
+FORBIDDEN=("NEXORA_GOOGLE_CLIENT_ID","NEXORA_GOOGLE_DESKTOP_SECRET","NEXORA_UPDATE_SIGNING_KEY","NEXORA_UPDATE_PUBLIC_KEY","NEXORA_VEXORA_PATH","NEXORA_VEXORA_SHA256","NEXORA_ALLOW_QA_ENDPOINT_OVERRIDE","GH_TOKEN","GITHUB_TOKEN","ACTIONS_RUNTIME_TOKEN","ACTIONS_ID_TOKEN_REQUEST_TOKEN","QA_ARTIFACT_TOKEN")
+def require(value,label):
+    if not value: raise RuntimeError(label)
+def git(root,*args):
+    return subprocess.check_output(["git","-C",str(root),*args],timeout=30)
+def g(root,*args):return git(root,*args).decode("utf-8").strip()
+def blob(raw):return hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
+def sha(path):
+    with path.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
+def guard(controller,source):
+    require(os.name=="nt" and __debug__,"Windows/assertions required")
+    for k,v in {"GITHUB_REPOSITORY":"Sh1kami/NEXORA","GITHUB_REPOSITORY_ID":"1493284579","GITHUB_REF":"refs/heads/main","GITHUB_ACTIONS":"true","GITHUB_EVENT_NAME":"workflow_dispatch","RUNNER_ENVIRONMENT":"github-hosted","RUNNER_OS":"Windows","GITHUB_RUN_ATTEMPT":"1"}.items():require(os.environ.get(k)==v,"hosted context invalid")
+    head=os.environ.get("GITHUB_SHA","")
+    require(re.fullmatch("[0-9a-f]{40}",head) and head==os.environ.get("APPROVED_CONTROLLER_SHA")==os.environ.get("GITHUB_WORKFLOW_SHA"),"controller approval invalid")
+    require(not any(os.environ.get(k) for k in FORBIDDEN),"unexpected credential configuration")
+    require(os.environ.get("NEXORA_CLOUD_ENDPOINT")==os.environ.get("NEXORA_AI_ENDPOINT")==ENDPOINT,"invalid endpoint gate")
+    require(g(controller,"rev-parse","HEAD")==head and g(controller,"rev-list","--parents","-n","1","HEAD")==head+" "+MAIN and g(controller,"rev-parse","HEAD^1^{tree}")==MAIN_TREE,"controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",MAIN,head).splitlines())=={"A\t"+WORKFLOW,"A\t"+HARNESS},"controller scope invalid")
+    require(g(source,"rev-parse","HEAD")==SOURCE and g(source,"rev-parse","HEAD^{tree}")==TREE and g(source,"rev-list","--parents","-n","1","HEAD")==SOURCE+" "+PARENT,"product ancestry invalid")
+    expected={("A" if p=="packaging/installer-scene.webp" else "M")+"\t"+p for p in PRODUCT}
+    require(set(g(source,"diff","--name-status",PARENT,SOURCE).splitlines())==expected,"product scope invalid")
+    for p,h in PRODUCT.items():require(blob(git(source,"show",SOURCE+":"+p))==h,"product blob mismatch")
+    require(not g(source,"status","--porcelain","--untracked-files=no"),"tracked product changed")
+def png(raw):
+    require(raw[:8]==b"\x89PNG\r\n\x1a\n","bad PNG signature")
+    pos=8;dims=None
+    while pos<len(raw):
+        require(pos+12<=len(raw),"truncated PNG")
+        n=struct.unpack_from(">I",raw,pos)[0];end=pos+12+n
+        require(end<=len(raw),"truncated PNG chunk")
+        kind=raw[pos+4:pos+8];body=raw[pos+8:pos+8+n]
+        require(zlib.crc32(kind+body)&0xffffffff==struct.unpack_from(">I",raw,pos+8+n)[0],"PNG CRC mismatch")
+        if kind==b"IHDR":dims=list(struct.unpack_from(">II",body))
+        pos=end
+        if kind==b"IEND":break
+    require(pos==len(raw) and dims and max(dims)<=4096 and min(dims)>0,"PNG dimension invalid")
+    return dims
+def ico(raw):
+    require(len(raw)>6 and raw[:4]==b"\0\0\1\0","invalid ICO")
+    n=struct.unpack_from("<H",raw,4)[0];require(1<=n<=32 and 6+n*16<=len(raw),"ICO count invalid")
+    sizes=[];images=[]
+    for i in range(n):
+        pos=6+i*16;w,h=raw[pos] or 256,raw[pos+1] or 256
+        size,off=struct.unpack_from("<II",raw,pos+8)
+        require(size>0 and off>=6+n*16 and off+size<=len(raw),"ICO entry invalid")
+        sizes.append([w,h]);images.append(hashlib.sha256(raw[off:off+size]).hexdigest())
+    require([16,16] in sizes and [256,256] in sizes,"missing icon sizes")
+    return sizes,images
+def verify_source(source):
+    package=json.loads((source/"ui/package.json").read_text())
+    lock=json.loads((source/"ui/package-lock.json").read_text())
+    tauri=json.loads((source/"tauri.conf.json").read_text())
+    import tomllib
+    cargo=tomllib.loads((source/"Cargo.toml").read_text())
+    cargo_lock=tomllib.loads((source/"Cargo.lock").read_text())
+    require(package["version"]==lock["version"]==lock["packages"][""]["version"]==tauri["version"]==cargo["package"]["version"]==VERSION,"version metadata mismatch")
+    require(any(p["name"]==cargo["package"]["name"] and p["version"]==VERSION for p in cargo_lock["package"]),"Cargo.lock version mismatch")
+    iss=(source/"packaging/nexora.iss").read_text()
+    for line in ("AppId=NEXORA.Desktop","DefaultDirName={localappdata}\\Programs\\NEXORA","PrivilegesRequired=lowest","SetupIconFile=nexora.ico","WizardImageFile=wizard-brand.png","WizardSmallImageFile=wizard-mark.png"):
+        require(line in iss.splitlines(),"installer identity/art contract changed")
+    arts={p:png(git(source,"show",SOURCE+":"+p)) for p in ("assets/brand/nexora-mark.png","packaging/wizard-brand.png","packaging/wizard-mark.png")}
+    art=git(source,"show",SOURCE+":packaging/installer-scene.webp")
+    require(art[:4]==b"RIFF" and art[8:12]==b"WEBP","invalid source WebP")
+    sizes,_=ico(git(source,"show",SOURCE+":packaging/nexora.ico"))
+    return {"png_dimensions":arts,"ico_sizes":sizes,"source_asset_git_blobs":True}
+def pe_icon_match(path,expected):
+    import ctypes as c
+    from ctypes import wintypes as w
+    k=c.WinDLL("kernel32",use_last_error=True)
+    k.LoadLibraryExW.argtypes=[w.LPCWSTR,w.HANDLE,w.DWORD];k.LoadLibraryExW.restype=w.HMODULE
+    k.FreeLibrary.argtypes=[w.HMODULE];k.FreeLibrary.restype=w.BOOL
+    cb=c.WINFUNCTYPE(w.BOOL,w.HMODULE,c.c_void_p,c.c_void_p,c.c_ssize_t)
+    k.EnumResourceNamesW.argtypes=[w.HMODULE,c.c_void_p,cb,c.c_ssize_t];k.EnumResourceNamesW.restype=w.BOOL
+    k.FindResourceW.argtypes=[w.HMODULE,c.c_void_p,c.c_void_p];k.FindResourceW.restype=w.HANDLE
+    k.LoadResource.argtypes=[w.HMODULE,w.HANDLE];k.LoadResource.restype=w.HANDLE
+    k.SizeofResource.argtypes=[w.HMODULE,w.HANDLE];k.SizeofResource.restype=w.DWORD
+    k.LockResource.argtypes=[w.HANDLE];k.LockResource.restype=c.c_void_p
+    module=k.LoadLibraryExW(str(path),None,0x22);require(module,"PE resource open failed")
+    found=[]
+    @cb
+    def collect(h,t,name,p):
+        res=k.FindResourceW(h,name,t)
+        if res:
+            n=k.SizeofResource(h,res);data=k.LockResource(k.LoadResource(h,res))
+            if data and 0<n<=10000000:found.append(hashlib.sha256(c.string_at(data,n)).hexdigest())
+        return True
+    try:
+        require(k.EnumResourceNamesW(module,c.c_void_p(3),collect,0),"PE icon resource enumeration failed")
+        return bool(set(found)&set(expected))
+    finally:k.FreeLibrary(module)
+def guard_webview():
+    import winreg
+    name=r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    for root,view in ((winreg.HKEY_LOCAL_MACHINE,winreg.KEY_WOW64_32KEY),(winreg.HKEY_CURRENT_USER,0)):
+        try:
+            with winreg.OpenKey(root,name,access=winreg.KEY_READ|view) as key:
+                value=winreg.QueryValueEx(key,"pv")[0]
+                if isinstance(value,str) and value and value!="0.0.0.0":return
+        except FileNotFoundError:pass
+    raise RuntimeError("Preinstalled WebView2 required for offline installer smoke")
+def run_case(args, cwd, env, timeout, label):
+    result=subprocess.run(args,cwd=cwd,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=timeout)
+    require(result.returncode==0,label+" failed")
+    print("PASS "+label,flush=True)
+    return result.stdout
+def installer_receipt(dist,tmp,env):
+    import winreg
+    key=r"Software\Microsoft\Windows\CurrentVersion\Uninstall\NEXORA.Desktop_is1"
+    views=[(root,view) for root in (winreg.HKEY_CURRENT_USER,winreg.HKEY_LOCAL_MACHINE) for view in (winreg.KEY_WOW64_32KEY,winreg.KEY_WOW64_64KEY)]
+    def entries():
+        rows=[]
+        for root,view in views:
+            try:
+                with winreg.OpenKey(root,key,access=winreg.KEY_READ|view) as handle:
+                    rows.append(winreg.QueryValueEx(handle,"DisplayVersion")[0])
+            except FileNotFoundError:pass
+        return rows
+    require(not entries(),"preexisting install receipt")
+    dest=tmp/"receipt-install"
+    silent=["/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/NOICONS"]
+    try:
+        run_case([str(dist/"Nexora-Setup.exe"),*silent,"/DIR="+str(dest)],dist,env,120,"installed exact version receipt")
+        rows=entries();require(rows and all(isinstance(v,str) and v.rstrip(" ")==VERSION for v in rows),"actual installed version differs")
+        require((dest/"nexora-installed").is_file(),"installed marker missing")
+        for name in ("Nexora.exe","update.exe","update-recovery.exe"):require(sha(dest/name)==sha(dist/name),"installed binary mismatch")
+    finally:
+        uninstaller=dest/"unins000.exe"
+        if uninstaller.is_file():run_case([str(uninstaller),*silent],dest,env,120,"receipt installation clean uninstall")
+    require(not entries() and not (dest/"Nexora.exe").exists() and not (dest/"nexora-installed").exists(),"receipt uninstall failed")
+def main():
+    require(len(sys.argv)==4,"arguments")
+    controller,source,phase=Path(sys.argv[1]).resolve(),Path(sys.argv[2]).resolve(),sys.argv[3]
+    guard(controller,source);arts=verify_source(source)
+    if phase=="preflight":
+        guard_webview()
+        print("PASS exact source/controller/version/brand/installer identity and preinstalled WebView2",flush=True);return
+    require(phase=="native","invalid phase")
+    dist=source/"dist"
+    files={p:dist/p for p in ("Nexora.exe","update.exe","update-recovery.exe","Nexora-Setup.exe")}
+    for p,f in files.items():require(f.is_file() and not f.is_symlink() and f.stat().st_size>0 and f.open("rb").read(2)==b"MZ","missing unsigned PE")
+    require(files["Nexora.exe"].stat().st_size<=120000000 and files["update.exe"].stat().st_size<=120000000,"update limit")
+    hashes={p:sha(f) for p,f in files.items()};require(hashes["update.exe"]==hashes["update-recovery.exe"],"recovery mismatch")
+    binary=files["Nexora.exe"].read_bytes()
+    require(ENDPOINT.encode() in binary,"missing compile endpoint witness")
+    prod=(source/"cloud/endpoint.txt").read_text().strip().encode()
+    ai=re.search(r'cargo:rustc-env=NEXORA_AI_ENDPOINT=([^"]+)',(source/"build.rs").read_text())
+    require(prod and prod!=ENDPOINT.encode() and prod not in binary and ai and ai.group(1).encode() not in binary,"production endpoint present")
+    require(not re.search(rb'[0-9]{6,}-[a-zA-Z0-9_-]{12,}\.apps\.googleusercontent\.com',binary),"OAuth literal present")
+    _,expected=ico(git(source,"show",SOURCE+":packaging/nexora.ico"))
+    require(pe_icon_match(files["Nexora.exe"],expected) and pe_icon_match(files["Nexora-Setup.exe"],expected),"compiled icon resource mismatch")
+    print("PASS unsigned PE identity, non-production binary witness and app/setup icon resources",flush=True)
+    with socket.socket() as probe:
+        probe.settimeout(1);require(probe.connect_ex(("127.0.0.1",1))!=0,"closed proxy port occupied")
+    env={k:v for k,v in os.environ.items() if k not in FORBIDDEN}
+    env.update({"HTTP_PROXY":"http://127.0.0.1:1","HTTPS_PROXY":"http://127.0.0.1:1","ALL_PROXY":"http://127.0.0.1:1","NO_PROXY":"localhost,127.0.0.1","PYTHONOPTIMIZE":"0","PYTHONDONTWRITEBYTECODE":"1"})
+    runner=Path(os.environ["RUNNER_TEMP"]).resolve()
+    with tempfile.TemporaryDirectory(prefix="nexora-rc6-native-",dir=runner,ignore_cleanup_errors=True) as td:
+        tmp=Path(td)
+        for key in ("APPDATA","LOCALAPPDATA","TEMP","TMP","USERPROFILE","HOME"):
+            p=tmp/key.lower();p.mkdir(exist_ok=True);env[key]=str(p)
+        env["NEXORA_CAPTURE_DIR"]=str(tmp/"native-shots")
+        smoke=run_case([sys.executable,"-B","packaging/smoke_windows.py","--dist",str(dist)],source,env,420,"actual installed/portable Windows native smoke")
+        report=json.loads(smoke)
+        for k in ("corrupt_database_unmodified_on_startup","isolated_install_uninstall","tray_game_start_exit","legacy_migration_and_backup"):require(report.get(k)=="passed","native smoke witness missing")
+        require(report.get("sqlite_schema")==21,"SQLite schema witness mismatch")
+        installer_receipt(dist,tmp,env)
+        run_case([sys.executable,"-B","packaging/tauri_native_test.py",str(files["Nexora.exe"]),"fresh","upgrade","offline","modes","modes-reopen"],source,env,900,"native WebView2 user flows")
+        copied=[]
+        try:
+            for p,h in RESET.items():
+                raw=git(controller,"cat-file","blob",h)
+                require(blob(raw)==h,"reset test blob mismatch")
+                dst=source/"packaging"/p
+                with dst.open("xb") as f:f.write(raw)
+                copied.append(dst)
+            reset=tmp/"reset.json"
+            run_case([sys.executable,"-B","packaging/reset_native_smoke.py",str(files["Nexora.exe"]),str(reset)],source,env,300,"exact local reset and automatic native restart")
+            require(json.loads(reset.read_text()).get("passed") is True,"reset proof missing")
+        finally:
+            for p in copied:p.unlink()
+    require(hashes=={p:sha(f) for p,f in files.items()},"unsigned binary changed")
+    guard(controller,source)
+    out=runner/"nexora-rc6-unsigned-native-proof";out.mkdir(exist_ok=False)
+    result={"schema":1,"source":SOURCE,"source_tree":TREE,"controller":os.environ["GITHUB_SHA"],"version":VERSION,"sha256":hashes,"brand":arts,"compiled_icons_match":True,"installed_portable_smoke":True,"installed_exact_version_receipt":True,"native_user_flows":True,"reset_native_qa":True,"synthetic_migration":True,"unsigned":True,"binary_uploaded":False,"release_candidate":False,"real_google":False,"production_deployed":False,"real_game":False,"signed_predecessor_rehearsal":False,"installer_interactive_visual_accepted":False,"runtime_closed_proxy":True}
+    (out/"native-proof.json").write_text(json.dumps(result,sort_keys=True),encoding="utf-8")
+    print("PASS proof-only unsigned QA; no released binary",flush=True)
+if __name__=="__main__":
+    try:main()
+    except Exception:
+        sys.exit("RC6 unsigned QA failed; preceding bounded PASS stages identify the gate.")
