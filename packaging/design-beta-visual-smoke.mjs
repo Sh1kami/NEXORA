@@ -114,6 +114,7 @@ async function cancel(page){await dialog(page).getByRole('button',{name:'Отм�
 
 
 const goals=[{id:'goal-qa-car',name:'Автомобиль QA',price:'100000',main:true,archived:false,completed:false,description:'Синтетическая цель',category:'Транспорт',priority:1,desired_date:null,is_public:false,public_photo:false,forecast:null},{id:'goal-qa-home',name:'Дом QA',price:'50000',main:false,archived:false,completed:false,description:'Синтетическая цель',category:'Недвижимость',priority:2,desired_date:null,is_public:false,public_photo:false,forecast:null}];
+assert.match('410d649baf210889062dfd4564c572c26dacdba3',/^[0-9a-f]{40}$/,'Exact integrated product commit required');
 const stocks=(count)=>Array.from({length:count},(_,i)=>({id:'stock-qa-'+i,name:'Товар QA '+(i+1),units:i+1,cost:String((i+1)*1000)}));
 const prefs={ui_theme:'rose-sunset',ui_window_opacity:'85',ui_backdrop_strength:'15',ui_fx_enabled:'0',ui_reduced_motion:'1',ui_effects:'balanced'};
 const browserErrors=[];
@@ -122,6 +123,29 @@ let browser;
 async function navigate(page,label){
   await page.locator('.sidebar').getByRole('button',{name:label,exact:true}).click();
   await page.locator('.workspace .page-enter').waitFor();
+  await noOverflow(page);
+}
+// Required regression for actual built UI: a single-column glyph stack can pass
+// horizontal-overflow checks. Measure title width and line count explicitly.
+async function readableStockRows(page,expectedCount){
+  const rows=page.locator('.stock-gallery .stock-card');
+  await rows.first().waitFor();
+  assert.equal(await rows.count(),expectedCount);
+  const geometry=await rows.evaluateAll(items=>items.map(row=>{
+    const body=row.querySelector('.item-body'), heading=body.querySelector('h3');
+    const r=row.getBoundingClientRect(), h=heading.getBoundingClientRect();
+    const line=parseFloat(getComputedStyle(heading).lineHeight);
+    const contained=[...row.querySelectorAll('.row-actions button')].every(button=>{
+      const b=button.getBoundingClientRect();return b.left>=r.left-1&&b.right<=r.right+1;
+    });
+    return {rowWidth:r.width,titleWidth:h.width,titleHeight:h.height,lineHeight:Number.isFinite(line)?line:parseFloat(getComputedStyle(heading).fontSize)*1.5,scrollWidth:row.scrollWidth,clientWidth:row.clientWidth,contained};
+  }));
+  for(const item of geometry){
+    assert.ok(item.titleWidth>=Math.min(140,item.rowWidth*.3),JSON.stringify(item));
+    assert.ok(item.titleHeight<=item.lineHeight*2.5,JSON.stringify(item));
+    assert.ok(item.scrollWidth<=item.clientWidth+1,JSON.stringify(item));
+    assert.ok(item.contained,JSON.stringify(item));
+  }
   await noOverflow(page);
 }
 async function sample(width,height,count){
@@ -145,11 +169,11 @@ async function sample(width,height,count){
   await page.locator('.operation-dialog[open]').waitFor({state:'hidden'});
   assert.equal(await page.evaluate(()=>window.fixture.actions.filter(x=>x.name==='entry').length),prior);
   await navigate(page,'Фарм');await page.locator('.farm-card .live-numbers').waitFor();await screenshot(page,'farm-'+width);
-  await navigate(page,'Перекуп');await page.locator('.workspace[data-page=trade] .metrics').waitFor();await screenshot(page,'resale-'+width);
+  await navigate(page,'Перекуп');await page.locator('.workspace[data-page=trade] .metrics').waitFor();await readableStockRows(page,count);await screenshot(page,'resale-'+width);
   await navigate(page,'Склад');await page.locator('.stock-gallery .stock-card').first().waitFor();
   assert.equal(await page.locator('.stock-gallery .stock-card').count(),count);
   assert.equal(await page.locator('.stock-gallery').evaluate(e=>e.classList.contains('compact-stock')),count<=12);
-  await screenshot(page,'stock-'+width);
+  await readableStockRows(page,count);await screenshot(page,'stock-'+width);
   await navigate(page,'Цели');await page.locator('.goal-gallery .main-goal').waitFor();
   assert.equal(await page.locator('.goal-gallery .goal-item').count(),2);
   await screenshot(page,'goals-'+width);
@@ -171,6 +195,6 @@ try{
   await sample(1280,720,4);
   await sample(800,600,13);
   assert.deepEqual(browserErrors,[]);
-  await (await import('node:fs/promises')).writeFile(join(out,'visual-proof.json'),JSON.stringify({schema:1,source:'1313ace840a484a53d533a7ce74cab50295fbe98',screenshots:'synthetic fixture only',results,browserErrors},null,2));
+  await (await import('node:fs/promises')).writeFile(join(out,'visual-proof.json'),JSON.stringify({schema:1,source:'410d649baf210889062dfd4564c572c26dacdba3',screenshots:'synthetic fixture only',results,browserErrors},null,2));
   console.log('PASS isolated synthetic design smoke',JSON.stringify(results));
 }finally{await browser?.close();app.close();}

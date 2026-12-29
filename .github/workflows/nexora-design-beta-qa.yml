@@ -10,7 +10,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: nexora-design-beta-qa-1313ace
+  group: nexora-design-beta-qa-integrated-v3
   cancel-in-progress: false
 env:
   APPROVED_CONTROLLER_SHA: ${{ inputs.approved_controller_sha }}
@@ -51,7 +51,7 @@ jobs:
       - name: Checkout exact design candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: '1313ace840a484a53d533a7ce74cab50295fbe98'
+          ref: '410d649baf210889062dfd4564c572c26dacdba3'
           path: qa-source
           fetch-depth: 0
           persist-credentials: false
@@ -63,29 +63,34 @@ jobs:
           set -euo pipefail
           test "$APPROVED_CONTROLLER_SHA" = "$GITHUB_SHA"
           test "$(git -C controller-src rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C controller-src rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA 9debc6ab0d534937a480143a3621443fd63f4d27"
+          test "$(git -C controller-src rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA 3b220f83f21ec19ea277b54a7c1c96f58b514ab7"
           python -I -B - <<'PY'
           import hashlib, pathlib, subprocess, os
           p=pathlib.Path('controller-src')
-          assert subprocess.check_output(['git','-C',str(p),'rev-parse','HEAD^1^{tree}'],text=True).strip()=='c737c6826ca1a2c0bc1f4f557b8238a5bb9311df'
+          assert subprocess.check_output(['git','-C',str(p),'rev-parse','HEAD^1^{tree}'],text=True).strip()=='218710120102189f4e04880803dbd2a190ac0132'
           correction=subprocess.check_output(['git','-C',str(p),'diff','--name-status','HEAD^','HEAD'],text=True).splitlines()
-          assert correction==['M\t.github/workflows/nexora-design-beta-qa.yml']
+          assert sorted(correction)==sorted(['M\t.github/workflows/nexora-design-beta-qa.yml','M\tpackaging/design-beta-visual-smoke.mjs'])
           result=subprocess.check_output(['git','-C',str(p),'diff','--name-status','6c20c4705e29eea3f65a3b33e0e0785661d71b4b','HEAD'],text=True).splitlines()
           assert sorted(result)==sorted(['A\t.github/workflows/nexora-design-beta-qa.yml','A\tpackaging/design-beta-visual-smoke.mjs'])
           smoke_path='packaging/design-beta-visual-smoke.mjs'
-          assert subprocess.check_output(['git','-C',str(p),'rev-parse','HEAD:'+smoke_path],text=True).strip()=='42bd2b84b87592460d9e3ae49f19b6e7611a4008'
+          assert subprocess.check_output(['git','-C',str(p),'rev-parse','HEAD:'+smoke_path],text=True).strip()=='4a71f9273ce06df7efc7c56850e8859b756116a3'
           smoke=subprocess.check_output(['git','-C',str(p),'cat-file','blob','HEAD:'+smoke_path])
-          assert len(smoke)==13643 and hashlib.sha256(smoke).hexdigest()=='dee05f0d7d5132dada4c993f7515a81a608b240e5689ef1beba7c51e1b91bdac'
+          assert len(smoke)==15237 and hashlib.sha256(smoke).hexdigest()=='c905f90a7862b2e8fd9419a06333c4fcb26a7aef5dfbb5a7a75f43956502b4c2'
           prohibited=['NEXORA_GOOGLE_CLIENT_ID','NEXORA_GOOGLE_DESKTOP_SECRET','NEXORA_UPDATE_SIGNING_KEY','NEXORA_UPDATE_PUBLIC_KEY','NEXORA_VEXORA_PATH','NEXORA_VEXORA_SHA256','NEXORA_ALLOW_QA_ENDPOINT_OVERRIDE','GH_TOKEN','GITHUB_TOKEN']
           assert not any(os.environ.get(k) for k in prohibited)
           assert os.environ['NEXORA_CLOUD_ENDPOINT']==os.environ['NEXORA_AI_ENDPOINT']=='https://example.invalid/nexora-design-qa'
           q='qa-source'
           def git(*args):return subprocess.check_output(['git','-C',q,*args],text=True).strip()
-          assert git('rev-parse','HEAD')=='1313ace840a484a53d533a7ce74cab50295fbe98'
-          assert git('rev-parse','HEAD^{tree}')=='6c22917d335595f133b3c3367ca896176ff8538f'
-          assert git('rev-list','--parents','-n','1','HEAD')=='1313ace840a484a53d533a7ce74cab50295fbe98 adedb5ea04c4944816b8e7281b3688d5797b782f'
+          assert git('rev-parse','HEAD')=='410d649baf210889062dfd4564c572c26dacdba3'
+          assert git('rev-parse','HEAD^{tree}')=='3a565348f8f0d9e25b2c7a522cc293da75f2ad62'
+          assert git('rev-list','--parents','-n','1','HEAD')=='410d649baf210889062dfd4564c572c26dacdba3 1313ace840a484a53d533a7ce74cab50295fbe98'
+          assert git('rev-parse','HEAD^1^{tree}')=='6c22917d335595f133b3c3367ca896176ff8538f'
+          additional=['src/desktop/mod.rs', 'ui/src/ProfileCenter.svelte', 'ui/src/api.ts', 'ui/src/i18n.ts', 'ui/src/rose-sunset.css', 'ui/tests/about-site-smoke.mjs', 'ui/tests/rose-pages.test.mjs']
+          assert sorted(git('diff','--name-status','HEAD^','HEAD').splitlines())==sorted('M\t'+f for f in additional)
+          pins={'ui/src/rose-sunset.css': '1d0f149092d870c4223ee9c529c12403e0d4554c', 'ui/tests/rose-pages.test.mjs': 'ac2b8a0a21eac3f482acd647c3c77163a3368828', 'src/desktop/mod.rs': '782eccfd43de49783e8fb0b4fd4b25e93d420d48', 'ui/src/ProfileCenter.svelte': '09e21329c9ec2b1d1eb85fc69b3d17991a5ea31c', 'ui/src/api.ts': 'cb3777badde56656a64c039ad67c9dbe14a5fd7f', 'ui/src/i18n.ts': '5da91432059763b1be292d5e1813864d71f53f09', 'ui/tests/about-site-smoke.mjs': '1414393e06eac3aed42b4366d94a75ebb7ad35e3'}
+          assert all(git('rev-parse','HEAD:'+f)==sha for f,sha in pins.items())
           expected=['src/desktop/actions.rs','ui/src/App.svelte','ui/src/FinanceDashboard.svelte','ui/src/Operation.svelte','ui/src/Pages.svelte','ui/src/appearance.ts','ui/src/main.ts','ui/src/rose-sunset.css','ui/src/ui-text.ts','ui/tests/rose-dashboard.test.mjs','ui/tests/rose-operation.test.mjs','ui/tests/rose-pages.test.mjs','ui/tests/rose-sunset.test.mjs']
-          assert sorted(git('diff','--name-only','6699a99e25f2aacb98e293d3efe3298ba28c7ed4','HEAD').splitlines())==sorted(expected)
+          assert sorted(git('diff','--name-only','6699a99e25f2aacb98e293d3efe3298ba28c7ed4','HEAD').splitlines())==sorted(set(expected)|set(additional))
           assert not git('status','--porcelain','--untracked-files=no')
           # The invalid endpoint is nonempty, so build.rs cannot choose its production fallback.
           build=(pathlib.Path(q)/'build.rs').read_text(encoding='utf-8')
@@ -137,14 +142,14 @@ jobs:
           import hashlib, pathlib, subprocess
           # Materialize verified Git object bytes, not platform-translated checkout text.
           source='HEAD:packaging/design-beta-visual-smoke.mjs'
-          assert subprocess.check_output(['git','-C','controller-src','rev-parse',source],text=True).strip()=='42bd2b84b87592460d9e3ae49f19b6e7611a4008'
+          assert subprocess.check_output(['git','-C','controller-src','rev-parse',source],text=True).strip()=='4a71f9273ce06df7efc7c56850e8859b756116a3'
           data=subprocess.check_output(['git','-C','controller-src','cat-file','blob',source])
-          assert len(data)==13643 and hashlib.sha256(data).hexdigest()=='dee05f0d7d5132dada4c993f7515a81a608b240e5689ef1beba7c51e1b91bdac'
+          assert len(data)==15237 and hashlib.sha256(data).hexdigest()=='c905f90a7862b2e8fd9419a06333c4fcb26a7aef5dfbb5a7a75f43956502b4c2'
           target=pathlib.Path('qa-source/ui/tests/.design-beta-visual-smoke.mjs')
           with target.open('xb') as f:f.write(data)
           assert target.read_bytes()==data
           PYCODE
-          (cd qa-source && node ui/tests/.design-beta-visual-smoke.mjs)
+          (cd qa-source && node ui/tests/.design-beta-visual-smoke.mjs && node ui/tests/about-site-smoke.mjs)
           test -f "$proof/visual-proof.json"
           test -z "$(git -C qa-source status --porcelain --untracked-files=no)"
       - name: Fetch locked Windows Rust dependencies only
@@ -208,8 +213,8 @@ jobs:
           assert all(p.stat().st_size>0 and p.stat().st_size<=12*1024*1024 for p in proof.iterdir())
           q='qa-source'
           def git(*args):return subprocess.check_output(['git','-C',q,*args],text=True).strip()
-          assert git('rev-parse','HEAD')=='1313ace840a484a53d533a7ce74cab50295fbe98'
-          assert git('rev-parse','HEAD^{tree}')=='6c22917d335595f133b3c3367ca896176ff8538f'
+          assert git('rev-parse','HEAD')=='410d649baf210889062dfd4564c572c26dacdba3'
+          assert git('rev-parse','HEAD^{tree}')=='3a565348f8f0d9e25b2c7a522cc293da75f2ad62'
           assert not git('status','--porcelain','--untracked-files=no')
           (proof/'source-proof.json').write_text(json.dumps({'schema':1,'source':git('rev-parse','HEAD'),'tree':git('rev-parse','HEAD^{tree}'),'controller':os.environ['GITHUB_SHA'],'os':os.environ['RUNNER_OS'],'synthetic_only':True,'publication':False,'binary_uploaded':False,'files':{p.name:{'sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'bytes':p.stat().st_size} for p in sorted(proof.iterdir())}},indent=2))
           PY
