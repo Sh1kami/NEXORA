@@ -286,7 +286,7 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                     (value.is_empty()||value.len()==1&&value.as_bytes()[0].is_ascii_uppercase())&&
                     (value.is_empty()||["game_hotkey","ai_hotkey","ai_voice_hotkey"].into_iter().filter(|other|*other!=key).all(|other|setting(ledger,other).ok().flatten().as_deref().unwrap_or(if other=="game_hotkey"{"N"}else{""})!=value))
                 }
-                "ui_theme" => matches!(value, "violet" | "ocean" | "forest" | "ember" | "oled" | "graphite"),
+                "ui_theme" => matches!(value, "violet" | "ocean" | "forest" | "ember" | "oled" | "graphite" | "rose-sunset"),
                 "ui_background" => matches!(value, "gradient" | "solid"),
                 "ui_window_opacity" => value
                     .parse::<u8>()

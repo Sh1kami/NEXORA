@@ -38,6 +38,7 @@ export function startupBackdropStrength(options:Preferences){
 export const palettes = {
   violet: 'Графит и фиолетовый', ocean: 'Полночный океан',
   forest: 'Тёмный лес', ember: 'Медный закат',
+  'rose-sunset': 'Розовый закат',
   oled:'OLED · Чёрный', graphite:'Графитовый',
 };
 
