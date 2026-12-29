@@ -7,6 +7,9 @@ import {resolve,extname,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const native=await readFile(new URL('../../src/desktop/mod.rs',import.meta.url),'utf8');
 assert.match(native,/"website"\s*=>\s*"https:\/\/sh1kami\.github\.io\/NEXORA\/",/,'native opener uses exact HTTPS allowlist entry');
+assert.match(native,/"downloads"\s*=>\s*"https:\/\/sh1kami\.github\.io\/NEXORA\/#download",/);
+assert.match(native,/"issues"\s*=>\s*"https:\/\/github\.com\/Sh1kami\/NEXORA\/issues\/new",/);
+assert.match(native,/"suggestion"\s*=>\s*"https:\/\/github\.com\/Sh1kami\/NEXORA\/issues\/new\?title=Feature%20request%3A%20",/);
 const root=resolve(fileURLToPath(new URL('../dist/',import.meta.url)));
 const {chromium}=createRequire(new URL('../package.json',import.meta.url))('playwright-core');
 const mime={'.html':'text/html','.css':'text/css','.js':'application/javascript','.ttf':'font/ttf','.woff2':'font/woff2','.svg':'image/svg+xml','.png':'image/png'};
@@ -67,6 +70,13 @@ try{
     assert.equal(await page.evaluate(()=>window.fixture.opener.length),1,'no opener in simple mode until click');
     await button.click();
     assert.deepEqual(await page.evaluate(()=>window.fixture.opener),[{page:'website'},{page:'website'}]);
+    const links={ru:['Скачать NEXORA','GitHub · Поставить звезду','Сообщить об ошибке','Предложить улучшение','GitHub откроется в браузере.'],uk:['Завантажити NEXORA','GitHub · Поставити зірку','Повідомити про помилку','Запропонувати покращення','GitHub відкриється у браузері.'],en:['Download NEXORA','GitHub · Star the project','Report an issue','Suggest an improvement','GitHub opens in your browser.'],kk:['NEXORA жүктеу','GitHub · Жұлдызша қою','Қате туралы хабарлау','Жақсарту ұсыну','GitHub браузерде ашылады.']}[locale];
+    await page.getByText(links[4],{exact:false}).waitFor();
+    for(const [index,target] of ['downloads','project','issues','suggestion'].entries()){
+      await page.getByRole('button',{name:links[index],exact:true}).click();
+      assert.deepEqual(await page.evaluate(()=>window.fixture.opener.at(-1)),{page:target},'only fixed allowlist intent; no private data');
+    }
+    assert.equal(await page.evaluate(()=>window.fixture.opener.length),6,'one manual intent per click');
     await page.evaluate(()=>{window.fixture.fail=true});
     await button.click();
     await page.getByRole('alert').filter({hasText:'synthetic opener unavailable'}).waitFor();

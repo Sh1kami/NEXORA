@@ -346,6 +346,52 @@
   overflow-wrap: anywhere;
 }
 
+/* Stock rows share the same markup in the Warehouse and Resale views.
+   Preserve the dense desktop row but prevent action buttons from collapsing
+   the actual item name to a single glyph per line in narrower panels. */
+:root[data-theme="rose-sunset"] .workspace:is([data-page="stock"],[data-page="trade"]) .stock-gallery .stock-card .item-body {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:root[data-theme="rose-sunset"] .workspace[data-page="stock"] .stock-gallery.compact-stock .stock-card .item-body {
+  width: 100%;
+}
+:root[data-theme="rose-sunset"] :is(.workspace[data-page="stock"] .stock-gallery:not(.compact-stock),.workspace[data-page="trade"] .stock-gallery) .stock-card .row-actions {
+  flex: 0 1 48%;
+  min-width: 0;
+}
+:root[data-theme="rose-sunset"] :is(.workspace[data-page="stock"] .stock-gallery:not(.compact-stock),.workspace[data-page="trade"] .stock-gallery) .stock-card .item-body {
+  flex: 1 1 150px;
+}
+@media (max-width: 1100px) {
+  :root[data-theme="rose-sunset"] :is(.workspace[data-page="stock"] .stock-gallery:not(.compact-stock),.workspace[data-page="trade"] .stock-gallery) > .stock-card {
+    display: grid;
+    grid-template-columns: 72px minmax(0,1fr) minmax(0,max-content);
+    align-items: center;
+    gap: 8px 12px;
+  }
+  :root[data-theme="rose-sunset"] :is(.workspace[data-page="stock"] .stock-gallery:not(.compact-stock),.workspace[data-page="trade"] .stock-gallery) .stock-card .row-actions {
+    grid-column: 2/-1;
+    width: 100%;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  :root[data-theme="rose-sunset"] :is(.workspace[data-page="stock"] .stock-gallery:not(.compact-stock),.workspace[data-page="trade"] .stock-gallery) .stock-card > .pill {
+    justify-self: start;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+@media (max-width: 520px) {
+  :root[data-theme="rose-sunset"] :is(.workspace[data-page="stock"] .stock-gallery:not(.compact-stock),.workspace[data-page="trade"] .stock-gallery) > .stock-card {
+    grid-template-columns: 56px minmax(0,1fr);
+  }
+  :root[data-theme="rose-sunset"] :is(.workspace[data-page="stock"] .stock-gallery:not(.compact-stock),.workspace[data-page="trade"] .stock-gallery) .stock-card > .thumb { width: 56px; }
+  :root[data-theme="rose-sunset"] :is(.workspace[data-page="stock"] .stock-gallery:not(.compact-stock),.workspace[data-page="trade"] .stock-gallery) .stock-card > .pill { grid-column: 2/-1; }
+  :root[data-theme="rose-sunset"] :is(.workspace[data-page="stock"] .stock-gallery:not(.compact-stock),.workspace[data-page="trade"] .stock-gallery) .stock-card .row-actions { grid-column: 1/-1; }
+}
+
 /* Trade and analytics retain the exact existing metric expressions.
    Farm summary uses the actual active session's time/net/hour, no timer. */
 :root[data-theme="rose-sunset"] .workspace:is([data-page="trade"],[data-page="analytics"]) .metrics > div {

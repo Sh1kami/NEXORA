@@ -56,6 +56,7 @@ pub fn project_link(page: &str, job: Option<String>) -> Result<()> {
     }
     let link = match page {
         "website" => "https://sh1kami.github.io/NEXORA/",
+        "downloads" => "https://sh1kami.github.io/NEXORA/#download",
         "project" => "https://github.com/Sh1kami/NEXORA",
         "developer" => "https://github.com/Sh1kami",
         "changes" => "https://github.com/Sh1kami/NEXORA/releases",

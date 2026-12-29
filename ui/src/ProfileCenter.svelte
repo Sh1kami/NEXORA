@@ -93,13 +93,15 @@
     {/if}
     <div class="actions">
       <button class="primary" onclick={()=>api.projectLink('website').catch(cause=>error=message(cause))}><Globe2 size={16}/> {t('officialWebsite')}</button>
-      <button class="secondary" onclick={()=>api.projectLink('project').catch(cause=>error=message(cause))}><Github size={16}/> GitHub</button>
+      <button class="secondary" onclick={()=>api.projectLink('project').catch(cause=>error=message(cause))}><Github size={16}/> {t('projectStar')}</button>
+      <button class="secondary" onclick={()=>api.projectLink('downloads').catch(cause=>error=message(cause))}>{t('appDownloads')}</button>
       <button class="secondary" onclick={()=>api.projectLink('developer').catch(cause=>error=message(cause))}>Shikami</button>
       <button class="secondary" onclick={()=>api.projectLink('changes').catch(cause=>error=message(cause))}>{t('appChanges')}</button>
       <button class="secondary" onclick={()=>api.projectLink('issues').catch(cause=>error=message(cause))}>{t('reportIssue')}</button>
       <button class="secondary" onclick={()=>api.projectLink('suggestion').catch(cause=>error=message(cause))}>{t('suggestFeature')}</button>
       <button class="secondary" disabled={busy} onclick={checkUpdate}>{t(busy?'loading':'checkUpdate')}</button>
     </div>
+    <p class="muted">{t('feedbackPrivacy')}</p>
     {#if updateResult}<p role="status">{updateResult.message??messages[updateResult.status]} {updateResult.latest_version??''}</p>{/if}
   </section>
 {:else}

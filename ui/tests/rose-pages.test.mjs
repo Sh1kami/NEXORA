@@ -23,3 +23,10 @@ test('Farm, finance and ranked directory keep original state and privacy',()=>{
   assert.match(p,/\{#if !w\.cloudActive\}\{@render empty\(Target,t\('cloudRequired'\)/);
   assert.doesNotMatch(css,/@keyframes|url\(|animation:/i);
 });
+
+test('Narrow dense stock and resale rows reserve a readable title track; actions wrap independently',()=>{
+  assert.match(css,/grid-template-columns: 72px minmax\(0,1fr\) minmax\(0,max-content\)/);
+  assert.match(css,/grid-template-columns: 56px minmax\(0,1fr\)/);
+  assert.match(css,/grid-column: 2\/-1;\n    width: 100%;\n    justify-content: flex-start;/);
+  assert.match(css,/stock-gallery:not\(\.compact-stock\),\.workspace\[data-page="trade"\] \.stock-gallery/);
+});
