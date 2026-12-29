@@ -9,7 +9,7 @@ export const supportApi = 'https://nexora-ai.nexora-shikami.workers.dev/supporte
 
 export type Release = {
   tag_name: string; prerelease: boolean; draft: boolean; html_url: string;
-  assets: {name: string; browser_download_url: string; download_count?: number}[];
+  assets: {name: string; browser_download_url: string; download_count?: number; size?:number}[];
 };
 export type CloudStats = {registered:number;online:number;checked:number;window_seconds:number};
 export type SupportEntry = {name:string|null;amount:number|null;status?:string|null;founding?:boolean;anonymous:boolean};
@@ -34,7 +34,7 @@ function parseRelease(value: unknown): Release|null {
       || !Array.isArray(value.assets)) return null;
   const assets = value.assets.flatMap((file: unknown) => {
     if (!isObject(file) || typeof file.name !== 'string' || !isGithubReleaseUrl(file.browser_download_url)) return [];
-    return [{name:file.name,browser_download_url:file.browser_download_url,download_count:isCount(file.download_count)?file.download_count:undefined}];
+    return [{name:file.name,browser_download_url:file.browser_download_url,download_count:isCount(file.download_count)?file.download_count:undefined,size:isCount(file.size)?file.size:undefined}];
   });
   return {tag_name:value.tag_name,prerelease:value.prerelease,draft:false,html_url:value.html_url,assets};
 }

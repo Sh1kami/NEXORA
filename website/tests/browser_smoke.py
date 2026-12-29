@@ -80,26 +80,36 @@ def check_loaded(browser):
         expect(page.locator(".metrics-panel .metric strong").nth(2)).to_have_text("0")
         expect(page.locator(".metrics-panel")).to_contain_text("Онлайн за 5 мин.")
         assert page.locator(".lg-host").count() == 0, "Reduced-motion browser should not instantiate optical effect"
-        expect(page.locator("html")).to_have_attribute("data-motion","still")
-        assert page.locator('[data-reveal-state="waiting"]').count()==0
+        assert page.locator("html").evaluate("(node)=>getComputedStyle(node).animationName")== "none"
+        assert page.locator(".hero-primary").evaluate("(node)=>getComputedStyle(node).transitionDuration")== "0s"
+        assert page.locator(".brand-mark").first.get_attribute("src")=="/NEXORA/nexora-mark.svg"
         assert page.locator("html").evaluate("(node)=>getComputedStyle(node).scrollBehavior")=="auto"
         # Gallery mouse, keyboard and zoom interaction.
         page.get_by_role("navigation", name="Разделы сайта").get_by_role("link", name="Возможности").click()
-        tab = page.get_by_role("tab", name="Сегодня")
+        tab = page.get_by_role("tab", name="Финансы", exact=True)
         expect(tab).to_have_attribute("aria-selected", "true")
         tab.focus()
         tab.press("ArrowRight")
-        expect(page.get_by_role("tab", name="Финансы")).to_have_attribute("aria-selected", "true")
-        page.get_by_role("tab", name="Финансы").press("End")
-        expect(page.get_by_role("tab", name="Мини-меню")).to_have_attribute("aria-selected", "true")
-        page.get_by_role("button", name="Увеличить снимок: Мини-меню").click()
+        expect(page.get_by_role("tab", name="Фарм", exact=True)).to_have_attribute("aria-selected", "true")
+        page.get_by_role("tab", name="Фарм", exact=True).press("End")
+        expect(page.get_by_role("tab", name="Цели", exact=True)).to_have_attribute("aria-selected", "true")
+        page.get_by_role("button", name="Увеличить снимок: Цели").click()
         expect(page.get_by_role("dialog")).to_be_visible()
-        expect(page.get_by_role("img", name="Увеличенный снимок — Мини-меню")).to_be_visible()
+        expect(page.get_by_role("img", name="Увеличенный снимок — Цели")).to_be_visible()
         page.keyboard.press("Escape")
         expect(page.get_by_role("dialog")).not_to_be_visible()
-        expect(page.get_by_role("button", name="Увеличить снимок: Мини-меню")).to_be_focused()
-        page.get_by_role("tab", name="Цели").click()
+        expect(page.get_by_role("button", name="Увеличить снимок: Цели")).to_be_focused()
         expect(page.get_by_role("heading", name="От желания к покупке.")).to_be_visible()
+        expect(page.locator(".stage-evidence")).to_contain_text("не RC5")
+        expect(page.locator(".evidence-caption")).to_contain_text("не RC5")
+        for name,image in (("Финансы","overview"),("Фарм","farm"),("Перекуп","resale"),("Цели","goals")):
+            page.get_by_role("tab",name=name,exact=True).click()
+            img=page.locator("#demo-panel img")
+            expect(img).to_have_attribute("src",f"/NEXORA/screens/next-{image}.webp")
+            expect(img).to_be_visible()
+            img.evaluate("(node)=>node.decode()")
+            assert img.evaluate("(node)=>node.naturalWidth")==1280
+        assert page.locator('img[src*="/screens/dashboard.webp"], img[src*="/screens/simple.webp"]').count()==0
         # Actual URLs from the release API, without visiting/downloading external files.
         panel = page.locator("#download")
         expect(panel.get_by_role("button", name="Стабильная", exact=True)).to_have_attribute("aria-pressed","false")
@@ -160,7 +170,7 @@ def check_loaded(browser):
         expect(page.locator('a[href*="/releases/tag/v0."]')).to_have_count(0)
         expect(page.locator(".ecosystem-copy")).to_contain_text("актуальные объявления не подключены")
         # Mobile menu / controls and no whole-document horizontal clipping.
-        for width in (320, 430, 768):
+        for width in (320, 360, 430, 768, 1440, 1920):
             page.set_viewport_size({"width": width, "height": 900})
             assert page.locator("body").evaluate("(body)=>body.scrollWidth<=innerWidth+1"), f"{width}px: page overflows"
         page.set_viewport_size({"width": 430, "height": 932})
@@ -274,11 +284,48 @@ def check_unavailable(browser):
         expect(page.locator('a[href*="/releases/download/"],a[href*="/releases/latest/download/"]')).to_have_count(0)
         expect(page.locator("section.supporters-section")).to_have_count(0)
         expect(page.locator("#faq a[href$='/issues']")).to_have_attribute("href","https://github.com/Sh1kami/NEXORA/issues")
-        assert page.locator(".lg-host").count() <= 1, "At most one optical surface at once"
+        assert page.locator(".lg-host").count() == 0, "No optical WebGL surface in editorial landing"
         assert not errors,errors
         print("PASS: unavailable GitHub/cloud fallback; donation UI absent; no fake data or JS errors", flush=True)
     finally:
         context.close()
+
+
+def check_layout_matrix(browser):
+    """Real responsive render of local built website with synthetic service responses."""
+    evidence=os.environ.get("NEXORA_SITE_EVIDENCE_DIR")
+    for locale,heading in (("ru-RU","От рейса до мечты."),("uk-UA","Від рейсу до мрії."),("en-US","From a trip to a dream.")):
+        for width,height in ((360,640),(430,800),(768,900),(1440,960),(1920,1080)):
+            context=browser.new_context(viewport={"width":width,"height":height},locale=locale,reduced_motion="reduce")
+            install_test_routes(context)
+            try:
+                page=context.new_page()
+                failures,errors=[],[]
+                page.on("pageerror",lambda error:errors.append(str(error)))
+                page.on("response",lambda response:failures.append(response.url) if response.status>=400 and response.url.startswith(BASE) else None)
+                page.goto(BASE,wait_until="networkidle")
+                expect(page.get_by_role("heading",name=heading)).to_be_visible()
+                expect(page.locator(".hero-primary")).to_have_attribute("href","#download")
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1"), (locale,width,"overflow")
+                assert page.locator(".hero-primary").evaluate("(node)=>node.getBoundingClientRect().bottom")<=height, (locale,width,"primary action below fold")
+                art=page.locator(".hero-scene img")
+                art.evaluate("(node)=>node.decode()")
+                assert art.evaluate("(node)=>node.naturalWidth")==1280
+                page.locator("#demo").scroll_into_view_if_needed()
+                img=page.locator("#demo-panel img")
+                img.evaluate("(node)=>node.decode()")
+                assert img.evaluate("(node)=>node.naturalWidth")==1280
+                page.evaluate("scrollTo(0,0)")
+                assert not errors,errors
+                assert not failures,failures
+                if evidence:
+                    target=Path(evidence)
+                    target.mkdir(parents=True,exist_ok=True)
+                    page.screenshot(path=target/f"{locale}-{width}x{height}-hero.png",animations="disabled")
+                    page.screenshot(path=target/f"{locale}-{width}x{height}-full.png",full_page=True,animations="disabled")
+                print("PASS layout",locale,width,height,flush=True)
+            finally:
+                context.close()
 
 
 def main():
@@ -305,6 +352,7 @@ def main():
                 check_first_stable(browser)
                 check_preview_preferred(browser)
                 check_no_eligible_release(browser)
+                check_layout_matrix(browser)
             finally:
                 browser.close()
     finally:
