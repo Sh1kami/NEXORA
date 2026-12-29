@@ -56,8 +56,8 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           if ($env:APPROVED_CONTROLLER_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:APPROVED_CONTROLLER_SHA -cne $env:GITHUB_SHA -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Controller SHA differs' }
-          if ((git rev-list --parents -n 1 HEAD).Trim() -cne "$env:GITHUB_SHA 0db0f37d17ca5113ca71ab5d4a082bffbf7965e9" -or (git status --porcelain --untracked-files=all)) { throw 'Controller parent or checkout differs' }
-          $expected=@("A`t.github/workflows/rc5-bound-recovery-source-check.yml","A`tpackaging/rc5-bound-recovery-source.patch")
+          if ((git rev-list --parents -n 1 HEAD).Trim() -cne "$env:GITHUB_SHA 1e9dc2781b22a028a666a7f906f91b10a8aeb824" -or (git rev-parse 'HEAD^1^{tree}').Trim() -cne 'fffa9b2d4595b1c94aaf59ff01cec3f966759313' -or (git status --porcelain --untracked-files=all)) { throw 'Controller parent or checkout differs' }
+          $expected=@("M`t.github/workflows/rc5-bound-recovery-source-check.yml")
           $actual=@(git diff --name-status HEAD^ HEAD)
           if ($LASTEXITCODE -or $actual.Count -ne $expected.Count -or (Compare-Object $expected $actual)) { throw 'Controller file scope differs' }
           if ((Get-FileHash -LiteralPath packaging/rc5-bound-recovery-source.patch -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'ba1b927fbdbe65d5a73482d41cbc8ad4febd3f592fa8054adbd8f06aa0e8531d') { throw 'Patch hash differs' }
@@ -102,7 +102,9 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
-          node --test cloud/test/api.test.cjs cloud/test/compatibility.test.cjs
+          npm --prefix cloud ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm --prefix cloud test
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm --prefix ui ci --no-audit --no-fund
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
