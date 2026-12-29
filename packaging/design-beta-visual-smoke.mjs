@@ -114,7 +114,7 @@ async function cancel(page){await dialog(page).getByRole('button',{name:'Отм�
 
 
 const goals=[{id:'goal-qa-car',name:'Автомобиль QA',price:'100000',main:true,archived:false,completed:false,description:'Синтетическая цель',category:'Транспорт',priority:1,desired_date:null,is_public:false,public_photo:false,forecast:null},{id:'goal-qa-home',name:'Дом QA',price:'50000',main:false,archived:false,completed:false,description:'Синтетическая цель',category:'Недвижимость',priority:2,desired_date:null,is_public:false,public_photo:false,forecast:null}];
-assert.match('410d649baf210889062dfd4564c572c26dacdba3',/^[0-9a-f]{40}$/,'Exact integrated product commit required');
+assert.match('abb0dbcd95b3314b97d8d09cdbeb7d12cf12bd3f',/^[0-9a-f]{40}$/,'Exact integrated product commit required');
 const stocks=(count)=>Array.from({length:count},(_,i)=>({id:'stock-qa-'+i,name:'Товар QA '+(i+1),units:i+1,cost:String((i+1)*1000)}));
 const prefs={ui_theme:'rose-sunset',ui_window_opacity:'85',ui_backdrop_strength:'15',ui_fx_enabled:'0',ui_reduced_motion:'1',ui_effects:'balanced'};
 const browserErrors=[];
@@ -195,6 +195,6 @@ try{
   await sample(1280,720,4);
   await sample(800,600,13);
   assert.deepEqual(browserErrors,[]);
-  await (await import('node:fs/promises')).writeFile(join(out,'visual-proof.json'),JSON.stringify({schema:1,source:'410d649baf210889062dfd4564c572c26dacdba3',screenshots:'synthetic fixture only',results,browserErrors},null,2));
+  await (await import('node:fs/promises')).writeFile(join(out,'visual-proof.json'),JSON.stringify({schema:1,source:'abb0dbcd95b3314b97d8d09cdbeb7d12cf12bd3f',screenshots:'synthetic fixture only',results,browserErrors},null,2));
   console.log('PASS isolated synthetic design smoke',JSON.stringify(results));
 }finally{await browser?.close();app.close();}
