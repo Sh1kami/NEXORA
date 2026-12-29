@@ -107,12 +107,18 @@
 
 <div class="finance-dashboard">
   <header class="dashboard-heading finance-heading">
-    <div><h1>{t("Финансовый центр")}</h1><p class="muted">{w.server} · {w.nickname || t('Твой профиль')}</p></div>
+    <div class="finance-heading-copy"><h1>{t("Финансовый центр")}</h1><p class="muted">{w.server} · {w.nickname || t('Твой профиль')}</p>
+      <div class="rose-hero-balance">
+        <span>{t("Общий баланс")}</span>
+        <strong>{money(w.available)}</strong>
+        <small>{f('balanceSource')}</small>
+      </div>
+    </div>
     <QuickActions {w} {open} {locale}/>
   </header>
 
   <dl class="glass finance-metrics" aria-label={t("Финансовые показатели")}>
-    <div><dt>{t("Общий баланс")}</dt><dd>{money(w.available)}</dd><small class="muted metric-context">{f('balanceSource')}</small></div>
+    <div class="finance-balance-metric"><dt>{t("Общий баланс")}</dt><dd>{money(w.available)}</dd><small class="muted metric-context">{f('balanceSource')}</small></div>
     <div title={t("Проводки дохода за выбранный период")}><dt>{t("Доходы за период")}</dt><dd class="positive">{money(totals.income)}</dd>{@render delta(totals.income,previous?.income)}</div>
     <div title={t("Обычные расходы и покупки целей. Расходы сделок учтены в их результате.")}><dt>{t("Расходы за период")}</dt><dd>{money(totals.expense)}</dd>{@render delta(totals.expense,previous?.expense,true)}</div>
     <div title={t("Доходы минус расходы, плюс проценты и чистый результат перекупа")}><dt>{t("Чистая прибыль")}</dt><dd class:positive={totals.profit > 0n} class:negative={totals.profit < 0n}>{signed(totals.profit)}</dd>{@render delta(totals.profit,previous?.profit)}</div>
