@@ -1,0 +1,207 @@
+# INACTIVE PROPOSAL — do not commit/dispatch before exact owner scope review.
+name: NEXORA design beta isolated source and visual QA
+on:
+  workflow_dispatch:
+    inputs:
+      approved_controller_sha:
+        description: Exact reviewed main controller commit
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: nexora-design-beta-qa-1313ace
+  cancel-in-progress: false
+env:
+  APPROVED_CONTROLLER_SHA: ${{ inputs.approved_controller_sha }}
+  NEXORA_GOOGLE_CLIENT_ID: ''
+  NEXORA_GOOGLE_DESKTOP_SECRET: ''
+  NEXORA_UPDATE_SIGNING_KEY: ''
+  NEXORA_UPDATE_PUBLIC_KEY: ''
+  NEXORA_VEXORA_PATH: ''
+  NEXORA_VEXORA_SHA256: ''
+  NEXORA_ALLOW_QA_ENDPOINT_OVERRIDE: ''
+  NEXORA_CLOUD_ENDPOINT: 'https://example.invalid/nexora-design-qa'
+  NEXORA_AI_ENDPOINT: 'https://example.invalid/nexora-design-qa'
+  GH_TOKEN: ''
+  GITHUB_TOKEN: ''
+  CARGO_TERM_COLOR: never
+  PYTHONOPTIMIZE: '0'
+jobs:
+  isolated-qa:
+    if: ${{ github.repository == 'Sh1kami/NEXORA' && github.repository_id == '1493284579' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && inputs.approved_controller_sha == github.sha }}
+    environment: rc2-oauth-build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout exact reviewed controller
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: controller-src
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout exact design candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: '1313ace840a484a53d533a7ce74cab50295fbe98'
+          path: qa-source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+      - name: Verify immutable scope, sources and credential-free configuration
+        run: |
+          set -euo pipefail
+          test "$APPROVED_CONTROLLER_SHA" = "$GITHUB_SHA"
+          test "$(git -C controller-src rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C controller-src rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA 6c20c4705e29eea3f65a3b33e0e0785661d71b4b"
+          python -I -B - <<'PY'
+          import hashlib, pathlib, subprocess, os
+          p=pathlib.Path('controller-src')
+          result=subprocess.check_output(['git','-C',str(p),'diff','--name-status','6c20c4705e29eea3f65a3b33e0e0785661d71b4b','HEAD'],text=True).splitlines()
+          assert sorted(result)==sorted(['A\t.github/workflows/nexora-design-beta-qa.yml','A\tpackaging/design-beta-visual-smoke.mjs'])
+          smoke=p/'packaging/design-beta-visual-smoke.mjs'
+          assert hashlib.sha256(smoke.read_bytes()).hexdigest()=='dee05f0d7d5132dada4c993f7515a81a608b240e5689ef1beba7c51e1b91bdac'
+          prohibited=['NEXORA_GOOGLE_CLIENT_ID','NEXORA_GOOGLE_DESKTOP_SECRET','NEXORA_UPDATE_SIGNING_KEY','NEXORA_UPDATE_PUBLIC_KEY','NEXORA_VEXORA_PATH','NEXORA_VEXORA_SHA256','NEXORA_ALLOW_QA_ENDPOINT_OVERRIDE','GH_TOKEN','GITHUB_TOKEN']
+          assert not any(os.environ.get(k) for k in prohibited)
+          assert os.environ['NEXORA_CLOUD_ENDPOINT']==os.environ['NEXORA_AI_ENDPOINT']=='https://example.invalid/nexora-design-qa'
+          q='qa-source'
+          def git(*args):return subprocess.check_output(['git','-C',q,*args],text=True).strip()
+          assert git('rev-parse','HEAD')=='1313ace840a484a53d533a7ce74cab50295fbe98'
+          assert git('rev-parse','HEAD^{tree}')=='6c22917d335595f133b3c3367ca896176ff8538f'
+          assert git('rev-list','--parents','-n','1','HEAD')=='1313ace840a484a53d533a7ce74cab50295fbe98 adedb5ea04c4944816b8e7281b3688d5797b782f'
+          expected=['src/desktop/actions.rs','ui/src/App.svelte','ui/src/FinanceDashboard.svelte','ui/src/Operation.svelte','ui/src/Pages.svelte','ui/src/appearance.ts','ui/src/main.ts','ui/src/rose-sunset.css','ui/src/ui-text.ts','ui/tests/rose-dashboard.test.mjs','ui/tests/rose-operation.test.mjs','ui/tests/rose-pages.test.mjs','ui/tests/rose-sunset.test.mjs']
+          assert sorted(git('diff','--name-only','6699a99e25f2aacb98e293d3efe3298ba28c7ed4','HEAD').splitlines())==sorted(expected)
+          assert not git('status','--porcelain','--untracked-files=no')
+          # The invalid endpoint is nonempty, so build.rs cannot choose its production fallback.
+          build=(pathlib.Path(q)/'build.rs').read_text(encoding='utf-8')
+          assert 'NEXORA_CLOUD_ENDPOINT' in build and 'NEXORA_AI_ENDPOINT' in build
+          assert 'value.trim().is_empty()' in build
+          print('Exact source and controller scope verified; no product credentials configured.')
+          PY
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Locked frontend check, unit tests and build
+        working-directory: qa-source
+        run: |
+          set -euo pipefail
+          npm --prefix ui ci --no-audit --no-fund
+          npm --prefix ui run check
+          python -I -B - <<'PY'
+          from pathlib import Path
+          expected=['cloud-session.test.mjs','friendly-actions.test.mjs','identity-cosmetics.test.mjs','manual-sync.test.mjs','service-monitor.test.mjs','rose-dashboard.test.mjs','rose-operation.test.mjs','rose-pages.test.mjs','rose-sunset.test.mjs']
+          assert sorted(p.name for p in Path('ui/tests').glob('*.test.mjs'))==sorted(expected)
+          PY
+          node --experimental-strip-types --test ui/tests/*.test.mjs
+          npm --prefix ui run build
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Real built UI, local synthetic transport and visual proof
+        run: |
+          set -euo pipefail
+          temp_root="$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = Windows ]; then temp_root="$(cygpath -u "$RUNNER_TEMP")"; fi
+          proof="$temp_root/nexora-design-qa-evidence"
+          test ! -e "$proof"
+          mkdir "$proof"
+          if [ "$RUNNER_OS" = Windows ]; then
+            browser=''
+            for p in '/c/Program Files/Google/Chrome/Application/chrome.exe' '/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'; do
+              if [ -f "$p" ]; then browser="$(cygpath -w "$p")"; break; fi
+            done
+            test -n "$browser"
+            export NEXORA_NAV_QA_OUTPUT="$(cygpath -w "$proof")"
+          else
+            browser="$(command -v google-chrome || command -v chromium)"
+            test -x "$browser"
+            export NEXORA_NAV_QA_OUTPUT="$proof"
+          fi
+          export NEXORA_CHROMIUM_EXECUTABLE="$browser"
+          # The copied test is an independently pinned controller artifact, not a tracked product edit.
+          test ! -e qa-source/ui/tests/.design-beta-visual-smoke.mjs
+          cp controller-src/packaging/design-beta-visual-smoke.mjs qa-source/ui/tests/.design-beta-visual-smoke.mjs
+          (cd qa-source && node ui/tests/.design-beta-visual-smoke.mjs)
+          test -f "$proof/visual-proof.json"
+          test -z "$(git -C qa-source status --porcelain --untracked-files=no)"
+      - name: Fetch locked Windows Rust dependencies only
+        if: runner.os == 'Windows'
+        working-directory: qa-source
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.101.0 --profile minimal --target x86_64-pc-windows-msvc
+          export RUSTUP_TOOLCHAIN=1.101.0
+          rustc --version | grep '^rustc 1\.101\.0 '
+          rustc -vV | grep '^host: x86_64-pc-windows-msvc$'
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Compile and test offline Windows source, no binary upload or launch
+        if: runner.os == 'Windows'
+        working-directory: qa-source
+        run: |
+          set -euo pipefail
+          export RUSTUP_TOOLCHAIN=1.101.0 CARGO_NET_OFFLINE=true
+          unset NEXORA_LEGAL_CORPUS ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          export HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 ALL_PROXY=http://127.0.0.1:1 NO_PROXY=localhost,127.0.0.1
+          test "$NEXORA_CLOUD_ENDPOINT" = 'https://example.invalid/nexora-design-qa'
+          test "$NEXORA_AI_ENDPOINT" = "$NEXORA_CLOUD_ENDPOINT"
+          cargo build --locked --offline --target x86_64-pc-windows-msvc --features custom-protocol --bin nexora
+          cargo test --locked --offline --target x86_64-pc-windows-msvc --all-targets
+          python -I -B - <<'PY'
+          from pathlib import Path
+          import re,hashlib,json,os
+          forbidden=['NEXORA_GOOGLE_CLIENT_ID','NEXORA_GOOGLE_DESKTOP_SECRET','NEXORA_UPDATE_SIGNING_KEY','NEXORA_UPDATE_PUBLIC_KEY','NEXORA_VEXORA_PATH','NEXORA_VEXORA_SHA256','NEXORA_ALLOW_QA_ENDPOINT_OVERRIDE','GH_TOKEN','GITHUB_TOKEN']
+          assert not any(os.environ.get(k) for k in forbidden)
+          path=Path('target/x86_64-pc-windows-msvc/debug/nexora.exe')
+          assert path.is_file()
+          binary=path.read_bytes()
+          assert binary[:2]==b'MZ'
+          invalid=os.environ['NEXORA_CLOUD_ENDPOINT'].encode()
+          assert invalid in binary, 'Missing compile-time non-production witness'
+          production_cloud=Path('cloud/endpoint.txt').read_text().strip().encode()
+          assert production_cloud and production_cloud!=invalid
+          assert production_cloud not in binary,'Production cloud endpoint embedded'
+          production_ai=re.search(r'cargo:rustc-env=NEXORA_AI_ENDPOINT=([^"]+)',Path('build.rs').read_text())
+          assert production_ai, 'Missing known fallback witness source'
+          assert production_ai.group(1).encode() not in binary,'Production AI endpoint embedded'
+          assert not re.search(rb'[0-9]{6,}-[a-zA-Z0-9_-]{12,}\.apps\.googleusercontent\.com',binary),'OAuth client literal detected'
+          evidence=Path(os.environ['RUNNER_TEMP'])/'nexora-design-qa-evidence'
+          (evidence/'windows-compile-proof.json').write_text(json.dumps({'schema':1,'compiled':True,'binary_uploaded':False,'binary_launched':False,'sha256':hashlib.sha256(binary).hexdigest(),'bytes':len(binary),'invalid_endpoint_witness':True,'production_endpoint_absent':True,'oauth_env_absent':True,'signing_env_absent':True,'same_source':True},indent=2))
+          PY
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Allowlist source and synthetic visual evidence only
+        run: |
+          set -euo pipefail
+          python -I -B - <<'PY'
+          from pathlib import Path
+          import os,json,hashlib,subprocess
+          proof=Path(os.environ['RUNNER_TEMP'])/'nexora-design-qa-evidence'
+          names={f'{screen}-{width}.png' for screen in ('overview','operation','farm','resale','stock','goals','ranking','settings') for width in (1280,800)}
+          names.add('visual-proof.json')
+          if os.environ['RUNNER_OS']=='Windows':names.add('windows-compile-proof.json')
+          actual={p.name for p in proof.iterdir()}
+          assert actual==names, 'Unexpected artifact file set'
+          assert all(p.is_file() and not p.is_symlink() for p in proof.iterdir())
+          assert all(p.stat().st_size>0 and p.stat().st_size<=12*1024*1024 for p in proof.iterdir())
+          q='qa-source'
+          def git(*args):return subprocess.check_output(['git','-C',q,*args],text=True).strip()
+          assert git('rev-parse','HEAD')=='1313ace840a484a53d533a7ce74cab50295fbe98'
+          assert git('rev-parse','HEAD^{tree}')=='6c22917d335595f133b3c3367ca896176ff8538f'
+          assert not git('status','--porcelain','--untracked-files=no')
+          (proof/'source-proof.json').write_text(json.dumps({'schema':1,'source':git('rev-parse','HEAD'),'tree':git('rev-parse','HEAD^{tree}'),'controller':os.environ['GITHUB_SHA'],'os':os.environ['RUNNER_OS'],'synthetic_only':True,'publication':False,'binary_uploaded':False,'files':{p.name:{'sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'bytes':p.stat().st_size} for p in sorted(proof.iterdir())}},indent=2))
+          PY
+      - name: Public repository — non-sensitive synthetic proof only, no binary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nexora-design-beta-source-and-visual-proof-${{ runner.os }}
+          path: ${{ runner.temp }}/nexora-design-qa-evidence/
+          if-no-files-found: error
+          retention-days: 1
