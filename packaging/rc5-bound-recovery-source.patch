@@ -1,0 +1,670 @@
+diff --git a/cloud/Code.gs b/cloud/Code.gs
+index db0200f6e914b4c8049eb645c92173bf43c14f68..895951bdd602ae822ba9cbdeb5dc2e76db598660 100644
+--- a/cloud/Code.gs
++++ b/cloud/Code.gs
+@@ -126,6 +126,7 @@
+     }
+     if(request.action==='ai_grant')return response_(issueAiGrant_(request));
+     if(request.action==='google_profile_status')return response_(googleProfileStatus_(request));
++    if(request.action==='google_bound_key_begin'||request.action==='google_bound_key_finish')return response_(googleBoundKeyRecovery_(request));
+     if(request.action==='admin_panel_status'||request.action==='admin_panel_session')
+       return response_(adminPanelRequest_(request));
+     if(request.action==='identity_style_get'||request.action==='identity_style_set')
+@@ -202,6 +203,79 @@
+   }finally{lock.releaseLock();}
+ }
+ 
++// Populated-device recovery is a separate owner-authorized protocol.
++// It cannot use the legacy subject-only key-rotation route. No owner lookup
++// result, prior key hash or Google subject leaves this route.
++function googleBoundKeyRecovery_(request) {
++  const begin=request.action==='google_bound_key_begin';
++  const deny=()=>({ok:false,error:'unauthorized'});
++  if(request.confirmed!==true||!UUID.test(request.owner||'')||
++    typeof request.secret!=='string'||!SECRET.test(request.secret)||
++    (!begin&&!UUID.test(request.challenge||'')))return deny();
++  const properties=PropertiesService.getScriptProperties();
++  const enabled=()=>properties.getProperty('NEXORA_BOUND_KEY_RECOVERY_ENABLED')==='1';
++  if(!enabled())return deny();
++  const database=properties.getProperty('DATABASE_ID');
++  if(!database)return {ok:false,error:'not_initialized'};
++  const lock=LockService.getScriptLock();
++  if(!lock.tryLock(5000))return {ok:false,error:'busy'};
++  try {
++    if(!enabled()||!permit_('google-bound-key-recovery',60))return {ok:false,error:'quota'};
++  }finally{lock.releaseLock();}
++  // Bypass the identity cache, not the actual provider verifier. Like normal
++  // recovery, require a server-verified Google token, not an owner UUID alone.
++  let identity;
++  try{identity=googleIdentityProof_(request.google_token,false);}catch(_){return {ok:false,error:'temporarily_unavailable'};}
++  if(!identity)return deny();
++  if(!lock.tryLock(5000))return {ok:false,error:'busy'};
++  try{
++    const now=Math.floor(Date.now()/1000);
++    if(!enabled()||properties.getProperty('DATABASE_ID')!==database||identity.expires<=now)return deny();
++    const users=SpreadsheetApp.openById(database).getSheetByName('Users');
++    const all=staticUsersRows_(users);
++    const owners=all.map((row,index)=>({row,index})).filter(item=>item.row[3]===request.owner);
++    const linked=all.filter(row=>row[5]===identity.subject);
++    // No linking or migration here: prove unique exact existing owner and
++    // previously linked Google identity before any credential mutation.
++    if(owners.length!==1||linked.length!==1||linked[0][3]!==request.owner||
++      !SECRET.test(owners[0].row[5]||'')||owners[0].row[5]!==identity.subject)return deny();
++    if(!permit_('google-bound-key-recovery:'+request.owner,12))return {ok:false,error:'quota'};
++    const {row,index}=owners[0],wanted='sha256:'+digest_(request.secret);
++    if(typeof row[4]!=='string'||!/^sha256:[a-f0-9]{64}$/.test(row[4]))return deny();
++    const cache=CacheService.getScriptCache();
++    if(begin){
++      const challenge=Utilities.getUuid(),expires=Math.min(now+120,identity.expires);
++      if(expires<=now)return deny();
++      const record={database,owner:request.owner,subject:identity.subject,expected:row[4],wanted,expires,used:false};
++      const key='google-bound-key:'+challenge,encoded=JSON.stringify(record);
++      cache.put(key,encoded,expires-now);
++      if(cache.get(key)!==encoded)return {ok:false,error:'busy'};
++      return {ok:true,owner:request.owner,challenge,expires};
++    }
++    const key='google-bound-key:'+request.challenge;
++    let record;
++    try{record=JSON.parse(cache.get(key)||'null');}catch(_){return deny();}
++    if(!record||record.database!==database||record.owner!==request.owner||record.subject!==identity.subject||
++      record.wanted!==wanted||!Number.isSafeInteger(record.expires)||record.expires<=now||
++      typeof record.used!=='boolean')return deny();
++    // The consumed proof can acknowledge an already applied same key but
++    // cannot rotate again, including after a newer recovery or ordinary rotate.
++    if(record.used)return equalDigest_(wanted,row[4])?{ok:true,owner:request.owner}:{ok:false,error:'conflict'};
++    if(!equalDigest_(record.expected,row[4]))return {ok:false,error:'conflict'};
++    // Consume before attempting the write. A lost acknowledgement may be
++    // verified by ordinary exact-owner authentication; never retry blindly.
++    record.used=true;
++    const consumed=JSON.stringify(record);
++    cache.put(key,consumed,record.expires-now);
++    if(cache.get(key)!==consumed)return {ok:false,error:'busy'};
++    if(!equalDigest_(wanted,row[4])){
++      users.getRange(index+2,5,1,1).setValue(wanted);
++      SpreadsheetApp.flush();
++    }
++    return {ok:true,owner:request.owner};
++  }finally{lock.releaseLock();}
++}
++
+ // Privileged authorization is deliberately independent of public cosmetics,
+ // supporter tiers, nicknames and client UI. Default is disabled. A separate
+ // session key is optional and must never equal any existing service/admin key.
+diff --git a/cloud/test/api.test.cjs b/cloud/test/api.test.cjs
+index d1872f1f7119349110142083ba3e192a1fb6e380..56228871c314fc60091d7b321730b7437b1f6175 100644
+--- a/cloud/test/api.test.cjs
++++ b/cloud/test/api.test.cjs
+@@ -1196,3 +1196,82 @@
+     assert.deepEqual(call('admin_panel_status',auth),{ok:true,authorized:false});
+   }
+ });
++
++test('bound populated-device recovery requires explicit same owner and fresh linked Google, consumes once and preserves data',()=>{
++  const token='recoverboundheader.recoverboundpayload.recoverboundsig',foreign='recoverboundheader.foreignpayload.recoverboundsig';
++  const options={googleSubjects:{[token]:'1'.repeat(64),[foreign]:'2'.repeat(64)}};
++  const call=fixture(options);
++  call.properties.set('NEXORA_AI_GRANT_KEY','f'.repeat(64));
++  const owner=call('register',{...alice,google_token:token,static_id:'9876',static_confirmed:true}).owner;
++  const otherOwner=call('register',{...bob,google_token:foreign}).owner;
++  const old={...alice,owner,google_token:token},next='d'.repeat(64),other='e'.repeat(64);
++  const request={nickname:'google-recovery',owner,secret:next,google_token:token,confirmed:true};
++  const batch=randomUUID(),account=randomUUID();
++  assert.ok(call('push',{...old,batch,changes:[{entity:'accounts',id:account,base:0,deleted:false,data:{server:'Alpha',name:'Synthetic local account',available:true}}]}).ok);
++  assert.equal(call('google_bound_key_begin',request).error,'unauthorized');
++  call.properties.set('NEXORA_BOUND_KEY_RECOVERY_ENABLED','1');
++  assert.equal(call('google_bound_key_begin',{...request,confirmed:false}).error,'unauthorized');
++  assert.equal(call('google_bound_key_begin',{...request,owner:randomUUID()}).error,'unauthorized');
++  assert.equal(call('google_bound_key_begin',{...request,google_token:foreign}).error,'unauthorized');
++  assert.equal(call('authenticate',old).owner,owner);
++  const begun=call('google_bound_key_begin',request);
++  assert.ok(begun.ok);assert.equal(begun.owner,owner);assert.equal(typeof begun.challenge,'string');
++  assert.equal(call('authenticate',old).owner,owner); // begin alone is read-only
++  const finish={...request,challenge:begun.challenge};
++  assert.equal(call('google_bound_key_finish',{...finish,google_token:foreign}).error,'unauthorized');
++  assert.equal(call('google_bound_key_finish',{...finish,secret:other}).error,'unauthorized');
++  assert.equal(call('authenticate',old).owner,owner);
++  const unconsumed=call('google_bound_key_begin',{...request,secret:other});
++  assert.ok(unconsumed.ok);
++  assert.deepEqual(call('google_bound_key_finish',finish),{ok:true,owner});
++  assert.deepEqual(call('google_bound_key_finish',finish),{ok:true,owner}); // no second write
++  assert.equal(call('authenticate',old).error,'unauthorized');
++  const accepted={...old,secret:next};
++  assert.equal(call('authenticate',accepted).owner,owner);
++  assert.ok(JSON.stringify(call('pull',{...accepted,after:0})).includes(account));
++  assert.equal(call('google_bound_key_finish',{...request,secret:other,challenge:unconsumed.challenge}).error,'conflict');
++  assert.ok(call('rotate_key',{...accepted,next_secret:other}).ok); // newer owner action
++  assert.equal(call('google_bound_key_finish',finish).error,'conflict');
++  assert.equal(call('authenticate',{...old,secret:other}).owner,owner);
++  assert.equal(call('authenticate',{...bob,owner:otherOwner,google_token:foreign}).owner,otherOwner);
++});
++test('bound recovery fails closed for expired/lost challenge or unconfirmed operation',()=>{
++  const token='recoverboundheader.expirepayload.recoverboundsig';
++  const options={googleSubjects:{[token]:'3'.repeat(64)},now:Date.now()};
++  const call=fixture(options);
++  call.properties.set('NEXORA_AI_GRANT_KEY','f'.repeat(64));
++  call.properties.set('NEXORA_BOUND_KEY_RECOVERY_ENABLED','1');
++  const owner=call('register',{...alice,google_token:token}).owner;
++  const old={...alice,owner,google_token:token};
++  const request={nickname:'google-recovery',owner,secret:'d'.repeat(64),google_token:token,confirmed:true};
++  const first=call('google_bound_key_begin',request);assert.ok(first.ok);
++  assert.equal(call('google_bound_key_finish',{...request,challenge:first.challenge,confirmed:false}).error,'unauthorized');
++  options.now+=121000;
++  assert.equal(call('google_bound_key_finish',{...request,challenge:first.challenge}).error,'unauthorized');
++  assert.equal(call('authenticate',old).owner,owner);
++  const second=call('google_bound_key_begin',request);assert.ok(second.ok);
++  call.cache.delete('google-bound-key:'+second.challenge);
++  assert.equal(call('google_bound_key_finish',{...request,challenge:second.challenge}).error,'unauthorized');
++  assert.equal(call('authenticate',old).owner,owner);
++});
++
++test('bound key challenge requires fresh Google proof and configured database at both phases',()=>{
++ const token='recoverboundheader.freshpayload.recoverboundsig';
++ const options={googleSubjects:{[token]:'4'.repeat(64)}};
++ const call=fixture(options);
++ call.properties.set('NEXORA_AI_GRANT_KEY','f'.repeat(64));
++ call.properties.set('NEXORA_BOUND_KEY_RECOVERY_ENABLED','1');
++ const owner=call('register',{...alice,google_token:token}).owner;
++ const old={...alice,owner,google_token:token};
++ const request={nickname:'google-recovery',owner,secret:'d'.repeat(64),google_token:token,confirmed:true};
++ let calls=0;options.onGoogleVerify=locked=>{assert.equal(locked,false);calls++;};
++ const first=call('google_bound_key_begin',request);assert.ok(first.ok);
++ delete options.googleSubjects[token];
++ assert.equal(call('google_bound_key_finish',{...request,challenge:first.challenge}).error,'unauthorized');
++ assert.equal(calls,2);
++ options.googleSubjects[token]='4'.repeat(64);
++ options.onGoogleVerify=()=>call.properties.set('NEXORA_BOUND_KEY_RECOVERY_ENABLED','0');
++ assert.equal(call('google_bound_key_finish',{...request,challenge:first.challenge}).error,'unauthorized');
++ options.onGoogleVerify=undefined;call.properties.set('NEXORA_BOUND_KEY_RECOVERY_ENABLED','1');
++ assert.equal(call('authenticate',old).owner,owner);
++});
+diff --git a/src/cloud.rs b/src/cloud.rs
+index 2d9467f03d8eb8ca159c89671cbb8b82052034c5..145b0e0dc93a88fef2dc79de7b2e77b27127b478 100644
+--- a/src/cloud.rs
++++ b/src/cloud.rs
+@@ -245,6 +245,30 @@
+         parse_ok(self.post("google_recover","google-recovery",secret,serde_json::json!({}))?)
+     }
+ 
++    pub(crate) fn begin_bound_key_recovery(&self, owner:Uuid, next:&Secret)->Result<Uuid> {
++        self.require_google_token()?;
++        if self.owner!=Some(owner){return Err(CloudError::Unauthorized);}
++        #[derive(Deserialize)]
++        #[serde(deny_unknown_fields)]
++        struct Receipt{ok:bool,owner:Uuid,challenge:Uuid,expires:i64}
++        let receipt:Receipt=parse_ok(self.post("google_bound_key_begin","google-recovery",next,
++            serde_json::json!({"owner":owner,"confirmed":true}))?)?;
++        if !receipt.ok||receipt.owner!=owner||receipt.expires<=0 {return Err(CloudError::Unauthorized);}
++        Ok(receipt.challenge)
++    }
++
++    pub(crate) fn finish_bound_key_recovery(&self, owner:Uuid, next:&Secret, challenge:Uuid)->Result<()> {
++        self.require_google_token()?;
++        if self.owner!=Some(owner){return Err(CloudError::Unauthorized);}
++        #[derive(Deserialize)]
++        #[serde(deny_unknown_fields)]
++        struct Receipt{ok:bool,owner:Uuid}
++        let receipt:Receipt=parse_ok(self.post("google_bound_key_finish","google-recovery",next,
++            serde_json::json!({"owner":owner,"confirmed":true,"challenge":challenge}))?)?;
++        if !receipt.ok||receipt.owner!=owner{return Err(CloudError::Unauthorized);}
++        Ok(())
++    }
++
+     pub(crate) fn google_profile_exists(&self)->Result<bool>{
+         #[derive(Deserialize)] struct Status{existing:bool}
+         if self.google_token.is_none(){return Err(CloudError::GoogleRequired);}
+diff --git a/src/cloud_profile.rs b/src/cloud_profile.rs
+index 64f095989251528e937c8ff5f96bc2d011485f35..0b4bf5728cd009b2e5306f7ba1bc3009edb4ca3c 100644
+--- a/src/cloud_profile.rs
++++ b/src/cloud_profile.rs
+@@ -1,5 +1,6 @@
+ use rusqlite::{params, OptionalExtension};
+ use uuid::Uuid;
++use sha2::Digest;
+ 
+ use crate::cloud::{parse_endpoint, Api, CloudError, Identity, Result, Secret};
+ use crate::Ledger;
+@@ -14,6 +15,10 @@
+     pub cursor: u64,
+ }
+ 
++#[derive(serde::Serialize,serde::Deserialize)]
++#[serde(deny_unknown_fields)]
++struct BoundKeyPending {owner:Uuid,endpoint:String,expected:String,sealed:String}
++
+ pub(crate) struct CloudCredentials {
+     pub profile: CloudProfile,
+     pub secret: Secret,
+@@ -83,17 +88,186 @@
+ 
+     /// A configured profile is not proof of a current Google session. Check
+     /// the verified Google subject and then the exact owner, without restoring,
+-    /// replacing, syncing or deleting any local records.
++    /// replacing, syncing or deleting any business records. Only an already
++    /// server-confirmed, previously staged key may be committed locally.
+     pub fn verify_online_session(&self) -> Result<()> {
+         let auth = self.cloud_credentials()?.ok_or(CloudError::Credential)?;
+         let owner = auth.profile.owner.ok_or(CloudError::GoogleProfileMissing)?;
+         let api = self.cloud_api(&auth.profile.endpoint)?;
+-        verify_session_checks(owner,
++        let current = verify_session_checks(owner,
+             || api.require_google_token(),
+             || api.authenticate_owner(&auth.profile.nickname, &auth.secret, owner).map(|identity| identity.owner),
+-            || api.google_profile_exists())
++            || api.google_profile_exists());
++        match current {
++            Err(CloudError::Unauthorized) => {
++                // Interrupted rotation can leave the server on the already
++                // staged key. Never send a rotation request during a status
++                // check. Adopt only a pending key already authenticated for
++                // the exact owner with the current verified Google linkage.
++                if self.confirm_pending_key_with(&auth.profile, |next| {
++                    api.require_google_token()?;
++                    if !api.google_profile_exists()? {
++                        return Err(CloudError::GoogleProfileMissing);
++                    }
++                    let identity = api.authenticate_owner(&auth.profile.nickname, next, owner)?;
++                    if identity.owner != owner { return Err(CloudError::GoogleMismatch); }
++                    Ok(())
++                })? { return Ok(()); }
++                // A separate explicitly staged bound recovery may also have
++                // committed remotely before its receipt was lost. Auth only.
++                if self.confirm_bound_pending_with(&auth.profile,|next| {
++                    api.require_google_token()?;
++                    if !api.google_profile_exists()?{return Err(CloudError::GoogleProfileMissing);}
++                    if api.authenticate_owner(&auth.profile.nickname,next,owner)?.owner!=owner{
++                        return Err(CloudError::GoogleMismatch);
++                    }
++                    Ok(())
++                })?{Ok(())}else{Err(CloudError::Unauthorized)}
++            }
++            result => result,
++        }
+     }
+ 
++    fn confirm_pending_key_with(&self, profile:&CloudProfile,
++        confirm: impl FnOnce(&Secret) -> Result<()>) -> Result<bool> {
++        let owner=profile.owner.ok_or(CloudError::GoogleProfileMissing)?;
++        let staged:Option<(Vec<u8>,Vec<u8>)>=self.db.query_row(
++            "SELECT secret,pending_secret FROM cloud_identity
++             WHERE singleton=1 AND owner=?1 AND endpoint=?2 AND pending_secret IS NOT NULL",
++            params![owner.to_string(),profile.endpoint],
++            |row|Ok((row.get(0)?,row.get(1)?)),
++        ).optional()?;
++        let Some((old,pending))=staged else {return Ok(false);};
++        let next=Secret::unprotect(&pending)?;
++        confirm(&next)?;
++        // Compare-and-set: concurrent credential changes cannot be overwritten.
++        // No business rows, sync cursor, local settings, or profile data touched.
++        let applied=self.db.execute(
++            "UPDATE cloud_identity SET secret=pending_secret,pending_secret=NULL
++             WHERE singleton=1 AND owner=?1 AND endpoint=?2 AND secret=?3 AND pending_secret=?4",
++            params![owner.to_string(),profile.endpoint,old,pending],
++        )?;
++        if applied!=1{return Err(CloudError::ProfileAlreadyBound);}
++        Ok(true)
++    }
++
++    const BOUND_KEY_PENDING:&'static str="cloud_bound_key_recovery_pending_v1";
++
++    fn bound_key_pending_raw(&self)->Result<Option<String>>{
++        Ok(self.local_setting(Self::BOUND_KEY_PENDING)?)
++    }
++
++    fn read_bound_key_pending(&self,profile:&CloudProfile,raw:&str,old:&[u8])->Result<(Secret,Vec<u8>)>{
++        let pending:BoundKeyPending=serde_json::from_str(raw).map_err(|_|CloudError::Credential)?;
++        if Some(pending.owner)!=profile.owner||pending.endpoint!=profile.endpoint||
++            pending.expected!=format!("{:x}",sha2::Sha256::digest(old)){
++            return Err(CloudError::ProfileAlreadyBound);
++        }
++        let sealed=STANDARD.decode(pending.sealed).map_err(|_|CloudError::Credential)?;
++        let key=Secret::unprotect(&sealed)?;
++        Ok((key,sealed))
++    }
++
++    fn confirm_bound_pending_with(&self,profile:&CloudProfile,
++        confirm:impl FnOnce(&Secret)->Result<()>) -> Result<bool>{
++        let Some(raw)=self.bound_key_pending_raw()? else{return Ok(false);};
++        let owner=profile.owner.ok_or(CloudError::GoogleProfileMissing)?;
++        let old:Vec<u8>=self.db.query_row(
++            "SELECT secret FROM cloud_identity WHERE singleton=1 AND owner=?1
++             AND endpoint=?2 AND pending_secret IS NULL",
++            params![owner.to_string(),profile.endpoint],|row|row.get(0))?;
++        let (next,sealed)=self.read_bound_key_pending(profile,&raw,&old)?;
++        confirm(&next)?;
++        // Atomic compare-and-set, including the exact local recovery record.
++        // Never rewrite local finances, owner, server, cursor or pending sync.
++        let tx=self.db.unchecked_transaction()?;
++        let applied=tx.execute(
++            "UPDATE cloud_identity SET secret=?1 WHERE singleton=1 AND owner=?2
++             AND endpoint=?3 AND secret=?4 AND pending_secret IS NULL
++             AND EXISTS(SELECT 1 FROM local_settings WHERE key=?5 AND value=?6)",
++            params![sealed,owner.to_string(),profile.endpoint,old,Self::BOUND_KEY_PENDING,&raw])?;
++        if applied!=1{return Err(CloudError::ProfileAlreadyBound);}
++        if tx.execute("DELETE FROM local_settings WHERE key=?1 AND value=?2",
++            params![Self::BOUND_KEY_PENDING,&raw])?!=1{return Err(CloudError::ProfileAlreadyBound);}
++        tx.commit()?;
++        Ok(true)
++    }
++
++    /// Explicit operator-authorized recovery of the existing bound profile.
++    /// The new server protocol must prove the exact previously linked Google
++    /// subject and owner before it will issue/consume a credential challenge.
++    /// Never use the legacy subject-only recovery on an existing ledger.
++    pub fn recover_bound_cloud_key(&self)->Result<()> {
++        match self.verify_online_session() {
++            Ok(())=>return Ok(()), // already usable, no rekey
++            Err(CloudError::Unauthorized)=>{},
++            Err(error)=>return Err(error),
++        }
++        let profile=self.cloud_profile()?.ok_or(CloudError::Credential)?;
++        let owner=profile.owner.ok_or(CloudError::GoogleProfileMissing)?;
++        let api=self.cloud_api(&profile.endpoint)?;
++        api.require_google_token()?;
++        self.recover_bound_key_with(&profile,
++            |next|api.begin_bound_key_recovery(owner,next),
++            |next,challenge|api.finish_bound_key_recovery(owner,next,challenge),
++            |next|verify_session_checks(owner,
++                ||api.require_google_token(),
++                ||api.authenticate_owner(&profile.nickname,next,owner).map(|identity|identity.owner),
++                ||api.google_profile_exists()))
++    }
++
++    fn recover_bound_key_with(&self,profile:&CloudProfile,
++        begin:impl FnOnce(&Secret)->Result<Uuid>,
++        finish:impl FnOnce(&Secret,Uuid)->Result<()>,
++        verify:impl FnOnce(&Secret)->Result<()>) -> Result<()> {
++        let owner=profile.owner.ok_or(CloudError::GoogleProfileMissing)?;
++        let old:Vec<u8>=self.db.query_row(
++            "SELECT secret FROM cloud_identity WHERE singleton=1 AND owner=?1
++             AND endpoint=?2 AND pending_secret IS NULL",
++            params![owner.to_string(),profile.endpoint],|row|row.get(0)).optional()?
++            .ok_or(CloudError::KeyChangePending)?;
++        // Distinct pending marker is deliberately not pending_secret: an older
++        // client must never automatically rotate an unfinished bound recovery.
++        let existing=self.bound_key_pending_raw()?;
++        let (next,raw)=if let Some(raw)=existing.as_ref(){
++            let (next,_)=self.read_bound_key_pending(profile,raw,&old)?;
++            (next,raw.clone())
++        }else{
++            let next=Secret::generate()?;
++            let raw=serde_json::to_string(&BoundKeyPending{
++                owner,endpoint:profile.endpoint.clone(),expected:format!("{:x}",sha2::Sha256::digest(&old)),
++                sealed:STANDARD.encode(next.protect()?),
++            }).map_err(|_|CloudError::Credential)?;
++            (next,raw)
++        };
++        // No local credential changes until server confirms exact owner and
++        // previous Google linkage. Old/disabled backend cannot reach staging.
++        let challenge=begin(&next)?;
++        if existing.is_none(){
++            let staged=self.db.execute(
++                "INSERT OR IGNORE INTO local_settings(key,value)
++                 SELECT ?1,?2 WHERE EXISTS(SELECT 1 FROM cloud_identity
++                 WHERE singleton=1 AND owner=?3 AND endpoint=?4 AND secret=?5 AND pending_secret IS NULL)",
++                params![Self::BOUND_KEY_PENDING,&raw,owner.to_string(),profile.endpoint,&old])?;
++            if staged!=1{return Err(CloudError::ProfileAlreadyBound);}
++        }
++        let matches:bool=self.db.query_row(
++            "SELECT EXISTS(SELECT 1 FROM cloud_identity WHERE singleton=1
++             AND owner=?1 AND endpoint=?2 AND secret=?3 AND pending_secret IS NULL
++             AND EXISTS(SELECT 1 FROM local_settings WHERE key=?4 AND value=?5))",
++            params![owner.to_string(),profile.endpoint,&old,Self::BOUND_KEY_PENDING,&raw],|row|row.get(0))?;
++        if !matches{return Err(CloudError::ProfileAlreadyBound);}
++        // Stage durable protected bytes before the remote CAS. If the reply
++        // is lost, the pending-only authentication path can acknowledge it.
++        finish(&next,challenge)?;
++        // Never trust a successful mutation receipt as authenticated state.
++        if !self.confirm_bound_pending_with(profile,|staged|{
++            if staged.as_str()!=next.as_str(){return Err(CloudError::ProfileAlreadyBound);}
++            verify(staged)
++        })?{return Err(CloudError::ProfileAlreadyBound);}
++        Ok(())
++    }
++
+     /// A new cloud registration must not stage a local credential when the
+     /// authenticated Google account already has a profile. Existing/staged
+     /// credentials are deliberately left to their idempotent verification path.
+@@ -315,6 +489,7 @@
+     }
+ 
+     pub fn cloud_key_change_pending(&self) -> Result<bool> {
++        if self.bound_key_pending_raw()?.is_some(){return Ok(true);}
+         Ok(self.db.query_row(
+             "SELECT EXISTS(SELECT 1 FROM cloud_identity WHERE pending_secret IS NOT NULL)",
+             [],
+@@ -323,6 +498,7 @@
+     }
+ 
+     pub fn rotate_cloud_key(&self) -> Result<()> {
++        if self.bound_key_pending_raw()?.is_some(){return Err(CloudError::KeyChangePending);}
+         let auth = self.cloud_credentials()?.ok_or(CloudError::Credential)?;
+         let owner = auth.profile.owner.ok_or(CloudError::Credential)?;
+         if !self.cloud_key_change_pending()? {
+@@ -457,6 +633,81 @@
+     }
+ 
+     #[test]
++    fn pending_confirmation_commits_only_authoritative_same_owner_key_and_preserves_data() -> Result<()> {
++        let ledger=Ledger::open(":memory:")?;
++        ledger.stage_cloud_profile("https://script.google.com/macros/s/qa/exec","QA_Player","QA")?;
++        let owner=Uuid::new_v4();
++        ledger.db.execute("UPDATE cloud_identity SET owner=?1 WHERE singleton=1",[owner.to_string()])?;
++        let profile=ledger.cloud_profile()?.unwrap();
++        let asset=ledger.add_rental_asset("QA","Synthetic local data","QA",123)?;
++        assert!(!ledger.confirm_pending_key_with(&profile, |_|panic!("no pending key"))?);
++        let before=ledger.db.query_row("SELECT secret FROM cloud_identity",[],|r|r.get::<_,Vec<u8>>(0))?;
++        let pending=Secret::generate()?.protect()?;
++        ledger.db.execute("UPDATE cloud_identity SET pending_secret=?1 WHERE singleton=1",[&pending])?;
++        for failure in [CloudError::Unauthorized,CloudError::GoogleMismatch,CloudError::Network] {
++            assert!(ledger.confirm_pending_key_with(&profile, |_|Err(failure)).is_err());
++            let row=ledger.db.query_row("SELECT secret,pending_secret FROM cloud_identity",[],|r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,Vec<u8>>(1)?)))?;
++            assert_eq!(row,(before.clone(),pending.clone()));
++        }
++        let foreign=CloudProfile{owner:Some(Uuid::new_v4()),..profile.clone()};
++        assert!(!ledger.confirm_pending_key_with(&foreign, |_|panic!("wrong owner must not query"))?);
++        assert!(ledger.confirm_pending_key_with(&profile, |_|Ok(()))?);
++        assert!(!ledger.cloud_key_change_pending()?);
++        assert_eq!(ledger.db.query_row("SELECT secret FROM cloud_identity",[],|r|r.get::<_,Vec<u8>>(0))?,pending);
++        assert!(!ledger.confirm_pending_key_with(&profile, |_|panic!("replay must not query"))?);
++        assert_eq!(ledger.rental_assets("QA")?[0].id,asset);
++        assert_eq!(ledger.cloud_profile()?.unwrap().owner,Some(owner));
++        Ok(())
++    }
++
++    #[test]
++    fn pending_confirmation_never_overwrites_concurrent_key_change() -> Result<()> {
++        let ledger=Ledger::open(":memory:")?;
++        ledger.stage_cloud_profile("https://script.google.com/macros/s/qa/exec","QA_Player","QA")?;
++        ledger.db.execute("UPDATE cloud_identity SET owner=?1 WHERE singleton=1",[Uuid::new_v4().to_string()])?;
++        let profile=ledger.cloud_profile()?.unwrap();
++        let pending=Secret::generate()?.protect()?;
++        let other=Secret::generate()?.protect()?;
++        ledger.db.execute("UPDATE cloud_identity SET pending_secret=?1 WHERE singleton=1",[&pending])?;
++        assert!(matches!(ledger.confirm_pending_key_with(&profile, |_|{
++            ledger.db.execute("UPDATE cloud_identity SET pending_secret=?1 WHERE singleton=1",[&other])?;
++            Ok(())
++        }),Err(CloudError::ProfileAlreadyBound)));
++        assert_eq!(ledger.db.query_row("SELECT pending_secret FROM cloud_identity",[],|r|r.get::<_,Vec<u8>>(0))?,other);
++        Ok(())
++    }
++
++    #[test]
++    fn bound_recovery_stages_only_after_owner_proof_and_keeps_data_when_reply_lost() -> Result<()> {
++        let ledger=Ledger::open(":memory:")?;
++        ledger.stage_cloud_profile("https://script.google.com/macros/s/qa/exec","QA_Player","QA")?;
++        ledger.db.execute("UPDATE cloud_identity SET owner=?1 WHERE singleton=1",[Uuid::new_v4().to_string()])?;
++        let profile=ledger.cloud_profile()?.unwrap();
++        let asset=ledger.add_rental_asset("QA","Synthetic local data","QA",123)?;
++        assert!(matches!(ledger.recover_bound_key_with(&profile,
++            |_|Err(CloudError::GoogleMismatch),|_,_|panic!("unverified owner"),|_|panic!("unverified owner")),Err(CloudError::GoogleMismatch)));
++        assert!(!ledger.cloud_key_change_pending()?);
++        let challenge=Uuid::new_v4();
++        assert!(matches!(ledger.recover_bound_key_with(&profile,
++            |_|Ok(challenge),|_,receipt|{assert_eq!(receipt,challenge);assert!(ledger.cloud_key_change_pending()?);Err(CloudError::Network)},|_|panic!("no receipt")),Err(CloudError::Network)));
++        let raw=ledger.bound_key_pending_raw()?.unwrap();
++        let old=ledger.db.query_row("SELECT secret FROM cloud_identity",[],|r|r.get::<_,Vec<u8>>(0))?;
++        let (next,_)=ledger.read_bound_key_pending(&profile,&raw,&old)?;
++        assert!(ledger.db.query_row("SELECT pending_secret IS NULL FROM cloud_identity",[],|r|r.get::<_,bool>(0))?);
++        assert!(matches!(ledger.recover_bound_key_with(&profile,
++            |staged|{assert!(staged.as_str()==next.as_str());Ok(challenge)},
++            |_,_|Ok(()),|_|Err(CloudError::Unauthorized)),Err(CloudError::Unauthorized)));
++        assert!(ledger.cloud_key_change_pending()?);
++        ledger.recover_bound_key_with(&profile,
++            |staged|{assert!(staged.as_str()==next.as_str());Ok(challenge)},
++            |_,_|Ok(()),|staged|{assert!(staged.as_str()==next.as_str());Ok(())})?;
++        assert!(!ledger.cloud_key_change_pending()?);
++        assert_eq!(ledger.rental_assets("QA")?[0].id,asset);
++        assert_eq!(ledger.cloud_profile()?.unwrap().owner,profile.owner);
++        Ok(())
++    }
++
++    #[test]
+     fn registration_retry_keeps_the_same_sealed_key() -> Result<()> {
+         let ledger = Ledger::open(":memory:")?;
+         let url = "https://script.google.com/macros/s/qa/exec";
+diff --git a/src/desktop/google_drive.rs b/src/desktop/google_drive.rs
+index a721ad641952fb1e3cd7fbb6f1e9724e48c71a89..1ee6dfdb056a7c9439155f2ed37d9d72f0da461b 100644
+--- a/src/desktop/google_drive.rs
++++ b/src/desktop/google_drive.rs
+@@ -258,6 +258,12 @@
+     ensure_identity_token_with(ledger,true)
+ }
+ 
++/// An explicit same-owner credential recovery checks a fresh Google grant;
++/// this does not authorize the private admin console.
++pub fn refresh_profile_recovery_identity_token(ledger:&nexora::Ledger)->Result<()> {
++    ensure_identity_token_with(ledger,true)
++}
++
+ fn ensure_identity_token_with(ledger:&nexora::Ledger,force:bool)->Result<()> {
+     let stored=setting(ledger,CREDENTIAL)?.filter(|value|!value.is_empty()).ok_or("Войдите в Google в настройках NEXORA")?;
+     let expires=setting(ledger,"google_identity_expires")?.and_then(|value|value.parse::<i64>().ok()).unwrap_or(0);
+diff --git a/src/desktop/media.rs b/src/desktop/media.rs
+index 7dc5e45328610dab4473f005dbb5a44105c826e8..367120df274525a1725b4c4765a43cba14f651c0 100644
+--- a/src/desktop/media.rs
++++ b/src/desktop/media.rs
+@@ -204,7 +204,7 @@
+             }
+             return Ok(status);
+         }
+-        let _access_hold=matches!(name.as_str(),"disable"|"endpoint"|"restore"|"rotate")
++        let _access_hold=matches!(name.as_str(),"disable"|"endpoint"|"restore"|"rotate"|"recover-bound-key")
+             .then(||super::vexora::suspend_access(&app));
+         let _guard=state.cloud.lock().map_err(err)?;
+         let _file=sync_lock(&state.path)?;
+@@ -222,7 +222,7 @@
+                 json!({"connected":profile.as_ref().is_some_and(|p|p.owner.is_some()),
+                     "owner":profile.as_ref().and_then(|p|p.owner),
+                     "profileEndpoint":profile.as_ref().map(|p|p.endpoint.as_str()),
+-                    "staged":profile.is_some(),"available":endpoint(&ledger)?.is_some(),"endpoint":endpoint(&ledger)?,
++                    "staged":profile.is_some(),"keyChangePending":ledger.cloud_key_change_pending().map_err(err)?,"available":endpoint(&ledger)?.is_some(),"endpoint":endpoint(&ledger)?,
+                     "enabled":setting(&ledger,"cloud_disabled")?.as_deref()!=Some("1"),
+                     "status":ledger.sync_status().map_err(err)?,
+                     "conflicts":ledger.cloud_conflicts().map_err(err)?,
+@@ -271,6 +271,12 @@
+                 json!(ledger.save_cloud_recovery(&path).map_err(err)?.as_str())
+             }
+             "rotate" => { ledger.rotate_cloud_key().map_err(err)?; Value::Null }
++            "recover-bound-key" => {
++                if data["confirmed"].as_bool()!=Some(true){return Err("Подтвердите обновление ключа существующего облачного профиля".into());}
++                super::google_drive::refresh_profile_recovery_identity_token(&ledger)?;
++                ledger.recover_bound_cloud_key().map_err(err)?;
++                json!({"verified":true})
++            }
+             "rename" => { ledger.rename_profile(get("nickname")).map_err(err)?; Value::Null }
+             "resolve" => {
+                 let conflict=ledger.cloud_conflicts().map_err(err)?.into_iter()
+diff --git a/ui/src/ProfileCenter.svelte b/ui/src/ProfileCenter.svelte
+index 483d6e45e4082d123ac6465b036df5ec2930c7e8..78abeb6166d53781e289d4ebd58ce2bec89a34e9 100644
+--- a/ui/src/ProfileCenter.svelte
++++ b/ui/src/ProfileCenter.svelte
+@@ -12,7 +12,7 @@
+   import { api, message, type Workspace } from './api';
+   import { languages, tr, type Locale } from './i18n';
+   import { update, messages, type UpdateResult } from './update';
+-  import { sessionLabel, sessionReasonLabel, type CloudSession, type CloudSessionReason } from './cloud-session';
++  import { sessionLabel, sessionReasonLabel, profileKeyRecoveryText, pendingProfileKey, type CloudSession, type CloudSessionReason } from './cloud-session';
+   import { uiText } from './ui-text';
+   let {page,w,locale,cloudSession,cloudSessionReason,saveLocale,refresh,openSettings}:{page:string;w:Workspace;locale:Locale;cloudSession:CloudSession;cloudSessionReason?:CloudSessionReason|null;saveLocale:(next:Locale)=>Promise<void>;refresh:()=>Promise<void>;openSettings:()=>void}=$props();
+   const t=(key:string)=>tr(locale,key);
+@@ -20,6 +20,8 @@
+   const idText=(key:StaticText)=>identityText(locale,key);
+   let google=$state<{available:boolean;connected:boolean}|null>(null);
+   let syncCloud=$state<unknown>(null);
++  let confirmingKeyRecovery=$state(false);
++  let keyRecoveryText=$derived(profileKeyRecoveryText(locale));
+   let syncBusy=$derived($syncBackupState.busy);
+   let loginRequest=$state<string|null>(null);
+   let nickname=$state('');
+@@ -73,6 +75,13 @@
+     }catch(cause){if(loginRequest===request||loginRequest===null){error=message(cause);await syncDone();}}
+     finally{if(loginRequest===request||loginRequest===null){loginRequest=null;busy=false;}}
+   }
++  async function recoverExistingKey(){
++    if(busy||syncBusy||!confirmingKeyRecovery||cloudSessionReason!=='profile_key'||!google?.connected||!w.cloudActive)return;
++    confirmingKeyRecovery=false;busy=true;error='';toast='';
++    try{await api.cloud('recover-bound-key',{confirmed:true});await syncDone();}
++    catch(cause){error=message(cause);await syncDone();}
++    finally{busy=false;}
++  }
+   async function cancelSignIn(){
+     const request=loginRequest;if(!request)return;loginRequest=null;
+     try{await api.googleDrive('cancel',request)}catch(cause){error=message(cause)}finally{busy=false}
+@@ -130,6 +139,13 @@
+     <p class="muted">{cloudSession==='online'?idText('googleLinked'):sessionLabel(locale,cloudSession)}</p>
+     {#if google?.connected&&cloudSession!=='online'}<p class="muted" role="status">{idText('googleGrantStored')}</p>{/if}
+     {#if cloudSessionReason&&cloudSession!=='online'}<p class="muted" role="status">{sessionReasonLabel(locale,cloudSessionReason)}</p>{/if}
++    {#if pendingProfileKey(syncCloud)}<p class="muted" role="status">{keyRecoveryText.pending}</p>{/if}
++    {#if cloudSessionReason==='profile_key'&&google?.connected&&w.cloudActive}
++      {#if confirmingKeyRecovery}
++        <p role="status">{keyRecoveryText.warning}</p>
++        <div class="actions"><button class="primary" disabled={busy||syncBusy} onclick={recoverExistingKey}>{keyRecoveryText.confirm}</button><button class="secondary" disabled={busy} onclick={()=>confirmingKeyRecovery=false}>{t('cancel')}</button></div>
++      {:else}<button class="secondary" disabled={busy||syncBusy} onclick={()=>confirmingKeyRecovery=true}>{keyRecoveryText.title}</button>{/if}
++    {/if}
+     {#if loginRequest}<p class="muted" role="status">{t('googleWaiting')}</p>{/if}
+     {#if google?.available}<div class="actions">{#if cloudSession==='offline'||cloudSession==='unconfirmed'||(cloudSession==='signin'&&google?.connected)}<button class="secondary" disabled={busy||syncBusy} onclick={refresh}>{t('refresh')}</button>{/if}<button class={cloudSession==='online'?'secondary':'primary'} disabled={busy||syncBusy} onclick={signIn}>{cloudSession==='online'?idText('googleRetry'):idText('signIn')}</button>
+       {#if loginRequest}<button class="secondary" onclick={cancelSignIn}>{t('cancel')}</button>{/if}</div>{/if}
+diff --git a/ui/src/cloud-session.ts b/ui/src/cloud-session.ts
+index baba5a5647629e230402997c5aac580f2a9e92a0..5fcd63670ad66b31edc66bbf2765537119122331 100644
+--- a/ui/src/cloud-session.ts
++++ b/ui/src/cloud-session.ts
+@@ -98,3 +98,13 @@
+   };
+   return (prefix[locale]||prefix.en)+' '+sessionReasonLabel(locale,reason);
+ }
++
++export const profileKeyRecoveryText = (locale:Locale) => ({
++  ru:{title:'Восстановить ключ существующего профиля',warning:'Только для этого уже привязанного Google-аккаунта. Ключ будет обновлён; другим устройствам может потребоваться повторное восстановление. Локальные записи, баланс и резервные копии не удаляются.',confirm:'Подтверждаю обновление ключа',pending:'Есть незавершённая смена ключа профиля. Повторная проверка безопасна.'},
++  uk:{title:'Відновити ключ наявного профілю',warning:'Лише для цього вже прив’язаного Google-акаунта. Ключ буде оновлено; іншим пристроям може знадобитися повторне відновлення. Локальні записи, баланс і резервні копії не видаляються.',confirm:'Підтверджую оновлення ключа',pending:'Є незавершена зміна ключа профілю. Повторна перевірка безпечна.'},
++  en:{title:'Recover the existing profile key',warning:'Only for this already linked Google account. The key will be renewed; other devices may need recovery again. Local records, balance and backups are not deleted.',confirm:'Confirm key renewal',pending:'A profile key change is unfinished. It is safe to check again.'},
++  kk:{title:'Бұрыннан бар профиль кілтін қалпына келтіру',warning:'Тек бұрын байланыстырылған Google аккаунты үшін. Кілт жаңартылады; басқа құрылғыларға қайта қалпына келтіру қажет болуы мүмкін. Жергілікті жазбалар, баланс және сақтық көшірмелер жойылмайды.',confirm:'Кілтті жаңартуды растаймын',pending:'Профиль кілтін ауыстыру аяқталмаған. Қайта тексеру қауіпсіз.'}
++}[locale]||{title:'Recover the existing profile key',warning:'Only the already linked Google account can recover this key. Other devices may need recovery again. Local records are preserved.',confirm:'Confirm key renewal',pending:'A profile key change is unfinished.'});
++export function pendingProfileKey(value:unknown):boolean {
++  return typeof value==='object'&&value!==null&&'keyChangePending' in value&&value.keyChangePending===true;
++}
+diff --git a/ui/tests/cloud-session.test.mjs b/ui/tests/cloud-session.test.mjs
+index bebfab40cd3d79d4ab20278311bd6da733c2193c..f147d030bbadeed4936c8694e35b349eacaa7cd3 100644
+--- a/ui/tests/cloud-session.test.mjs
++++ b/ui/tests/cloud-session.test.mjs
+@@ -1,6 +1,6 @@
+ import test from 'node:test';
+ import assert from 'node:assert/strict';
+-import {parseSession,parseSessionReason,parseRestoreSyncReason,sessionReasonLabel,restoreSyncLabel} from '../src/cloud-session.ts';
++import {parseSession,parseSessionReason,parseRestoreSyncReason,sessionReasonLabel,restoreSyncLabel,pendingProfileKey,profileKeyRecoveryText} from '../src/cloud-session.ts';
+ test('cloud states and reason codes fail closed and never display raw error strings',()=>{
+   for(const state of ['local','online','offline','signin','unconfirmed'])assert.equal(parseSession({state}),state);
+   assert.equal(parseSession({state:'unexpected'}),'unconfirmed');
+@@ -21,3 +21,13 @@
+     assert.ok(restoreSyncLabel(locale,reason).includes(sessionReasonLabel(locale,reason)));
+   }
+ });
++
++test('pending recovery diagnostics accept only exact boolean and expose no identities',()=>{
++  assert.equal(pendingProfileKey({keyChangePending:true}),true);
++  for(const value of [null,{},false,{keyChangePending:'true'},{keyChangePending:1},{keyChangePending:false},{secret:'synthetic'}])assert.equal(pendingProfileKey(value),false);
++  for(const locale of ['ru','uk','en','kk']){
++    const copy=profileKeyRecoveryText(locale);
++    assert.ok(copy.title.length>10&&copy.warning.length>40&&copy.confirm.length>10&&copy.pending.length>10);
++    assert.ok(!JSON.stringify(copy).includes('token'));
++  }
++});
