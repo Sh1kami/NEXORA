@@ -74,7 +74,7 @@ def check_loaded(browser):
     page.on("response", lambda response: failed_local_assets.append(response.url) if response.status >= 400 and response.url.startswith(BASE) else None)
     try:
         page.goto(BASE, wait_until="networkidle")
-        expect(page.get_by_role("heading", name="Капитал в фокусе. Игра в приоритете.")).to_be_visible()
+        expect(page.get_by_role("heading", name="От рейса до мечты.")).to_be_visible()
         expect(page.locator(".metrics-panel .metric strong").nth(0)).to_have_text("200")
         expect(page.locator(".metrics-panel .metric strong").nth(1)).to_have_text("7")
         expect(page.locator(".metrics-panel .metric strong").nth(2)).to_have_text("0")
@@ -139,7 +139,7 @@ def check_loaded(browser):
         expect(page.locator("section.supporters-section")).to_have_count(0)
         language.get_by_role("button", name="EN — English").click()
         expect(page.locator("html")).to_have_attribute("lang","en")
-        expect(page.get_by_role("heading",name="Capital in focus. Game comes first.")).to_be_visible()
+        expect(page.get_by_role("heading",name="From a trip to a dream.")).to_be_visible()
         expect(page.get_by_text("Do I need a subscription or an account?",exact=True)).to_be_visible()
         expect(page.get_by_role("link",name="Privacy",exact=True)).to_have_attribute("href","/NEXORA/privacy.html")
         panel.get_by_role("button",name="Stable",exact=True).click()
@@ -151,7 +151,7 @@ def check_loaded(browser):
         # Language selection is site-wide and persists across a reload.
         page.reload(wait_until="networkidle")
         expect(page.locator("html")).to_have_attribute("lang","en")
-        expect(page.get_by_role("heading",name="Capital in focus. Game comes first.")).to_be_visible()
+        expect(page.get_by_role("heading",name="From a trip to a dream.")).to_be_visible()
         expect(page.locator(".site-language").get_by_role("button",name="EN — English")).to_have_attribute("aria-pressed","true")
         page.locator(".site-language").get_by_role("button",name="RU — Русский").click()
         expect(page.locator("html")).to_have_attribute("lang","ru")

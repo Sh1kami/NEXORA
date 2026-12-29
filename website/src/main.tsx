@@ -69,6 +69,7 @@ function Hero({stable,preview,downloads,cloud,releaseState,language,t}:{stable:R
         <p className="hero-lead">{t.heroLead}</p>
         <div className="hero-actions"><a className="button primary" href="#download"><ArrowDownToLine size={19}/> {t.downloadWindows} <ArrowRight size={17}/></a><a className="button secondary" href="#demo">{t.viewNexora} <ChevronDown size={17}/></a></div>
         <div className="platform-meta"><Monitor size={15}/> Windows x64 <span/> {t.free} <span/> {t.localMode} {preview?<><span/> {preview.tag_name} {t.preview}</>:stable?<><span/> {stable.tag_name} {t.stableBadge}</>:null}</div>
+        <figure className="hero-vision"><img src={asset('rose-sunset-hero.webp')} width="1280" height="720" alt="" decoding="async"/><figcaption>{t.conceptCaption}</figcaption></figure>
       </div>
       <figure className="hero-display">
         <figcaption><span><i className="figure-marker"/> {t.actualInterface}</span><span>{t.previewProfile}</span></figcaption>
@@ -79,7 +80,7 @@ function Hero({stable,preview,downloads,cloud,releaseState,language,t}:{stable:R
         </div>
         <a className="hero-side-chip surface" data-optical href="#demo" aria-label={t.financeDemo}>
           <img src={asset('brand.png')} alt="" width="34" height="34"/>
-          <div><span>PREVIEW · RC11</span><b>{t.financeCenter}</b></div><span className="chip-mark"><ArrowUpRight size={17}/></span>
+          <div><span>{t.archiveChip}</span><b>{t.financeCenter}</b></div><span className="chip-mark"><ArrowUpRight size={17}/></span>
         </a>
       </figure>
       <div className="metrics-panel" aria-label={t.metricsLabel} data-reveal>

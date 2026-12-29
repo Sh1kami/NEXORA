@@ -726,3 +726,60 @@ main{background:linear-gradient(180deg,#0b0d15 0%,#0c0f19 34%,#0a0d16 58%,#0d101
 
 /* Legacy help links land at FAQ while payment UI is deferred. */
 .legacy-help-anchor{display:block;height:0;scroll-margin-top:106px;pointer-events:none}
+
+
+/* Rose Sunset marketing direction. This changes presentation only and leaves
+   the existing React services, download channels, real demo gallery,
+   privacy/legal links, responsive layout and optical lifecycle intact. */
+:root{
+  color:#fff4f8;background:#180e17;
+  --bg:#180e17;--surface:#301c29;--raised:#452638;--fg:#fff4f8;
+  --muted:#dfbccb;--quiet:#c8a5b5;--accent:#ffb1d0;--accent-strong:#e88bb1;
+  --line:#f4a8c52b;--line-strong:#f4a8c54d;--shadow:0 22px 70px #10071172;
+}
+body{background:#180e17}
+main{background:linear-gradient(180deg,#1e101a 0%,#291521 34%,#1b1019 58%,#23131e 79%,#180e17 100%)}
+:focus-visible{outline-color:#ffd0e5}
+::selection{background:#91395d;color:#fff}
+.site-header,.site-header[data-scrolled=true]{background:#21121edc;border-bottom-color:var(--line)}
+.site-header::after{background:linear-gradient(90deg,#a34672,#ffbfda,#9b4b79)}
+.hero-backdrop{
+  background:radial-gradient(ellipse 72% 48% at 76% 35%,#b4517d37,transparent 100%),radial-gradient(ellipse 60% 48% at 10% 75%,#a74d7830,transparent 100%);
+}
+.hero h1,.hero-lead{color:var(--fg)}
+.hero h1 span{background:linear-gradient(100deg,#fff0f5 9%,#ffc1d6 48%,#ec96b9 100%);background-clip:text;-webkit-background-clip:text;color:transparent}
+.section h2 span{color:var(--accent)}
+.hero-copy>.eyebrow{border-color:var(--line);background:#ffafd008;color:var(--accent)}
+.label-mark,.feature-icon{border-color:var(--line);background:#f2a3c319;color:var(--accent)}
+.button.primary{color:#321021;background:linear-gradient(145deg,#ffd2e4,#e88bb1);border-color:#ffd8e7;box-shadow:0 9px 30px #df64913b,inset 0 1px #fff8}
+.button.primary:hover{background:linear-gradient(145deg,#ffe9f1,#ffaacb);box-shadow:0 12px 34px #df649157}
+.button.nav-download,.button.secondary{color:var(--fg);border-color:var(--line-strong);background:#f4a8c517}
+.button.nav-download:hover,.button.secondary:hover{background:#f4a8c52b;border-color:#f4a8c580}
+.brand-image{border-color:var(--line);background:#321c2c;box-shadow:0 0 20px #df64912b}
+.hero-vision{margin:20px auto 0;width:min(100%,480px)}
+.hero-vision img{width:100%;height:auto;aspect-ratio:16/7;object-fit:cover;object-position:center 61%;border-radius:16px;border:1px solid var(--line-strong);box-shadow:0 12px 35px #120a135c}
+.hero-vision figcaption{font-size:11px;line-height:1.5;color:var(--quiet);margin-top:7px;overflow-wrap:anywhere}
+.hero-display figcaption{color:var(--muted)}
+.hero-screen{border-color:var(--line-strong);background:#4023354d}
+.hero-side-chip,.surface,.download-card{background:linear-gradient(145deg,#4b2a3ce6,#281823e8);border-color:var(--line-strong)}
+.hero-side-chip div>span{color:var(--accent)}
+.product-stage{background:#281824;border-color:var(--line-strong)}
+.metrics-panel{border-color:var(--line);background:linear-gradient(145deg,#d88eb70d,#f1d2df05)}
+.demo-menu::before{background:linear-gradient(145deg,#f1a4c326,#b4507e22);border-color:var(--line-strong)}
+.feature-line article,.faq-list details{
+  border-color:var(--line);background:linear-gradient(145deg,#4b293a88,#2b1925a0);
+}
+.feature-line article:hover,.faq-list details:hover,.faq-list details[open]{border-color:var(--line-strong);background:linear-gradient(145deg,#67364e88,#392133a0)}
+.ecosystem-shell{border-color:var(--line);background:linear-gradient(145deg,#4b293a75,#2b192570)}
+.site-footer{background:linear-gradient(180deg,#180e17,#140b13)}
+/* Existing ultrawide geometry is retained: real screenshot stays at right,
+   new compact decorative art remains within the original copy column. */
+@media(min-width:1700px) and (min-aspect-ratio:19/10){
+  .hero-vision{margin-inline:0;width:min(100%,420px)}
+  .hero-vision img{aspect-ratio:16/6}
+}
+@media(max-width:640px){
+  .hero-vision{margin-top:16px}
+  .hero-vision img{aspect-ratio:16/8}
+  .hero-vision figcaption{font-size:10px}
+}
