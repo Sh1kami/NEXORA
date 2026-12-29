@@ -1,0 +1,163 @@
+{
+  "candidate_source": "6699a99e25f2aacb98e293d3efe3298ba28c7ed4",
+  "candidate_tag": "v1.0.0-rc.5",
+  "candidate_tree": "72fe591ac4178f3b4308270cb3d1be96ab87e1d1",
+  "candidate_version": "1.0.0-rc.5",
+  "environment": "rc3-publication",
+  "native_test_approved": false,
+  "oauth_build_approved": false,
+  "pins_sha256": "8ee918757202b796be36577c21589b536a50a437ece619823720d09b2c3369ff",
+  "production_release_authorized": false,
+  "publish_approved": true,
+  "purpose": "RC5_EXACT_PREVIEW_PUBLICATION_ONLY",
+  "rehearsal_approved": false,
+  "schema": 1,
+  "sign_approved": false,
+  "signed_candidate": {
+    "Nexora-Setup.exe": "89a01fa0925a798601aedff276af0a06086ac00589dd7b12090aeefc32aacd9b",
+    "Nexora.exe": "1a7e6d0bab97a5d1e93ef72965255e4daa420a2e8fe78f7abd8ce09373f664f7",
+    "SHA256SUMS.sig": "49432f25729c720f4fe6808c04e29d4eef4a68b879dd037cd3da71ece0bc1da2",
+    "SHA256SUMS.txt": "34b38195397180d063562f3450d0f20f87b6165b0efca078012722d9a88a8e99",
+    "update-manifest.json": "6c78d111987b5fd58063a1e4780f5e2ca6a3be95d2b635ab2913c4b63ebbc3ad",
+    "update-manifest.sig": "81f2e3b267525a328a2c143bda922e1fc1781e931a17c1121516ac238bb3ca68",
+    "update-recovery.exe": "cfa42c479f7204214ca0d52ca485b1183c26b181bb1a381f5399ceec88d61bb4",
+    "update.exe": "cfa42c479f7204214ca0d52ca485b1183c26b181bb1a381f5399ceec88d61bb4"
+  },
+  "stable_release_authorized": false,
+  "stage2": {
+    "artifact": 18065835552,
+    "native_proof_sha256": "64bedd58735d5ec62b81606acee98abcb9e596315abd536a655f64087395dc4f",
+    "run": 52315351778,
+    "sha256": "162ea624c9a2770aa316cf85f670220b560de93fb4c11004c67e4fb2800e0d83",
+    "unsigned_proof_sha256": "7b3b7d1dd2b5285d154dfdbfe92374e2387cc7f12d550a3bc86e0e1c02e013c0"
+  },
+  "stage3": {
+    "sign_artifact_id": 18099657232,
+    "sign_artifact_name": "nexora-rc5-signed-candidate-not-a-release",
+    "sign_artifact_sha256": "4949e9ef88d4301816cc0a9a0dd1161763c2cf129fa28c2b2d82c9c863b37b50",
+    "sign_artifact_size": 213517551,
+    "sign_attempt": 1,
+    "sign_job_id": 162127998859,
+    "sign_run": 52412572745,
+    "sign_steps": [
+      {
+        "name": "Set up job",
+        "number": 1
+      },
+      {
+        "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+        "number": 2
+      },
+      {
+        "name": "Run actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+        "number": 3
+      },
+      {
+        "name": "Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "number": 4
+      },
+      {
+        "name": "Authenticate independently approved successful exact QA artifact",
+        "number": 5
+      },
+      {
+        "name": "Reverify exact frozen unsigned bytes without credentials",
+        "number": 6
+      },
+      {
+        "name": "Sign detached metadata only for exact approved bytes",
+        "number": 7
+      },
+      {
+        "name": "Verify frozen signed bytes and signatures without signing key",
+        "number": 8
+      },
+      {
+        "name": "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "number": 9
+      },
+      {
+        "name": "Post Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "number": 16
+      },
+      {
+        "name": "Post Run actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+        "number": 17
+      },
+      {
+        "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+        "number": 18
+      },
+      {
+        "name": "Complete job",
+        "number": 19
+      }
+    ],
+    "sign_workflow_id": 472264610,
+    "signed_proof_sha256": "058657674b477ac04a1a13c7f858c27f9ccb00bd4de947a174ea117e406d5951",
+    "signer_controller_sha": "ff6ead77db493d4a3f094a080fb8a76080a833f4",
+    "signer_controller_tree": "39ed5e80866d8ce26d353655709e83685ec427f4"
+  },
+  "stage4": {
+    "artifact": 18099933836,
+    "artifact_name": "nexora-rc5-actual-signed-legacy-rehearsal-not-a-release",
+    "attempt": 1,
+    "controller": "28f2cd9f49d1d63ce8d3f04994fe4ee284639030",
+    "job": 162139199186,
+    "marker_sha256": "1d88c3da7fbffc28bba3917e2532c4885b86a2d0840f95c28fc9b7b6c84d2f2f",
+    "pin_sha256": "4928af1a6937c7fc634c88b11a1bc4043fffad35491eba1c132b5d2b5910e093",
+    "proof_sha256": "4a2df49ccbc908638c835e5a56c80ce4be6f99550e484cc71f85cb633e8254bd",
+    "proof_size": 9623,
+    "run": 52415877361,
+    "sha256": "f718b37fb5517eefb09b80011dd7ea271f0b5794b59c07dc0468bea8ddc7fb93",
+    "size": 2401,
+    "steps": [
+      {
+        "name": "Set up job",
+        "number": 1
+      },
+      {
+        "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+        "number": 2
+      },
+      {
+        "name": "Run actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+        "number": 3
+      },
+      {
+        "name": "Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "number": 4
+      },
+      {
+        "name": "Authenticate independently approved actual signer artifact",
+        "number": 5
+      },
+      {
+        "name": "Actual exact legacy signed apply and recovery on isolated fixtures only",
+        "number": 6
+      },
+      {
+        "name": "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "number": 7
+      },
+      {
+        "name": "Post Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "number": 12
+      },
+      {
+        "name": "Post Run actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+        "number": 13
+      },
+      {
+        "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+        "number": 14
+      },
+      {
+        "name": "Complete job",
+        "number": 15
+      }
+    ],
+    "tree": "6f54f4f8bc51e823cc52962ed9d0dc2fb11e4653",
+    "workflow": 472284478
+  }
+}
