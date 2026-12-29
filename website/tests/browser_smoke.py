@@ -128,7 +128,7 @@ def check_loaded(browser):
         expect(language.get_by_role("button", name="RU — Русский")).to_have_attribute("aria-pressed","true")
         language.get_by_role("button", name="UA — Українська").click()
         expect(page.locator("html")).to_have_attribute("lang","uk")
-        expect(page.get_by_role("heading",name="Капітал у фокусі. Гра в пріоритеті.")).to_be_visible()
+        expect(page.get_by_role("heading",name="Від рейсу до мрії.")).to_be_visible()
         expect(page.get_by_text("Чи потрібна підписка або реєстрація?",exact=True)).to_be_visible()
         expect(page.get_by_role("link",name="Конфіденційність")).to_have_attribute("href","/NEXORA/privacy.html")
         panel.get_by_role("button",name="Стабільна",exact=True).click()
