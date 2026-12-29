@@ -178,3 +178,97 @@
 @container finance (max-width: 320px) {
   :root[data-theme="rose-sunset"] .nexora-workspace .finance-heading .quick-row { grid-template-columns: minmax(0,1fr); }
 }
+
+
+/* Wave 3: actual context and accessible title on the shared native dialog.
+   No form, confirmation, quote or validation behavior is reimplemented. */
+.operation-dialog .operation-context { display: block; margin-top: 4px; color: var(--muted); overflow-wrap: anywhere; }
+:root[data-theme="rose-sunset"] .operation-dialog.glass {
+  width: min(550px,calc(100vw - 28px));
+  padding: clamp(16px,3vw,24px);
+  background: linear-gradient(145deg,var(--surface),var(--bg));
+  border: 1px solid var(--accent-line);
+  box-shadow: inset 0 1px var(--divider),0 18px 60px rgb(0 0 0/.31);
+}
+:root[data-theme="rose-sunset"] .operation-dialog::backdrop {
+  background: rgb(24 13 20/.75);
+}
+:root[data-theme="rose-sunset"] .operation-dialog form { gap: 15px; }
+:root[data-theme="rose-sunset"] .operation-dialog .dialog-header {
+  margin: 0;
+  padding-block-end: 13px;
+  border-bottom: 1px solid var(--line);
+}
+:root[data-theme="rose-sunset"] .operation-dialog .dialog-header h2 { font-size: 1.35rem; letter-spacing: -.02em; }
+:root[data-theme="rose-sunset"] .operation-dialog .dialog-header > div { min-width: 0; }
+:root[data-theme="rose-sunset"] .operation-dialog .dialog-header > button { flex: none; }
+:root[data-theme="rose-sunset"] .operation-dialog .form-grid { gap: 12px; }
+:root[data-theme="rose-sunset"] .operation-dialog .form-field { gap: 6px; }
+:root[data-theme="rose-sunset"] .operation-dialog .form-field label { color: var(--text); font-weight: 520; }
+:root[data-theme="rose-sunset"] .operation-dialog :is(input:not([type=checkbox],[type=range],[type=file]),select,textarea) {
+  background: var(--field);
+  border-color: var(--line);
+  min-height: 42px;
+}
+:root[data-theme="rose-sunset"] .operation-dialog.entry-dialog #form-amount {
+  font-size: clamp(1.2rem,3vw,1.6rem);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-theme="rose-sunset"] .operation-dialog .quote {
+  border: 1px solid var(--accent-edge);
+  background: var(--field);
+  padding: 12px;
+  gap: 8px;
+}
+:root[data-theme="rose-sunset"] .operation-dialog .quote > div { flex-wrap: wrap; }
+:root[data-theme="rose-sunset"] .operation-dialog .quote strong { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+:root[data-theme="rose-sunset"] .operation-dialog .dialog-actions {
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+:root[data-theme="rose-sunset"] .operation-dialog .dialog-actions button {
+  min-height: 43px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+/* Danger must remain distinct even though the generic primary has rose tint. */
+:root[data-theme="rose-sunset"] button.primary.danger {
+  background: #ffb4bf;
+  border-color: #ffd0d9;
+  color: #39151e;
+}
+:root[data-theme="rose-sunset"] button.primary.danger:hover:not(:disabled) { background: #ffcbd3; }
+@media (max-width: 410px) {
+  :root[data-theme="rose-sunset"] .operation-dialog .form-grid,
+  :root[data-theme="rose-sunset"] .operation-dialog .dialog-actions { grid-template-columns: minmax(0,1fr); }
+}
+
+/* Title and sidebar keep native hit-testing; no additional positioned layer. */
+:root.main-window[data-theme="rose-sunset"] .titlebar:not(.market-active) { background: transparent; border-bottom: 0; }
+:root[data-theme="rose-sunset"] .titlebar:not(.market-active) .mode-switch {
+  border-color: var(--accent-edge);
+  background: var(--workspace-inset-fill,var(--field));
+}
+:root[data-theme="rose-sunset"] .titlebar:not(.market-active) .window-controls button:focus-visible { outline-offset: -2px; }
+:root[data-theme="rose-sunset"] .sidebar .nav-group > small { color: var(--muted); font-weight: 560; }
+:root[data-theme="rose-sunset"] .nexora-workspace .sidebar-profile {
+  background: linear-gradient(135deg,var(--surface),var(--field));
+  border-color: var(--accent-edge);
+}
+:root[data-theme="rose-sunset"] .nexora-workspace .sidebar-profile strong { font-weight: 650; }
+:root[data-theme="rose-sunset"] .nexora-workspace .sidebar-profile :is(strong,.sidebar-status-text) { overflow-wrap: anywhere; }
+
+/* Profile and settings share the material and typography, not state.
+   Original controls, statuses, recovery and visibility remain intact. */
+:root[data-theme="rose-sunset"] .workspace[data-page="settings"] .settings-card,
+:root[data-theme="rose-sunset"] .workspace[data-page="profile"] .card { border-color: var(--accent-edge); }
+:root[data-theme="rose-sunset"] .workspace[data-page="settings"] .settings-card h2,
+:root[data-theme="rose-sunset"] .workspace[data-page="profile"] .card h2 { color: var(--text); font-weight: 650; }
+:root[data-theme="rose-sunset"] .workspace[data-page="settings"] .settings-card h2 svg,
+:root[data-theme="rose-sunset"] .workspace[data-page="profile"] .card .actions > svg { color: var(--accent); flex: none; }
+:root[data-theme="rose-sunset"] .workspace[data-page="settings"] .field-line { gap: 9px; }
+:root[data-theme="rose-sunset"] .workspace[data-page="settings"] .settings-card .field-line label { min-width: 0; overflow-wrap: anywhere; }
+:root[data-theme="rose-sunset"] .workspace[data-page="profile"] .card :is(p,code) { overflow-wrap: anywhere; }

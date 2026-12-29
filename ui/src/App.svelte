@@ -561,7 +561,7 @@
         </button>
       </aside>
       {/if}
-      <main class="workspace" use:trackWorkspaceFade aria-label={page==='assistant'?'NEXORA AI':t(page)}>
+      <main class="workspace" data-page={page} use:trackWorkspaceFade aria-label={page==='assistant'?'NEXORA AI':t(page)}>
         {#if guide}<Guide {locale} {go} close={()=>guide=false}/>{/if}
         <div class="workspace-content" class:finance-home={w.advanced&&page==='home'} class:simple-home={!w.advanced&&page==='home'}>
           {#if restoreSyncReason&&(page==='home'||page==='profile'||page==='settings')}

@@ -117,9 +117,9 @@
   }
 </script>
 
-<dialog bind:this={dialog} class="dialog glass" onpaste={pasteIntoForm} onclose={onClose} oncancel={(event)=>{if(busy) event.preventDefault()}}>
+<dialog bind:this={dialog} class="dialog glass operation-dialog" class:entry-dialog={spec.name==='entry'} aria-labelledby="operation-dialog-title" onpaste={pasteIntoForm} onclose={onClose} oncancel={(event)=>{if(busy) event.preventDefault()}}>
   <form onsubmit={submit}>
-    <header class="dialog-header"><div><h2>{t(spec.title)}</h2>{#if spec.description}<p>{['reconcile','reconcile-total'].includes(spec.name)||(spec.fields.length===0&&['entry-edit','farm-state'].includes(spec.name))?t(spec.description):spec.description}</p>{/if}</div>
+    <header class="dialog-header"><div><h2 id="operation-dialog-title">{t(spec.title)}</h2><small class="operation-context">{workspace.server}</small>{#if spec.description}<p>{['reconcile','reconcile-total'].includes(spec.name)||(spec.fields.length===0&&['entry-edit','farm-state'].includes(spec.name))?t(spec.description):spec.description}</p>{/if}</div>
       <button type="button" class="icon-button" aria-label={t('Закрыть')} disabled={busy} onclick={onClose}><X size={20}/></button>
     </header>
     {#if linkedSession}<p class="muted farm-form-hint">{farmText(locale,'linked')} · {jobLabel(locale,linkedSession.title)}</p>{/if}
