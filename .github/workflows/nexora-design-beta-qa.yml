@@ -63,14 +63,19 @@ jobs:
           set -euo pipefail
           test "$APPROVED_CONTROLLER_SHA" = "$GITHUB_SHA"
           test "$(git -C controller-src rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C controller-src rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA 6c20c4705e29eea3f65a3b33e0e0785661d71b4b"
+          test "$(git -C controller-src rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA 9debc6ab0d534937a480143a3621443fd63f4d27"
           python -I -B - <<'PY'
           import hashlib, pathlib, subprocess, os
           p=pathlib.Path('controller-src')
+          assert subprocess.check_output(['git','-C',str(p),'rev-parse','HEAD^1^{tree}'],text=True).strip()=='c737c6826ca1a2c0bc1f4f557b8238a5bb9311df'
+          correction=subprocess.check_output(['git','-C',str(p),'diff','--name-status','HEAD^','HEAD'],text=True).splitlines()
+          assert correction==['M\t.github/workflows/nexora-design-beta-qa.yml']
           result=subprocess.check_output(['git','-C',str(p),'diff','--name-status','6c20c4705e29eea3f65a3b33e0e0785661d71b4b','HEAD'],text=True).splitlines()
           assert sorted(result)==sorted(['A\t.github/workflows/nexora-design-beta-qa.yml','A\tpackaging/design-beta-visual-smoke.mjs'])
-          smoke=p/'packaging/design-beta-visual-smoke.mjs'
-          assert hashlib.sha256(smoke.read_bytes()).hexdigest()=='dee05f0d7d5132dada4c993f7515a81a608b240e5689ef1beba7c51e1b91bdac'
+          smoke_path='packaging/design-beta-visual-smoke.mjs'
+          assert subprocess.check_output(['git','-C',str(p),'rev-parse','HEAD:'+smoke_path],text=True).strip()=='42bd2b84b87592460d9e3ae49f19b6e7611a4008'
+          smoke=subprocess.check_output(['git','-C',str(p),'cat-file','blob','HEAD:'+smoke_path])
+          assert len(smoke)==13643 and hashlib.sha256(smoke).hexdigest()=='dee05f0d7d5132dada4c993f7515a81a608b240e5689ef1beba7c51e1b91bdac'
           prohibited=['NEXORA_GOOGLE_CLIENT_ID','NEXORA_GOOGLE_DESKTOP_SECRET','NEXORA_UPDATE_SIGNING_KEY','NEXORA_UPDATE_PUBLIC_KEY','NEXORA_VEXORA_PATH','NEXORA_VEXORA_SHA256','NEXORA_ALLOW_QA_ENDPOINT_OVERRIDE','GH_TOKEN','GITHUB_TOKEN']
           assert not any(os.environ.get(k) for k in prohibited)
           assert os.environ['NEXORA_CLOUD_ENDPOINT']==os.environ['NEXORA_AI_ENDPOINT']=='https://example.invalid/nexora-design-qa'
@@ -128,7 +133,17 @@ jobs:
           export NEXORA_CHROMIUM_EXECUTABLE="$browser"
           # The copied test is an independently pinned controller artifact, not a tracked product edit.
           test ! -e qa-source/ui/tests/.design-beta-visual-smoke.mjs
-          cp controller-src/packaging/design-beta-visual-smoke.mjs qa-source/ui/tests/.design-beta-visual-smoke.mjs
+          python -I -B - <<'PYCODE'
+          import hashlib, pathlib, subprocess
+          # Materialize verified Git object bytes, not platform-translated checkout text.
+          source='HEAD:packaging/design-beta-visual-smoke.mjs'
+          assert subprocess.check_output(['git','-C','controller-src','rev-parse',source],text=True).strip()=='42bd2b84b87592460d9e3ae49f19b6e7611a4008'
+          data=subprocess.check_output(['git','-C','controller-src','cat-file','blob',source])
+          assert len(data)==13643 and hashlib.sha256(data).hexdigest()=='dee05f0d7d5132dada4c993f7515a81a608b240e5689ef1beba7c51e1b91bdac'
+          target=pathlib.Path('qa-source/ui/tests/.design-beta-visual-smoke.mjs')
+          with target.open('xb') as f:f.write(data)
+          assert target.read_bytes()==data
+          PYCODE
           (cd qa-source && node ui/tests/.design-beta-visual-smoke.mjs)
           test -f "$proof/visual-proof.json"
           test -z "$(git -C qa-source status --porcelain --untracked-files=no)"
