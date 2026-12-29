@@ -172,10 +172,10 @@
   {@render heading(ui("Цели"),ui("Запланируй то, что действительно важно."))}
   <div class="actions page-actions"><button class="primary" onclick={()=>open(forms.goal(w))}><Plus size={18}/> {ui("Новая цель")}</button>
     <button class="secondary" aria-pressed={archive} onclick={()=>archive=!archive}><Archive size={17} aria-hidden="true"/>{f(archive?'showActiveGoals':'showArchive')}</button></div>
-  <div class="stack">
+  <div class="stack goal-gallery">
     {#each w.goals.filter(goal=>goal.archived===archive) as goal (goal.id)}
       {@const percent=goal.completed?100:progress(w.available,goal.price)}
-      <article class="glass goal-item">
+      <article class="glass goal-item" class:main-goal={goal.main&&!goal.archived}>
         <Photo {locale} entity="goal" id={goal.id} title={goal.name}/>
         <div class="item-body"><div class="between"><h2>{goal.name}</h2>{#if goal.main}<span class="pill accent">{ui("Главная")}</span>{/if}</div>
           <p class="muted">{money(goal.price)}{goal.desired_date?' · '+goal.desired_date:''}
@@ -218,9 +218,9 @@
         <span>{products.reduce((total,item)=>total+item.units,0)} {ui("шт.")}</span>
         <strong>{money(products.reduce((total,item)=>total+amount(item.cost),0n))}</strong></div>
     {/if}
-    <div class="stack">
+    <div class="stack stock-gallery" class:compact-stock={products.length<=12}>
       {#each products as item (item.id)}
-        <article class="glass list-row tall">
+        <article class="glass list-row tall stock-card">
           <Photo {locale} entity="trade" id={item.id} title={item.name}/>
           <div class="item-body"><h3>{item.name}</h3><p class="muted">{item.units} {ui("шт. ·")} {money(item.cost)}</p></div>
           <span class:positive={item.units>0} class="pill">{item.units>0?ui("В наличии"):ui("Продано")}</span>
@@ -332,7 +332,7 @@
     <select aria-label={ui("Порядок операций")} bind:value={sort} onchange={()=>offset=0}><option value="newest">{ui("Сначала новые")}</option><option value="oldest">{ui("Сначала старые")}</option><option value="amount">{ui("По сумме")}</option></select>
   </div>
   {#if copiedNotice}<p class="notice" role="status">{copiedNotice}</p>{/if}
-  <div class="stack">
+  <div class="stack history-list">
     {#each rows.slice(0,50) as row (row.id)}
       {@const outgoing=[3,4,8,11].includes(row.kind)}
       {@const incoming=[2,5,9].includes(row.kind)}
@@ -444,7 +444,7 @@
       <button class="secondary" disabled={loading} onclick={()=>directory(directoryPage)}><RefreshCw size={16}/>{t(loading?'loading':'reload')}</button></div>
     <div class="stack directory-grid" aria-busy={loading}>
       {#each players as player,index (player.nickname)}
-        <button class="glass player-card" onclick={()=>{publicPhotoError='';selectedPlayer=player;profileDialog?.showModal()}}>
+        <button class="glass player-card" class:rank-featured={page==='rankings'&&directoryPage+index<3&&Boolean(player.stats[rank])} onclick={()=>{publicPhotoError='';selectedPlayer=player;profileDialog?.showModal()}}>
           <span class="entry-icon"><UserRound size={20}/></span>
           <span class="player-title"><strong><IdentityName nickname={player.nickname} cosmetics={player.cosmetics} {locale} prefix={page==='rankings'?(directoryPage+index+1)+'. ':''}/></strong>
             <small>{player.server}{player.static_id?' · #'+player.static_id:''}</small></span>
