@@ -1,30 +1,32 @@
-"""Create NEXORA's vector identity and matching Windows, installer and web assets.
+"""Create the NEXORA Rose Sunset design-beta identity and installer art.
 
 Development-only regeneration: python -m pip install Pillow; python packaging/generate_icon.py.
-The application and installer consume the checked-in assets; no runtime image dependencies.
+The application and installer consume checked-in assets; no runtime image dependencies.
+The public site remains on its independent, released logo unless --website-brand is explicit.
 """
 from __future__ import annotations
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont
+import argparse
+from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageOps
 
 ROOT = Path(__file__).resolve().parent
 PROJECT = ROOT.parent
 BRAND = PROJECT / 'assets' / 'brand'
-# NEXORA's signature N: two upright pillars joined by one continuous
-# angled ribbon. Subtle violet facets convey depth without sacrificing
-# legibility at the 16-pixel Windows icon size.
+# The original two pillars and diagonal ribbon remain recognizable. The
+# pointed pillar tips echo the reference fox ears, not an unrelated mascot.
+# Rose ivory against a nearly black cherry tile stays distinct at 16 px.
 COLORS = {
-    'tile': ('#25263a', '#11131e'),
-    'left': ('#e8eaff', '#9f9ae5'),
-    'right': ('#c6c9ff', '#7773df'),
-    'ribbon': ('#f0edff', '#9b93f1'),
-    'facet': ('#b0b1f9', '#8d82df'),
+    'tile': ('#492036', '#190f20'),
+    'left': ('#fff3f7', '#e6a1c0'),
+    'right': ('#ffc5de', '#d45a99'),
+    'ribbon': ('#fff6f7', '#f293c4'),
+    'facet': ('#ffe1ed', '#de83b0'),
 }
 PARTS = [
-    ('left', [(13,17),(23.5,12),(23.5,49.5),(13,49.5)]),
-    ('right', [(40.5,14.5),(51,14.5),(51,47),(40.5,52)]),
-    ('ribbon', [(13,17),(23.5,12),(51,47),(40.5,52)]),
-    ('facet', [(23.5,12),(51,47),(47.8,48.5),(20.9,13.2)]),
+    ('left', [(13,8),(25,15),(24,49.5),(13,49.5)]),
+    ('right', [(40,15),(51,8),(51,47),(40,52)]),
+    ('ribbon', [(13,17),(24,12),(51,47),(40,52)]),
+    ('facet', [(24,12),(51,47),(48,48.5),(21.4,13.2)]),
 ]
 
 def gradient_hex(color):
@@ -45,7 +47,7 @@ def render(size):
     out=Image.new('RGBA',(w,w))
     mask=Image.new('L',(w,w)); ImageDraw.Draw(mask).rounded_rectangle((1*s,1*s,63*s,63*s),17*s,fill=255)
     tile=gradient_image(w,*COLORS['tile']); tile.putalpha(mask); out.alpha_composite(tile)
-    edge=Image.new('RGBA',(w,w));ImageDraw.Draw(edge).rounded_rectangle((1*s,1*s,63*s,63*s),17*s,outline=(172,177,255,120),width=max(1,round(.65*s)));out.alpha_composite(edge)
+    edge=Image.new('RGBA',(w,w));ImageDraw.Draw(edge).rounded_rectangle((1*s,1*s,63*s,63*s),17*s,outline=(255,173,210,148),width=max(1,round(.65*s)));out.alpha_composite(edge)
     for name,points in PARTS:
         mask=Image.new('L',(w,w));ImageDraw.Draw(mask).polygon([(round(x*s),round(y*s)) for x,y in points],fill=255)
         # Shared optical gradient keeps the layered N coherent.
@@ -58,29 +60,58 @@ def svg():
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
 <title>NEXORA — Signature N</title>
 <defs>{definitions}</defs>
-<rect x="1" y="1" width="62" height="62" rx="17" fill="url(#tile)" stroke="#a9adf7" stroke-opacity=".47" stroke-width=".65"/>
+<rect x="1" y="1" width="62" height="62" rx="17" fill="url(#tile)" stroke="#ffadd2" stroke-opacity=".58" stroke-width=".65"/>
 {polygons}
 </svg>\n'''
 
-def installer_brand(icon):
+def installer_brand(icon, scene_path):
+    """Tall native Inno welcome/finish illustration, no simulated UI."""
     w,h=492,942
-    im=Image.new('RGB',(w,h));px=im.load()
+    im=Image.new('RGBA',(w,h));px=im.load()
     for y in range(h):
         for x in range(w):
-            d=((x-246)/375)**2+((y-210)/570)**2
-            glow=max(0,1-d)*.9
-            px[x,y]=(round(15+22*glow),round(18+13*glow),round(31+40*glow))
+            d=((x-246)/410)**2+((y-220)/650)**2
+            glow=max(0,1-d)
+            px[x,y]=(round(24+29*glow),round(12+10*glow),round(26+12*glow),255)
+
+    # This exact local raster is the owner's original Rose Sunset artwork,
+    # already used on the site. An editorial crop retains the fox and car,
+    # never a screenshot or a painted fake installer.
+    with Image.open(scene_path) as original:
+        scene=ImageOps.fit(original.convert('RGB'),(w,500),method=Image.Resampling.LANCZOS,centering=(.39,.58))
+    scene=ImageEnhance.Brightness(scene).enhance(.87).convert('RGBA')
+    alpha=Image.new('L',(w,500));a=alpha.load()
+    def feather(t):
+        t=max(0,min(1,t))
+        return t*t*(3-2*t)
+    for y in range(500):
+        vertical=feather(y/155)*feather((499-y)/144)
+        for x in range(w):
+            horiz=feather(x/45)*feather((w-1-x)/45)
+            a[x,y]=round(255*vertical*horiz)
+    scene.putalpha(alpha)
+    im.alpha_composite(scene,(0,345))
+
     draw=ImageDraw.Draw(im)
-    for inset,alpha in [(34,1),(48,.68),(62,.45)]:
-        draw.rounded_rectangle((inset,inset,w-inset,h-inset),radius=48,outline=tuple(round(c*alpha+(1-alpha)*16) for c in (67,64,116)),width=2)
-    icon=icon.resize((158,158),Image.Resampling.LANCZOS);im.paste(icon,((w-158)//2,161),icon)
+    icon=icon.resize((154,154),Image.Resampling.LANCZOS)
+    im.alpha_composite(icon,((w-154)//2,92))
     font_file=PROJECT/'assets'/'fonts'/'Inter.ttf'
-    draw.text((w/2,383),'NEXORA',font=ImageFont.truetype(str(font_file),50),fill=(233,232,249),anchor='mm')
-    draw.text((w/2,431),'Every step counts.',font=ImageFont.truetype(str(font_file),21),fill=(171,176,210),anchor='mm')
-    draw.text((w/2,773),'WINDOWS x64',font=ImageFont.truetype(str(font_file),20),fill=(188,183,241),anchor='mm')
-    return im
+    def wordmark(text, font_size, y, tracking, color):
+        font=ImageFont.truetype(str(font_file),font_size)
+        lengths=[draw.textlength(ch,font=font) for ch in text]
+        x=(w-sum(lengths)-tracking*(len(text)-1))/2
+        for ch,advance in zip(text,lengths):
+            draw.text((x,y),ch,font=font,fill=color,anchor='lm')
+            x+=advance+tracking
+    wordmark('NEXORA',50,280,5,(255,239,248,255))
+    draw.text((w/2,331),'Every step counts.',font=ImageFont.truetype(str(font_file),21),fill=(241,199,221),anchor='mm')
+    wordmark('WINDOWS x64',20,870,2,(236,197,218,255))
+    return im.convert('RGB')
 
 def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--website-brand',action='store_true',help='Explicitly regenerate the separate website mark assets')
+    args=parser.parse_args()
     BRAND.mkdir(parents=True,exist_ok=True)
     (BRAND/'nexora-mark.svg').write_text(svg(),encoding='utf-8')
     master=render(512)
@@ -88,7 +119,10 @@ def main():
     (ROOT/'nexora.rgba').write_bytes(render(48).tobytes())
     render(256).save(ROOT/'nexora.ico',sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])
     render(160).save(ROOT/'wizard-mark.png',optimize=True)
-    installer_brand(master).save(ROOT/'wizard-brand.png',optimize=True)
-    render(128).save(PROJECT/'website'/'public'/'brand.png',optimize=True)
+    installer_brand(master, ROOT/'installer-scene.webp').save(ROOT/'wizard-brand.png',optimize=True)
+    if args.website_brand:
+        website=PROJECT/'website'/'public'
+        render(128).save(website/'brand.png',optimize=True)
+        (website/'nexora-mark.svg').write_text(svg(),encoding='utf-8')
 
 if __name__=='__main__': main()
