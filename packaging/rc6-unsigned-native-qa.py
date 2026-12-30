@@ -6,8 +6,12 @@ TREE="f3158ec344e306152f337cab7a40bec7fdac3550"
 PARENT="abb0dbcd95b3314b97d8d09cdbeb7d12cf12bd3f"
 MAIN="9d36f18bcabaf55c2293906906f32ad32e2fb0e9"
 MAIN_TREE="4725288d67c7afb6caa001d20b3061df1b894719"
-PREVIOUS_CONTROLLER="6cfad9c71edaae3aebfbb0a8799b207c53cbf3e1"
-PREVIOUS_CONTROLLER_TREE="a6c303b125db661a8fc7b7b0d50a2ea4e2128e94"
+PREVIOUS_CONTROLLER="89ac92cd937f827b8b158d045c86a0057b58734d"
+PREVIOUS_CONTROLLER_TREE="ec03aab80ae9e6753a489d5afe229f38e0cc65a0"
+ORIGINAL_CONTROLLER="6cfad9c71edaae3aebfbb0a8799b207c53cbf3e1"
+ORIGINAL_CONTROLLER_TREE="a6c303b125db661a8fc7b7b0d50a2ea4e2128e94"
+RAW_CORPUS_SHA="f1b56591eeed77220f9607bc2e6803048c3c47f23735238bbb8da0bbe582141c"
+RAW_CORPUS_BYTES=34264971
 ENDPOINT="https://example.invalid/nexora-rc6-native-qa"
 VERSION="1.0.0-rc.6"
 WORKFLOW=".github/workflows/rc6-unsigned-native-qa.yml"
@@ -29,7 +33,7 @@ PRODUCT={
 }
 RESET={"reset_native_smoke.py":"06126b26e2eaadcaf1ec3004f04e7599f1a77108","reset_native_smoke.mjs":"7c8241ce451175c84b7a52987f67dbbe520902e3"}
 FORBIDDEN=("NEXORA_GOOGLE_CLIENT_ID","NEXORA_GOOGLE_DESKTOP_SECRET","NEXORA_UPDATE_SIGNING_KEY","NEXORA_UPDATE_PUBLIC_KEY","NEXORA_VEXORA_PATH","NEXORA_VEXORA_SHA256","NEXORA_ALLOW_QA_ENDPOINT_OVERRIDE","GH_TOKEN","GITHUB_TOKEN","ACTIONS_RUNTIME_TOKEN","ACTIONS_ID_TOKEN_REQUEST_TOKEN","QA_ARTIFACT_TOKEN")
-STAGES={"startup","controller-and-product-guard","version-metadata","installer-identity-source","source-brand-bytes","preinstalled-webview","unsigned-pe","compiled-endpoints-and-icons","closed-loopback-proxy","native-smoke","installed-receipt","native-webview-flows","local-reset","final-byte-guard","proof-write"}
+STAGES={"startup","controller-and-product-guard","version-metadata","installer-identity-source","source-brand-bytes","preinstalled-webview","catalogue-proof","unsigned-pe","compiled-endpoints-and-icons","closed-loopback-proxy","native-smoke","installed-receipt","native-webview-flows","local-reset","final-byte-guard","proof-write"}
 QA_STAGE="startup"
 ERROR_TYPES={"RuntimeError","UnicodeDecodeError","UnicodeEncodeError","FileNotFoundError","PermissionError","OSError","AssertionError","ValueError","KeyError","TypeError","TimeoutExpired","CalledProcessError","JSONDecodeError","TOMLDecodeError","ConnectionError","WinError"}
 def stage(name):
@@ -54,8 +58,10 @@ def guard(controller,source):
     require(os.environ.get("NEXORA_CLOUD_ENDPOINT")==os.environ.get("NEXORA_AI_ENDPOINT")==ENDPOINT,"invalid endpoint gate")
     require(g(controller,"rev-parse","HEAD")==head and g(controller,"rev-list","--parents","-n","1","HEAD")==head+" "+PREVIOUS_CONTROLLER and g(controller,"rev-parse","HEAD^1^{tree}")==PREVIOUS_CONTROLLER_TREE,"controller ancestry invalid")
     require(set(g(controller,"diff","--name-status",PREVIOUS_CONTROLLER,head).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"controller scope invalid")
-    require(g(controller,"rev-list","--parents","-n","1",PREVIOUS_CONTROLLER)==PREVIOUS_CONTROLLER+" "+MAIN and g(controller,"rev-parse",MAIN+"^{tree}")==MAIN_TREE,"original controller ancestry invalid")
-    require(set(g(controller,"diff","--name-status",MAIN,PREVIOUS_CONTROLLER).splitlines())=={"A\t"+WORKFLOW,"A\t"+HARNESS},"original additive scope invalid")
+    require(g(controller,"rev-list","--parents","-n","1",PREVIOUS_CONTROLLER)==PREVIOUS_CONTROLLER+" "+ORIGINAL_CONTROLLER and g(controller,"rev-parse",ORIGINAL_CONTROLLER+"^{tree}")==ORIGINAL_CONTROLLER_TREE,"previous controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",ORIGINAL_CONTROLLER,PREVIOUS_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"previous correction scope invalid")
+    require(g(controller,"rev-list","--parents","-n","1",ORIGINAL_CONTROLLER)==ORIGINAL_CONTROLLER+" "+MAIN and g(controller,"rev-parse",MAIN+"^{tree}")==MAIN_TREE,"original controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",MAIN,ORIGINAL_CONTROLLER).splitlines())=={"A\t"+WORKFLOW,"A\t"+HARNESS},"original additive scope invalid")
     require(g(source,"rev-parse","HEAD")==SOURCE and g(source,"rev-parse","HEAD^{tree}")==TREE and g(source,"rev-list","--parents","-n","1","HEAD")==SOURCE+" "+PARENT,"product ancestry invalid")
     expected={("A" if p=="packaging/installer-scene.webp" else "M")+"\t"+p for p in PRODUCT}
     require(set(g(source,"diff","--name-status",PARENT,SOURCE).splitlines())==expected,"product scope invalid")
@@ -182,6 +188,18 @@ def main():
         guard_webview()
         print("PASS exact source/controller/version/brand/installer identity and preinstalled WebView2",flush=True);return
     require(phase=="native","invalid phase")
+    stage("catalogue-proof")
+    receipt=Path(os.environ["RUNNER_TEMP"])/"nexora-rc6-catalogue-proof.json"
+    require(receipt.is_file() and not receipt.is_symlink() and receipt.stat().st_size<=4096,"catalogue receipt unavailable")
+    catalogue=json.loads(receipt.read_text(encoding="utf-8"))
+    require(set(catalogue)=={"schema","source","controller","raw_sha256","raw_bytes","fixture_index_test","all_targets","embedded_digest_test","embedded_exact_bytes","supplied_corpus_test","supplied_article_count","real_network"},"catalogue receipt schema")
+    require(catalogue["schema"]==1 and catalogue["source"]==SOURCE and catalogue["controller"]==os.environ["GITHUB_SHA"]
+            and catalogue["raw_sha256"]==RAW_CORPUS_SHA and catalogue["raw_bytes"]==RAW_CORPUS_BYTES
+            and type(catalogue["supplied_article_count"]) is int and catalogue["supplied_article_count"]>25000
+            and catalogue["real_network"] is False and all(catalogue[x] is True for x in ("fixture_index_test","all_targets","embedded_digest_test","embedded_exact_bytes","supplied_corpus_test")),"catalogue receipt invalid")
+    corpus=source/"target/legal-corpus-build.json"
+    require(corpus.is_file() and corpus.stat().st_size==RAW_CORPUS_BYTES and sha(corpus)==RAW_CORPUS_SHA,"pinned corpus raw bytes changed")
+    print("PASS pinned catalogue split QA receipt",flush=True)
     stage("unsigned-pe")
     dist=source/"dist"
     files={p:dist/p for p in ("Nexora.exe","update.exe","update-recovery.exe","Nexora-Setup.exe")}
@@ -237,7 +255,7 @@ def main():
     guard(controller,source)
     stage("proof-write")
     out=runner/"nexora-rc6-unsigned-native-proof";out.mkdir(exist_ok=False)
-    result={"schema":1,"source":SOURCE,"source_tree":TREE,"controller":os.environ["GITHUB_SHA"],"version":VERSION,"sha256":hashes,"brand":arts,"compiled_icons_match":True,"installed_portable_smoke":True,"installed_exact_version_receipt":True,"native_user_flows":True,"reset_native_qa":True,"synthetic_migration":True,"unsigned":True,"binary_uploaded":False,"release_candidate":False,"real_google":False,"production_deployed":False,"real_game":False,"signed_predecessor_rehearsal":False,"installer_interactive_visual_accepted":False,"runtime_closed_proxy":True}
+    result={"schema":1,"source":SOURCE,"source_tree":TREE,"controller":os.environ["GITHUB_SHA"],"version":VERSION,"sha256":hashes,"brand":arts,"catalogue":catalogue,"compiled_icons_match":True,"installed_portable_smoke":True,"installed_exact_version_receipt":True,"native_user_flows":True,"reset_native_qa":True,"synthetic_migration":True,"unsigned":True,"binary_uploaded":False,"release_candidate":False,"real_google":False,"production_deployed":False,"real_game":False,"signed_predecessor_rehearsal":False,"installer_interactive_visual_accepted":False,"runtime_closed_proxy":True}
     (out/"native-proof.json").write_text(json.dumps(result,sort_keys=True),encoding="utf-8")
     print("PASS proof-only unsigned QA; no released binary",flush=True)
 if __name__=="__main__":

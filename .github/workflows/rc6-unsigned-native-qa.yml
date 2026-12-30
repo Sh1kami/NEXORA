@@ -67,18 +67,18 @@ jobs:
           from pathlib import Path
           root=Path("controller-src")
           path="packaging/rc6-unsigned-native-qa.py"
-          want="f5bfd4cadd54e81f576e6de250107452f5e0a424"
+          want="4ffac058fdedaad398ebc96089f6e5a5f2eb177f"
           raw=subprocess.check_output(["git","-C",str(root),"cat-file","blob",want],timeout=15)
           expected=f"100644 blob {want}\t{path}\n".encode()
           assert subprocess.check_output(["git","-C",str(root),"ls-tree","HEAD","--",path])==expected
-          assert len(raw)==18001 and hashlib.sha256(raw).hexdigest()=="bc5ccb9c67885854a8ac8f7f97f98ac35af77ac0b5a6f0706ca82a87c32f3a89"
+          assert len(raw)==20069 and hashlib.sha256(raw).hexdigest()=="c2fb2945b1c1fbac92a2e630fe61fc278443dcbae1599e25fe1ca5c1d23258c1"
           assert hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()==want
           target=Path(os.environ["RUNNER_TEMP"])/"rc6-unsigned-native-qa.py"
           with target.open("xb") as f:f.write(raw)
           '@ | python -I -B -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $qa=Join-Path $env:RUNNER_TEMP 'rc6-unsigned-native-qa.py'
-          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'bc5ccb9c67885854a8ac8f7f97f98ac35af77ac0b5a6f0706ca82a87c32f3a89') { throw 'Harness bytes changed' }
+          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'c2fb2945b1c1fbac92a2e630fe61fc278443dcbae1599e25fe1ca5c1d23258c1') { throw 'Harness bytes changed' }
           python -B $qa controller-src qa-source preflight
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Pin existing verified compiler, locked dependencies and test source
@@ -124,25 +124,101 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm --prefix ui run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Build unsigned exact non-production installer and run locked Rust QA
+      - name: Run exact locked deterministic Rust fixtures without bundled catalogue
         working-directory: qa-source
         run: |
           $ErrorActionPreference='Stop'
-          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN,Env:NEXORA_LEGAL_CORPUS,Env:NEXORA_QA_LEGAL_CORPUS,Env:NEXORA_QA_PROTOCOL_RAW,Env:NEXORA_QA_PROTOCOL_LIVE -ErrorAction SilentlyContinue
+          if (Test-Path Env:NEXORA_LEGAL_CORPUS) { throw 'Fixture build must not embed production snapshot' }
+          $env:CARGO_NET_OFFLINE='true'
+          $env:HTTP_PROXY='http://127.0.0.1:1';$env:HTTPS_PROXY=$env:HTTP_PROXY;$env:ALL_PROXY=$env:HTTP_PROXY;$env:NO_PROXY='localhost,127.0.0.1'
+          $fixtureLog=Join-Path $env:RUNNER_TEMP 'rc6-rust-fixture.log'
+          cargo test --locked --offline --target x86_64-pc-windows-msvc --all-targets | Tee-Object -FilePath $fixtureLog
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Select-String -LiteralPath $fixtureLog -Pattern '^test desktop::legal::index_preserves_history_and_server_boundaries \.\.\. ok$' -Quiet)) { throw 'Original exact fixture result missing' }
+          Write-Output 'PASS original full Rust fixtures including exact search cardinality and server boundaries'
+      - name: Build exact unsigned non-production installer with pinned actual catalogue
+        working-directory: qa-source
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN,Env:NEXORA_LEGAL_CORPUS,Env:NEXORA_QA_LEGAL_CORPUS,Env:NEXORA_QA_PROTOCOL_RAW,Env:NEXORA_QA_PROTOCOL_LIVE -ErrorAction SilentlyContinue
           if ((Get-FileHash -LiteralPath $env:NEXORA_VERIFIED_ISCC -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'eb6f4410c8db367a5f74127e8025ad2ccacc0afabbe783959d237df3050f97fb') { throw 'Compiler changed' }
           $env:CARGO_NET_OFFLINE='true'
           # No CloudEndpoint argument: exact invalid compile witness, not production Apps Script.
           ./packaging/build.ps1 -SkipInstall -Iscc $env:NEXORA_VERIFIED_ISCC
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $corpus=(Get-Item -LiteralPath target/legal-corpus-build.json).FullName
+          if ($env:NEXORA_LEGAL_CORPUS -cne $corpus -or (Get-Item -LiteralPath $corpus).Length -ne 34264971 -or (Get-FileHash -LiteralPath $corpus -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'f1b56591eeed77220f9607bc2e6803048c3c47f23735238bbb8da0bbe582141c') { throw 'Build raw catalogue differs from previously verified exact snapshot' }
+      - name: Independently test actual embedded and supplied pinned corpus offline
+        working-directory: qa-source
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN,Env:NEXORA_LEGAL_CORPUS,Env:NEXORA_QA_LEGAL_CORPUS,Env:NEXORA_QA_PROTOCOL_RAW,Env:NEXORA_QA_PROTOCOL_LIVE -ErrorAction SilentlyContinue
+          $env:CARGO_NET_OFFLINE='true'
           $env:HTTP_PROXY='http://127.0.0.1:1';$env:HTTPS_PROXY=$env:HTTP_PROXY;$env:ALL_PROXY=$env:HTTP_PROXY;$env:NO_PROXY='localhost,127.0.0.1'
-          cargo test --locked --offline --target x86_64-pc-windows-msvc --all-targets
+          $corpus=(Get-Item -LiteralPath target/legal-corpus-build.json).FullName
+          $rawsha='f1b56591eeed77220f9607bc2e6803048c3c47f23735238bbb8da0bbe582141c'
+          if ((Get-Item -LiteralPath $corpus).Length -ne 34264971 -or (Get-FileHash -LiteralPath $corpus -Algorithm SHA256).Hash.ToLowerInvariant() -cne $rawsha) { throw 'Pinned raw catalogue changed' }
+          $env:NEXORA_LEGAL_CORPUS=$corpus
+          if ($env:NEXORA_LEGAL_CORPUS -cne $corpus -or (Test-Path Env:NEXORA_QA_LEGAL_CORPUS) -or (Test-Path Env:NEXORA_QA_PROTOCOL_LIVE)) { throw 'Embedded test environment isolation invalid' }
+          $artifactLog=Join-Path $env:RUNNER_TEMP 'rc6-embedded-test-artifact.jsonl'
+          cargo test --locked --offline --target x86_64-pc-windows-msvc --bin nexora --no-run --message-format=json > $artifactLog
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $artifacts=@(Get-Content -LiteralPath $artifactLog | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'nexora' -and $_.profile.test -eq $true -and $_.executable })
+          if ($artifacts.Count -ne 1) { throw 'Expected exact embedded-corpus test executable' }
+          $env:NEXORA_QA_EMBEDDED_TEST_EXE=$artifacts[0].executable
+          @'
+          # Independently witness the exact raw member in the actual test executable;
+          # do not let the existing digest test vacuously pass on an empty build.
+          import hashlib,importlib.util,mmap,os,re
+          from pathlib import Path
+          raw_path=Path(os.environ["NEXORA_LEGAL_CORPUS"]).resolve(strict=True)
+          test=Path(os.environ["NEXORA_QA_EMBEDDED_TEST_EXE"]).resolve(strict=True)
+          parent=(Path.cwd()/"target/x86_64-pc-windows-msvc/debug/deps").resolve(strict=True)
+          assert raw_path==(Path.cwd()/"target/legal-corpus-build.json").resolve(strict=True)
+          assert test.parent==parent and re.fullmatch(r"nexora-[0-9a-f]+\.exe",test.name) and not test.is_symlink()
+          assert 0<test.stat().st_size<=512000000
+          raw=raw_path.read_bytes()
+          assert len(raw)==34264971 and hashlib.sha256(raw).hexdigest()=="f1b56591eeed77220f9607bc2e6803048c3c47f23735238bbb8da0bbe582141c"
+          spec=importlib.util.spec_from_file_location("catalogue_verify",Path.cwd()/"packaging/verify-legal-corpus.py")
+          verifier=importlib.util.module_from_spec(spec);spec.loader.exec_module(verifier)
+          with test.open("rb") as f,mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as image:
+              assert image[:2]==b"MZ" and image.find(hashlib.sha256(raw).hexdigest().encode())>=0
+              start=0;count=0;matched=False
+              while True:
+                  at=image.find(verifier.MAGIC,start)
+                  if at<0:break
+                  count+=1
+                  assert count<=verifier.MAX_CANDIDATES
+                  if verifier.exact_member(image,at,raw) is not None:
+                      matched=True;break
+                  start=at+1
+              assert matched,"Exact embedded test catalogue member missing"
+          print("PASS exact pinned raw catalogue bytes embedded in actual test binary")
+          '@ | python -I -B -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $embedded=(& $env:NEXORA_QA_EMBEDDED_TEST_EXE desktop::legal::embedded_catalogue_uses_unchanged_raw_digest --exact | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $embedded -notmatch '(?m)^test desktop::legal::embedded_catalogue_uses_unchanged_raw_digest \.\.\. ok\s*$' -or $embedded -notmatch 'test result: ok\. 1 passed; 0 failed;') { throw 'Exact embedded digest test failed or not executed' }
+          Write-Output 'PASS actual populated embedded raw digest test'
+          Remove-Item Env:NEXORA_LEGAL_CORPUS,Env:NEXORA_QA_EMBEDDED_TEST_EXE,Env:NEXORA_QA_PROTOCOL_RAW,Env:NEXORA_QA_PROTOCOL_LIVE -ErrorAction SilentlyContinue
+          $env:NEXORA_QA_LEGAL_CORPUS=$corpus
+          if ((Test-Path Env:NEXORA_LEGAL_CORPUS) -or $env:NEXORA_QA_LEGAL_CORPUS -cne $corpus -or (Test-Path Env:NEXORA_QA_PROTOCOL_LIVE) -or (Test-Path Env:NEXORA_QA_PROTOCOL_RAW)) { throw 'Supplied corpus fixture environment isolation invalid' }
+          $supplied=(cargo test --locked --offline --target x86_64-pc-windows-msvc --bin nexora desktop::legal::imports_supplied_corpus_with_separate_ooc_and_server_laws -- --ignored --exact --nocapture | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $supplied -notmatch '(?m)^test desktop::legal::imports_supplied_corpus_with_separate_ooc_and_server_laws \.\.\. ok\s*$' -or $supplied -notmatch 'test result: ok\. 1 passed; 0 failed;') { throw 'Exact supplied corpus validation failed or not executed' }
+          $countMatch=[regex]::Match($supplied,'Imported ([0-9]+) distinct articles across 19 servers and OOC')
+          if (-not $countMatch.Success -or [int]$countMatch.Groups[1].Value -le 25000) { throw 'Supplied corpus count witness missing' }
+          $count=[int]$countMatch.Groups[1].Value
+          if ((Get-Item -LiteralPath $corpus).Length -ne 34264971 -or (Get-FileHash -LiteralPath $corpus -Algorithm SHA256).Hash.ToLowerInvariant() -cne $rawsha) { throw 'Raw catalogue changed during tests' }
+          Remove-Item Env:NEXORA_QA_LEGAL_CORPUS -ErrorAction SilentlyContinue
+          $proof=[ordered]@{schema=1;source='5404d0787f47b958c9d87bdfe6fa433391ad4170';controller=$env:GITHUB_SHA;raw_sha256=$rawsha;raw_bytes=34264971;fixture_index_test=$true;all_targets=$true;embedded_digest_test=$true;embedded_exact_bytes=$true;supplied_corpus_test=$true;supplied_article_count=$count;real_network=$false}
+          $proof | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'nexora-rc6-catalogue-proof.json') -Encoding utf8
+          Write-Output "PASS actual supplied corpus validation: $count distinct articles, all 19 server scopes and OOC, offline"
       - name: Actual isolated native install, version, user flows and reset
         run: |
           $ErrorActionPreference='Stop'
           Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
           $qa=Join-Path $env:RUNNER_TEMP 'rc6-unsigned-native-qa.py'
-          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'bc5ccb9c67885854a8ac8f7f97f98ac35af77ac0b5a6f0706ca82a87c32f3a89') { throw 'Harness bytes changed' }
+          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'c2fb2945b1c1fbac92a2e630fe61fc278443dcbae1599e25fe1ca5c1d23258c1') { throw 'Harness bytes changed' }
           python -B $qa controller-src qa-source native
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Validate exact proof-only upload allowlist
@@ -152,7 +228,7 @@ jobs:
           $items=@(Get-ChildItem -LiteralPath $folder -Force)
           if ($items.Count -ne 1 -or $items[0].Name -cne 'native-proof.json' -or $items[0].PSIsContainer -or ($items[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -or $items[0].Length -gt 16384) { throw 'Proof-only allowlist mismatch' }
           $proof=Get-Content -LiteralPath $items[0].FullName -Raw | ConvertFrom-Json
-          if ($proof.source -cne '5404d0787f47b958c9d87bdfe6fa433391ad4170' -or $proof.source_tree -cne 'f3158ec344e306152f337cab7a40bec7fdac3550' -or $proof.controller -cne $env:GITHUB_SHA -or $proof.version -cne '1.0.0-rc.6' -or $proof.unsigned -ne $true -or $proof.binary_uploaded -ne $false -or $proof.real_google -ne $false -or $proof.release_candidate -ne $false -or $proof.production_deployed -ne $false -or $proof.reset_native_qa -ne $true -or $proof.installed_exact_version_receipt -ne $true -or $proof.compiled_icons_match -ne $true) { throw 'Proof fields mismatch' }
+          if ($proof.source -cne '5404d0787f47b958c9d87bdfe6fa433391ad4170' -or $proof.source_tree -cne 'f3158ec344e306152f337cab7a40bec7fdac3550' -or $proof.controller -cne $env:GITHUB_SHA -or $proof.version -cne '1.0.0-rc.6' -or $proof.unsigned -ne $true -or $proof.binary_uploaded -ne $false -or $proof.real_google -ne $false -or $proof.release_candidate -ne $false -or $proof.production_deployed -ne $false -or $proof.reset_native_qa -ne $true -or $proof.installed_exact_version_receipt -ne $true -or $proof.compiled_icons_match -ne $true -or $proof.catalogue.raw_sha256 -cne 'f1b56591eeed77220f9607bc2e6803048c3c47f23735238bbb8da0bbe582141c' -or $proof.catalogue.embedded_exact_bytes -ne $true -or $proof.catalogue.supplied_corpus_test -ne $true -or $proof.catalogue.fixture_index_test -ne $true) { throw 'Proof fields mismatch' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: nexora-rc6-unsigned-native-proof-not-a-release
