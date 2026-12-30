@@ -67,18 +67,18 @@ jobs:
           from pathlib import Path
           root=Path("controller-src")
           path="packaging/rc6-unsigned-native-qa.py"
-          want="4ffac058fdedaad398ebc96089f6e5a5f2eb177f"
+          want="5a6436e483a544d4e5d81f797781f3da16687f06"
           raw=subprocess.check_output(["git","-C",str(root),"cat-file","blob",want],timeout=15)
           expected=f"100644 blob {want}\t{path}\n".encode()
           assert subprocess.check_output(["git","-C",str(root),"ls-tree","HEAD","--",path])==expected
-          assert len(raw)==20069 and hashlib.sha256(raw).hexdigest()=="c2fb2945b1c1fbac92a2e630fe61fc278443dcbae1599e25fe1ca5c1d23258c1"
+          assert len(raw)==20581 and hashlib.sha256(raw).hexdigest()=="caa3da7b8767a2c6e0f9877cb253c348a34034e2a9d75a754677b79c45129e5f"
           assert hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()==want
           target=Path(os.environ["RUNNER_TEMP"])/"rc6-unsigned-native-qa.py"
           with target.open("xb") as f:f.write(raw)
           '@ | python -I -B -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $qa=Join-Path $env:RUNNER_TEMP 'rc6-unsigned-native-qa.py'
-          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'c2fb2945b1c1fbac92a2e630fe61fc278443dcbae1599e25fe1ca5c1d23258c1') { throw 'Harness bytes changed' }
+          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'caa3da7b8767a2c6e0f9877cb253c348a34034e2a9d75a754677b79c45129e5f') { throw 'Harness bytes changed' }
           python -B $qa controller-src qa-source preflight
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Pin existing verified compiler, locked dependencies and test source
@@ -164,7 +164,7 @@ jobs:
           $artifactLog=Join-Path $env:RUNNER_TEMP 'rc6-embedded-test-artifact.jsonl'
           cargo test --locked --offline --target x86_64-pc-windows-msvc --bin nexora --no-run --message-format=json > $artifactLog
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $artifacts=@(Get-Content -LiteralPath $artifactLog | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'nexora' -and $_.profile.test -eq $true -and $_.executable })
+          $artifacts=@(Get-Content -LiteralPath $artifactLog | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -ceq 'nexora' -and @($_.target.kind).Count -eq 1 -and $_.target.kind[0] -ceq 'bin' -and $_.profile.test -eq $true -and $_.executable })
           if ($artifacts.Count -ne 1) { throw 'Expected exact embedded-corpus test executable' }
           $env:NEXORA_QA_EMBEDDED_TEST_EXE=$artifacts[0].executable
           @'
@@ -173,10 +173,28 @@ jobs:
           import hashlib,importlib.util,mmap,os,re
           from pathlib import Path
           raw_path=Path(os.environ["NEXORA_LEGAL_CORPUS"]).resolve(strict=True)
-          test=Path(os.environ["NEXORA_QA_EMBEDDED_TEST_EXE"]).resolve(strict=True)
-          parent=(Path.cwd()/"target/x86_64-pc-windows-msvc/debug/deps").resolve(strict=True)
-          assert raw_path==(Path.cwd()/"target/legal-corpus-build.json").resolve(strict=True)
-          assert test.parent==parent and re.fullmatch(r"nexora-[0-9a-f]+\.exe",test.name) and not test.is_symlink()
+          # Cargo 1.101 emits the reviewed package artifact under debug/build/nexora/<hash>/out.
+          # Use the uniquely selected Cargo JSON binary, never glob or choose an arbitrary file.
+          import stat
+          source=Path.cwd().resolve(strict=True)
+          candidate=Path(os.environ["NEXORA_QA_EMBEDDED_TEST_EXE"])
+          assert candidate.is_absolute() and ".." not in candidate.parts
+          root=source/"target"/"x86_64-pc-windows-msvc"/"debug"
+          assert root==root.resolve(strict=True)
+          test=candidate.resolve(strict=True)
+          assert candidate==test and test.is_relative_to(root)
+          rel=test.relative_to(root).parts
+          match=re.fullmatch(r"nexora-([0-9a-f]{16})\.exe",test.name)
+          assert match,"Unexpected test executable name"
+          token=match.group(1)
+          valid=(rel==("deps",test.name) or rel==("build","nexora",token,"out",test.name))
+          assert valid,"Unexpected Cargo test artifact layout"
+          # Reject any reparse point or nonregular leaf along the reviewed target subtree.
+          for part in [source/"target",source/"target"/"x86_64-pc-windows-msvc",root,*[root.joinpath(*rel[:i]) for i in range(1,len(rel)+1)]]:
+              mode=part.lstat()
+              assert not part.is_symlink() and not (getattr(mode,"st_file_attributes",0)&getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0x400))
+              assert stat.S_ISREG(mode.st_mode) if part==test else stat.S_ISDIR(mode.st_mode)
+          assert raw_path==(source/"target/legal-corpus-build.json").resolve(strict=True)
           assert 0<test.stat().st_size<=512000000
           raw=raw_path.read_bytes()
           assert len(raw)==34264971 and hashlib.sha256(raw).hexdigest()=="f1b56591eeed77220f9607bc2e6803048c3c47f23735238bbb8da0bbe582141c"
@@ -218,7 +236,7 @@ jobs:
           $ErrorActionPreference='Stop'
           Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
           $qa=Join-Path $env:RUNNER_TEMP 'rc6-unsigned-native-qa.py'
-          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'c2fb2945b1c1fbac92a2e630fe61fc278443dcbae1599e25fe1ca5c1d23258c1') { throw 'Harness bytes changed' }
+          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'caa3da7b8767a2c6e0f9877cb253c348a34034e2a9d75a754677b79c45129e5f') { throw 'Harness bytes changed' }
           python -B $qa controller-src qa-source native
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Validate exact proof-only upload allowlist

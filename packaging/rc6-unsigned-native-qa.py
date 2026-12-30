@@ -6,8 +6,10 @@ TREE="f3158ec344e306152f337cab7a40bec7fdac3550"
 PARENT="abb0dbcd95b3314b97d8d09cdbeb7d12cf12bd3f"
 MAIN="9d36f18bcabaf55c2293906906f32ad32e2fb0e9"
 MAIN_TREE="4725288d67c7afb6caa001d20b3061df1b894719"
-PREVIOUS_CONTROLLER="89ac92cd937f827b8b158d045c86a0057b58734d"
-PREVIOUS_CONTROLLER_TREE="ec03aab80ae9e6753a489d5afe229f38e0cc65a0"
+PREVIOUS_CONTROLLER="0000bbe420e720c9d9ba64e5f05a626f71bcfc56"
+PREVIOUS_CONTROLLER_TREE="f93407815c206d0043c1f6fdb138fe71f5caf151"
+UTF8_CONTROLLER="89ac92cd937f827b8b158d045c86a0057b58734d"
+UTF8_CONTROLLER_TREE="ec03aab80ae9e6753a489d5afe229f38e0cc65a0"
 ORIGINAL_CONTROLLER="6cfad9c71edaae3aebfbb0a8799b207c53cbf3e1"
 ORIGINAL_CONTROLLER_TREE="a6c303b125db661a8fc7b7b0d50a2ea4e2128e94"
 RAW_CORPUS_SHA="f1b56591eeed77220f9607bc2e6803048c3c47f23735238bbb8da0bbe582141c"
@@ -58,8 +60,10 @@ def guard(controller,source):
     require(os.environ.get("NEXORA_CLOUD_ENDPOINT")==os.environ.get("NEXORA_AI_ENDPOINT")==ENDPOINT,"invalid endpoint gate")
     require(g(controller,"rev-parse","HEAD")==head and g(controller,"rev-list","--parents","-n","1","HEAD")==head+" "+PREVIOUS_CONTROLLER and g(controller,"rev-parse","HEAD^1^{tree}")==PREVIOUS_CONTROLLER_TREE,"controller ancestry invalid")
     require(set(g(controller,"diff","--name-status",PREVIOUS_CONTROLLER,head).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"controller scope invalid")
-    require(g(controller,"rev-list","--parents","-n","1",PREVIOUS_CONTROLLER)==PREVIOUS_CONTROLLER+" "+ORIGINAL_CONTROLLER and g(controller,"rev-parse",ORIGINAL_CONTROLLER+"^{tree}")==ORIGINAL_CONTROLLER_TREE,"previous controller ancestry invalid")
-    require(set(g(controller,"diff","--name-status",ORIGINAL_CONTROLLER,PREVIOUS_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"previous correction scope invalid")
+    require(g(controller,"rev-list","--parents","-n","1",PREVIOUS_CONTROLLER)==PREVIOUS_CONTROLLER+" "+UTF8_CONTROLLER and g(controller,"rev-parse",UTF8_CONTROLLER+"^{tree}")==UTF8_CONTROLLER_TREE,"previous controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",UTF8_CONTROLLER,PREVIOUS_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"previous correction scope invalid")
+    require(g(controller,"rev-list","--parents","-n","1",UTF8_CONTROLLER)==UTF8_CONTROLLER+" "+ORIGINAL_CONTROLLER and g(controller,"rev-parse",ORIGINAL_CONTROLLER+"^{tree}")==ORIGINAL_CONTROLLER_TREE,"UTF8 controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",ORIGINAL_CONTROLLER,UTF8_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"UTF8 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",ORIGINAL_CONTROLLER)==ORIGINAL_CONTROLLER+" "+MAIN and g(controller,"rev-parse",MAIN+"^{tree}")==MAIN_TREE,"original controller ancestry invalid")
     require(set(g(controller,"diff","--name-status",MAIN,ORIGINAL_CONTROLLER).splitlines())=={"A\t"+WORKFLOW,"A\t"+HARNESS},"original additive scope invalid")
     require(g(source,"rev-parse","HEAD")==SOURCE and g(source,"rev-parse","HEAD^{tree}")==TREE and g(source,"rev-list","--parents","-n","1","HEAD")==SOURCE+" "+PARENT,"product ancestry invalid")
