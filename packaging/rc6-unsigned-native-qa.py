@@ -1,11 +1,18 @@
 """Disposable hosted Windows unsigned installer QA; not a release or signed candidate."""
 import hashlib, json, os, re, socket, struct, subprocess, sys, tempfile, zlib
 from pathlib import Path
-SOURCE="5404d0787f47b958c9d87bdfe6fa433391ad4170"
-TREE="f3158ec344e306152f337cab7a40bec7fdac3550"
+SOURCE="58d7390fa711da03875add912f1bac9f68da8577"
+TREE="668ec39f233777b7d0aab68ccab2b74e31b3f1c8"
+DESIGN_SOURCE="5404d0787f47b958c9d87bdfe6fa433391ad4170"
+DESIGN_TREE="f3158ec344e306152f337cab7a40bec7fdac3550"
+LEGAL_PATH="src/desktop/legal.rs"
+LEGAL_BASE_BLOB="941a42a7be349d390834f96e6e35ecf41b10ee24"
+LEGAL_BLOB="7d580ac8499eba9a2fa9817725345d3e9c51c57d"
 PARENT="abb0dbcd95b3314b97d8d09cdbeb7d12cf12bd3f"
 MAIN="9d36f18bcabaf55c2293906906f32ad32e2fb0e9"
 MAIN_TREE="4725288d67c7afb6caa001d20b3061df1b894719"
+V4_CONTROLLER="be318287f6f2b8e5f356691f898c3cd4c634d621"
+V4_CONTROLLER_TREE="0bd52a83eff18762dd94da4fc404b86c43e544a0"
 PREVIOUS_CONTROLLER="0000bbe420e720c9d9ba64e5f05a626f71bcfc56"
 PREVIOUS_CONTROLLER_TREE="f93407815c206d0043c1f6fdb138fe71f5caf151"
 UTF8_CONTROLLER="89ac92cd937f827b8b158d045c86a0057b58734d"
@@ -58,18 +65,24 @@ def guard(controller,source):
     require(re.fullmatch("[0-9a-f]{40}",head) and head==os.environ.get("APPROVED_CONTROLLER_SHA")==os.environ.get("GITHUB_WORKFLOW_SHA"),"controller approval invalid")
     require(not any(os.environ.get(k) for k in FORBIDDEN),"unexpected credential configuration")
     require(os.environ.get("NEXORA_CLOUD_ENDPOINT")==os.environ.get("NEXORA_AI_ENDPOINT")==ENDPOINT,"invalid endpoint gate")
-    require(g(controller,"rev-parse","HEAD")==head and g(controller,"rev-list","--parents","-n","1","HEAD")==head+" "+PREVIOUS_CONTROLLER and g(controller,"rev-parse","HEAD^1^{tree}")==PREVIOUS_CONTROLLER_TREE,"controller ancestry invalid")
-    require(set(g(controller,"diff","--name-status",PREVIOUS_CONTROLLER,head).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"controller scope invalid")
+    require(g(controller,"rev-parse","HEAD")==head and g(controller,"rev-list","--parents","-n","1","HEAD")==head+" "+V4_CONTROLLER and g(controller,"rev-parse","HEAD^1^{tree}")==V4_CONTROLLER_TREE,"controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",V4_CONTROLLER,head).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"controller scope invalid")
+    require(g(controller,"rev-list","--parents","-n","1",V4_CONTROLLER)==V4_CONTROLLER+" "+PREVIOUS_CONTROLLER and g(controller,"rev-parse",PREVIOUS_CONTROLLER+"^{tree}")==PREVIOUS_CONTROLLER_TREE,"V4 controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",PREVIOUS_CONTROLLER,V4_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"V4 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",PREVIOUS_CONTROLLER)==PREVIOUS_CONTROLLER+" "+UTF8_CONTROLLER and g(controller,"rev-parse",UTF8_CONTROLLER+"^{tree}")==UTF8_CONTROLLER_TREE,"previous controller ancestry invalid")
     require(set(g(controller,"diff","--name-status",UTF8_CONTROLLER,PREVIOUS_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"previous correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",UTF8_CONTROLLER)==UTF8_CONTROLLER+" "+ORIGINAL_CONTROLLER and g(controller,"rev-parse",ORIGINAL_CONTROLLER+"^{tree}")==ORIGINAL_CONTROLLER_TREE,"UTF8 controller ancestry invalid")
     require(set(g(controller,"diff","--name-status",ORIGINAL_CONTROLLER,UTF8_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"UTF8 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",ORIGINAL_CONTROLLER)==ORIGINAL_CONTROLLER+" "+MAIN and g(controller,"rev-parse",MAIN+"^{tree}")==MAIN_TREE,"original controller ancestry invalid")
     require(set(g(controller,"diff","--name-status",MAIN,ORIGINAL_CONTROLLER).splitlines())=={"A\t"+WORKFLOW,"A\t"+HARNESS},"original additive scope invalid")
-    require(g(source,"rev-parse","HEAD")==SOURCE and g(source,"rev-parse","HEAD^{tree}")==TREE and g(source,"rev-list","--parents","-n","1","HEAD")==SOURCE+" "+PARENT,"product ancestry invalid")
+    require(g(source,"rev-parse","HEAD")==SOURCE and g(source,"rev-parse","HEAD^{tree}")==TREE and g(source,"rev-list","--parents","-n","1","HEAD")==SOURCE+" "+DESIGN_SOURCE,"product ancestry invalid")
+    require(g(source,"rev-parse",DESIGN_SOURCE+"^{tree}")==DESIGN_TREE and g(source,"rev-list","--parents","-n","1",DESIGN_SOURCE)==DESIGN_SOURCE+" "+PARENT,"design product ancestry invalid")
     expected={("A" if p=="packaging/installer-scene.webp" else "M")+"\t"+p for p in PRODUCT}
-    require(set(g(source,"diff","--name-status",PARENT,SOURCE).splitlines())==expected,"product scope invalid")
-    for p,h in PRODUCT.items():require(blob(git(source,"show",SOURCE+":"+p))==h,"product blob mismatch")
+    require(set(g(source,"diff","--name-status",PARENT,DESIGN_SOURCE).splitlines())==expected,"design product scope invalid")
+    for p,h in PRODUCT.items():
+        require(blob(git(source,"show",DESIGN_SOURCE+":"+p))==h and blob(git(source,"show",SOURCE+":"+p))==h,"product blob mismatch")
+    require(set(g(source,"diff","--name-status",DESIGN_SOURCE,SOURCE).splitlines())=={"M\t"+LEGAL_PATH},"legal correction scope invalid")
+    require(blob(git(source,"show",DESIGN_SOURCE+":"+LEGAL_PATH))==LEGAL_BASE_BLOB and blob(git(source,"show",SOURCE+":"+LEGAL_PATH))==LEGAL_BLOB,"legal correction blob mismatch")
     require(not g(source,"status","--porcelain","--untracked-files=no"),"tracked product changed")
 def png(raw):
     require(raw[:8]==b"\x89PNG\r\n\x1a\n","bad PNG signature")

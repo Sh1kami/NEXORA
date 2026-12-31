@@ -47,7 +47,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 5404d0787f47b958c9d87bdfe6fa433391ad4170
+          ref: 58d7390fa711da03875add912f1bac9f68da8577
           path: qa-source
           persist-credentials: false
           fetch-depth: 0
@@ -67,18 +67,18 @@ jobs:
           from pathlib import Path
           root=Path("controller-src")
           path="packaging/rc6-unsigned-native-qa.py"
-          want="5a6436e483a544d4e5d81f797781f3da16687f06"
+          want="946fe7a7918c9079dfca6fe56c1dcfe0eed8c0c5"
           raw=subprocess.check_output(["git","-C",str(root),"cat-file","blob",want],timeout=15)
           expected=f"100644 blob {want}\t{path}\n".encode()
           assert subprocess.check_output(["git","-C",str(root),"ls-tree","HEAD","--",path])==expected
-          assert len(raw)==20581 and hashlib.sha256(raw).hexdigest()=="caa3da7b8767a2c6e0f9877cb253c348a34034e2a9d75a754677b79c45129e5f"
+          assert len(raw)==21928 and hashlib.sha256(raw).hexdigest()=="6d1b345ba7599b9189b1bb43a3d53ec48c0bca1fff66b17274fded59828adf86"
           assert hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()==want
           target=Path(os.environ["RUNNER_TEMP"])/"rc6-unsigned-native-qa.py"
           with target.open("xb") as f:f.write(raw)
           '@ | python -I -B -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $qa=Join-Path $env:RUNNER_TEMP 'rc6-unsigned-native-qa.py'
-          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'caa3da7b8767a2c6e0f9877cb253c348a34034e2a9d75a754677b79c45129e5f') { throw 'Harness bytes changed' }
+          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne '6d1b345ba7599b9189b1bb43a3d53ec48c0bca1fff66b17274fded59828adf86') { throw 'Harness bytes changed' }
           python -B $qa controller-src qa-source preflight
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Pin existing verified compiler, locked dependencies and test source
@@ -136,6 +136,7 @@ jobs:
           cargo test --locked --offline --target x86_64-pc-windows-msvc --all-targets | Tee-Object -FilePath $fixtureLog
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Select-String -LiteralPath $fixtureLog -Pattern '^test desktop::legal::index_preserves_history_and_server_boundaries \.\.\. ok$' -Quiet)) { throw 'Original exact fixture result missing' }
+          if (-not (Select-String -LiteralPath $fixtureLog -Pattern '^test desktop::legal::procedural_topics_support_verified_edition_phrasing_without_cross_server_lookup \.\.\. ok$' -Quiet)) { throw 'New exact procedural fixture result missing' }
           Write-Output 'PASS original full Rust fixtures including exact search cardinality and server boundaries'
       - name: Build exact unsigned non-production installer with pinned actual catalogue
         working-directory: qa-source
@@ -228,7 +229,7 @@ jobs:
           $count=[int]$countMatch.Groups[1].Value
           if ((Get-Item -LiteralPath $corpus).Length -ne 34264971 -or (Get-FileHash -LiteralPath $corpus -Algorithm SHA256).Hash.ToLowerInvariant() -cne $rawsha) { throw 'Raw catalogue changed during tests' }
           Remove-Item Env:NEXORA_QA_LEGAL_CORPUS -ErrorAction SilentlyContinue
-          $proof=[ordered]@{schema=1;source='5404d0787f47b958c9d87bdfe6fa433391ad4170';controller=$env:GITHUB_SHA;raw_sha256=$rawsha;raw_bytes=34264971;fixture_index_test=$true;all_targets=$true;embedded_digest_test=$true;embedded_exact_bytes=$true;supplied_corpus_test=$true;supplied_article_count=$count;real_network=$false}
+          $proof=[ordered]@{schema=1;source='58d7390fa711da03875add912f1bac9f68da8577';controller=$env:GITHUB_SHA;raw_sha256=$rawsha;raw_bytes=34264971;fixture_index_test=$true;all_targets=$true;embedded_digest_test=$true;embedded_exact_bytes=$true;supplied_corpus_test=$true;supplied_article_count=$count;real_network=$false}
           $proof | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'nexora-rc6-catalogue-proof.json') -Encoding utf8
           Write-Output "PASS actual supplied corpus validation: $count distinct articles, all 19 server scopes and OOC, offline"
       - name: Actual isolated native install, version, user flows and reset
@@ -236,7 +237,7 @@ jobs:
           $ErrorActionPreference='Stop'
           Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
           $qa=Join-Path $env:RUNNER_TEMP 'rc6-unsigned-native-qa.py'
-          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'caa3da7b8767a2c6e0f9877cb253c348a34034e2a9d75a754677b79c45129e5f') { throw 'Harness bytes changed' }
+          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne '6d1b345ba7599b9189b1bb43a3d53ec48c0bca1fff66b17274fded59828adf86') { throw 'Harness bytes changed' }
           python -B $qa controller-src qa-source native
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Validate exact proof-only upload allowlist
@@ -246,7 +247,7 @@ jobs:
           $items=@(Get-ChildItem -LiteralPath $folder -Force)
           if ($items.Count -ne 1 -or $items[0].Name -cne 'native-proof.json' -or $items[0].PSIsContainer -or ($items[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -or $items[0].Length -gt 16384) { throw 'Proof-only allowlist mismatch' }
           $proof=Get-Content -LiteralPath $items[0].FullName -Raw | ConvertFrom-Json
-          if ($proof.source -cne '5404d0787f47b958c9d87bdfe6fa433391ad4170' -or $proof.source_tree -cne 'f3158ec344e306152f337cab7a40bec7fdac3550' -or $proof.controller -cne $env:GITHUB_SHA -or $proof.version -cne '1.0.0-rc.6' -or $proof.unsigned -ne $true -or $proof.binary_uploaded -ne $false -or $proof.real_google -ne $false -or $proof.release_candidate -ne $false -or $proof.production_deployed -ne $false -or $proof.reset_native_qa -ne $true -or $proof.installed_exact_version_receipt -ne $true -or $proof.compiled_icons_match -ne $true -or $proof.catalogue.raw_sha256 -cne 'f1b56591eeed77220f9607bc2e6803048c3c47f23735238bbb8da0bbe582141c' -or $proof.catalogue.embedded_exact_bytes -ne $true -or $proof.catalogue.supplied_corpus_test -ne $true -or $proof.catalogue.fixture_index_test -ne $true) { throw 'Proof fields mismatch' }
+          if ($proof.source -cne '58d7390fa711da03875add912f1bac9f68da8577' -or $proof.source_tree -cne '668ec39f233777b7d0aab68ccab2b74e31b3f1c8' -or $proof.controller -cne $env:GITHUB_SHA -or $proof.version -cne '1.0.0-rc.6' -or $proof.unsigned -ne $true -or $proof.binary_uploaded -ne $false -or $proof.real_google -ne $false -or $proof.release_candidate -ne $false -or $proof.production_deployed -ne $false -or $proof.reset_native_qa -ne $true -or $proof.installed_exact_version_receipt -ne $true -or $proof.compiled_icons_match -ne $true -or $proof.catalogue.raw_sha256 -cne 'f1b56591eeed77220f9607bc2e6803048c3c47f23735238bbb8da0bbe582141c' -or $proof.catalogue.embedded_exact_bytes -ne $true -or $proof.catalogue.supplied_corpus_test -ne $true -or $proof.catalogue.fixture_index_test -ne $true) { throw 'Proof fields mismatch' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: nexora-rc6-unsigned-native-proof-not-a-release
