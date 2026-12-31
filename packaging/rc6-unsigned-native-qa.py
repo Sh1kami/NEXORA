@@ -11,6 +11,8 @@ LEGAL_BLOB="7d580ac8499eba9a2fa9817725345d3e9c51c57d"
 PARENT="abb0dbcd95b3314b97d8d09cdbeb7d12cf12bd3f"
 MAIN="9d36f18bcabaf55c2293906906f32ad32e2fb0e9"
 MAIN_TREE="4725288d67c7afb6caa001d20b3061df1b894719"
+V6_CONTROLLER="38125ae71bfe0119ad12d3eb898f9903990a3438"
+V6_CONTROLLER_TREE="826b1ce1c7b7fb5b88f00c1df449e6f0717727c7"
 V5_CONTROLLER="7d5378b857f092b7f99fc502e826ff825ffbadea"
 V5_CONTROLLER_TREE="8f55228884558c48513a61baee9a71de2e20ea59"
 V4_CONTROLLER="be318287f6f2b8e5f356691f898c3cd4c634d621"
@@ -67,8 +69,10 @@ def guard(controller,source):
     require(re.fullmatch("[0-9a-f]{40}",head) and head==os.environ.get("APPROVED_CONTROLLER_SHA")==os.environ.get("GITHUB_WORKFLOW_SHA"),"controller approval invalid")
     require(not any(os.environ.get(k) for k in FORBIDDEN),"unexpected credential configuration")
     require(os.environ.get("NEXORA_CLOUD_ENDPOINT")==os.environ.get("NEXORA_AI_ENDPOINT")==ENDPOINT,"invalid endpoint gate")
-    require(g(controller,"rev-parse","HEAD")==head and g(controller,"rev-list","--parents","-n","1","HEAD")==head+" "+V5_CONTROLLER and g(controller,"rev-parse","HEAD^1^{tree}")==V5_CONTROLLER_TREE,"controller ancestry invalid")
-    require(set(g(controller,"diff","--name-status",V5_CONTROLLER,head).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"controller scope invalid")
+    require(g(controller,"rev-parse","HEAD")==head and g(controller,"rev-list","--parents","-n","1","HEAD")==head+" "+V6_CONTROLLER and g(controller,"rev-parse","HEAD^1^{tree}")==V6_CONTROLLER_TREE,"controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",V6_CONTROLLER,head).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"controller scope invalid")
+    require(g(controller,"rev-list","--parents","-n","1",V6_CONTROLLER)==V6_CONTROLLER+" "+V5_CONTROLLER and g(controller,"rev-parse",V5_CONTROLLER+"^{tree}")==V5_CONTROLLER_TREE,"V6 controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",V5_CONTROLLER,V6_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"V6 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",V5_CONTROLLER)==V5_CONTROLLER+" "+V4_CONTROLLER and g(controller,"rev-parse",V4_CONTROLLER+"^{tree}")==V4_CONTROLLER_TREE,"V5 controller ancestry invalid")
     require(set(g(controller,"diff","--name-status",V4_CONTROLLER,V5_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"V5 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",V4_CONTROLLER)==V4_CONTROLLER+" "+PREVIOUS_CONTROLLER and g(controller,"rev-parse",PREVIOUS_CONTROLLER+"^{tree}")==PREVIOUS_CONTROLLER_TREE,"V4 controller ancestry invalid")
@@ -200,6 +204,140 @@ def run_case(args, cwd, env, timeout, label):
     require(result.returncode==0,label+" failed")
     print("PASS "+label,flush=True)
     return result.stdout
+STARTUP_PAIR_SOURCE = r'''# Executed on the disposable, credential-free GitHub-hosted Windows runner only.
+# Same product binary, source and existing smoke checks, with fresh profiles.
+import importlib.util, json, os, re, shutil, sys, tempfile
+from pathlib import Path
+def safe_diagnostic(raw, work):
+    text=raw[-12288:].decode("utf-8",errors="replace")
+    tags=[]
+    groups={
+        "webview2":("webview2","corewebview","webview creation","failed to create webview"),
+        "tauri-setup":("error while setting up app","tauri::","tauri error"),
+        "tray":("system tray unavailable","tray icon","shell_traywnd","notification area"),
+        "access-denied":("access is denied","permission denied","отказано в доступе"),
+        "missing-path":("cannot find the path specified","cannot find the file specified"),
+        "database":("sqlite","database is locked","ledger.sqlite3"),
+        "installation-lock":("уже запущена или обновляется","app.lock"),
+        "panic":("panicked at","panic occurred"),
+        "rust-error":("error: ",),
+        "window-timeout":("expected {","observed windows"),
+    }
+    low=text.casefold()
+    for tag, needles in groups.items():
+        if any(needle in low for needle in needles):tags.append(tag)
+    ex=re.search(r"Application PID [0-9]+ exited with code ([0-9]{1,10})(?:\b|$)",text)
+    code=int(ex.group(1)) if ex and int(ex.group(1))<=0xffffffff else None
+    # Numeric code from narrow Windows error marker only; never echo raw message.
+    hr=re.search(r"(?i)(?:HRESULT\s*[:=]?\s*|Error\s*\()0x([0-9a-f]{8})\b",text)
+    locations=re.findall(r'(?i)(?:[/\\]|\b)(main|native|backdrop|update_paths|updates|start_menu|local_reset_restart)\.rs:([1-9][0-9]{0,3})(?::[0-9]+)?',text)
+    line=">".join(f"{name.casefold()}:{number}" for name,number in locations[-3:])
+    return "startup-tags="+(",".join(tags) or "unknown")+" exit="+(str(code) if code is not None else "unknown")+" hresult="+("0x"+hr.group(1).lower() if hr else "unknown")+" locations="+(line or "unknown")
+
+def load_module(name,path):
+    spec=importlib.util.spec_from_file_location(name,path)
+    module=importlib.util.module_from_spec(spec)
+    sys.modules[name]=module
+    spec.loader.exec_module(module)
+    return module
+def main():
+    if os.name!="nt" or os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted": raise RuntimeError("not hosted")
+    root=Path(sys.argv[1]).resolve(strict=True)
+    dist=Path(sys.argv[2]).resolve(strict=True)
+    outer=Path(sys.argv[3]).resolve(strict=True)
+    mode=sys.argv[4]
+    assert mode in ("private-probe","default-probe","default-full")
+    assert dist==root/"dist" and outer.is_dir()
+    # Existing exact reviewed GUI process launcher inherits only stdin/stdout/stderr.
+    smoke=load_module("smoke_windows",root/"packaging/smoke_windows.py")
+    helper=load_module("vexora_native_smoke",root/"packaging/vexora_native_smoke.py")
+    helper.redact_diagnostics=safe_diagnostic
+    with tempfile.TemporaryDirectory(prefix=mode+"-",dir=outer,ignore_cleanup_errors=True) as folder:
+        work=Path(folder)
+        for key in ("APPDATA","LOCALAPPDATA","TEMP","TMP","USERPROFILE","HOME"):
+            path=work/key.lower();path.mkdir()
+            os.environ[key]=str(path)
+        # tempfile caches the directory in its process; the child and exact
+        # smoke test get independent fresh directories under this probe.
+        tempfile.tempdir=str(work/"temp")
+        result={}
+        desktop=helper.diagnostic_desktop(smoke,work,result,work/"diagnostic.json",private=mode=="private-probe")
+        original_enter=type(desktop).__enter__
+        def checked_enter(self):
+            value=original_enter(self)
+            assert result.get("desktopMode")==("private-debug" if mode=="private-probe" else "hosted-interactive-default")
+            print("DESKTOP_WITNESS mode="+mode+" explorer_tray="+str(result.get("explorerTrayPresent") is True).lower(),flush=True)
+            if mode!="private-probe" and result.get("explorerTrayPresent") is not True:
+                raise RuntimeError("hosted default tray unavailable")
+            return value
+        type(desktop).__enter__=checked_enter
+        try:
+            if mode=="default-full":
+                # Same smoke.main, same product binaries, every original assertion.
+                # The only substituted component is the already reviewed hosted
+                # desktop launcher, with narrow inherited diagnostic handles.
+                smoke.Desktop=lambda:desktop
+                sys.argv=[str(root/"packaging/smoke_windows.py"),"--dist",str(dist)]
+                smoke.main()
+            else:
+                exe=Path(shutil.copy2(dist/"Nexora.exe",work))
+                for name in ("update.exe","update-recovery.exe"):shutil.copy2(dist/name,work)
+                with desktop:
+                    smoke.run_app(desktop,exe,measure=False)
+            print("STARTUP_PAIR mode="+mode+" result=pass",flush=True)
+        except Exception as exc:
+            category=type(exc).__name__
+            if category not in {"RuntimeError","AssertionError","TimeoutError","OSError","FileNotFoundError","PermissionError","ValueError","TypeError"}:category="other"
+            print("STARTUP_PAIR mode="+mode+" result=fail exception="+category+" "+safe_diagnostic(str(exc).encode("utf-8"),work),flush=True)
+            raise SystemExit(1)
+if __name__=="__main__":main()
+'''
+
+def emit_pair_diagnostics(output):
+    # Child only emits known bounded diagnostic tokens; re-filter all output,
+    # including library warnings and exceptions, before writing CI log.
+    for line in output.splitlines():
+        if len(line)<=240 and re.fullmatch(r"DESKTOP_WITNESS mode=(?:private-probe|default-probe|default-full) explorer_tray=(?:true|false)|STARTUP_PAIR mode=(?:private-probe|default-probe|default-full) result=(?:pass|fail)(?: exception=(?:RuntimeError|AssertionError|TimeoutError|OSError|FileNotFoundError|PermissionError|ValueError|TypeError|other) startup-tags=[a-z,-]+ exit=(?:unknown|[0-9]{1,10}) hresult=(?:unknown|0x[0-9a-f]{8}) locations=(?:unknown|[a-z_]+:[0-9]{1,4}(?:>[a-z_]+:[0-9]{1,4}){0,2}))?|native \| startup-tags=[a-z,-]+ exit=(?:unknown|[0-9]{1,10}) hresult=(?:unknown|0x[0-9a-f]{8}) locations=(?:unknown|[a-z_]+:[0-9]{1,4}(?:>[a-z_]+:[0-9]{1,4}){0,2})",line):
+            print(line,flush=True)
+
+def startup_pair(source,dist,tmp,env):
+    # Verify exact immutable reviewed helpers before running from checkout.
+    for path,expected in (("packaging/smoke_windows.py","1299648a49c3cda2be46c831a1a105c5fd7f895a"),("packaging/vexora_native_smoke.py","19b1de4da072262df5d29e70b4a968fc57ae1e84")):
+        actual=source/path
+        require(actual.is_file() and not actual.is_symlink() and blob(actual.read_bytes())==expected,"startup diagnostic helper changed")
+    outcomes={}
+    for mode in ("private-probe","default-probe"):
+        result=subprocess.run([sys.executable,"-I","-B","-c",STARTUP_PAIR_SOURCE,str(source),str(dist),str(tmp),mode],
+                              cwd=source,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=120)
+        output=result.stdout[-65536:].decode("utf-8",errors="replace")
+        emit_pair_diagnostics(output)
+        outcomes[mode]=result.returncode==0 and f"STARTUP_PAIR mode={mode} result=pass" in output.splitlines()
+    if not all(outcomes.values()):
+        # If the usual hosted interactive desktop works while the private
+        # desktop does not, execute all original smoke cases there for
+        # diagnosis only. The original private failure remains FULLY RED.
+        if outcomes["default-probe"] and not outcomes["private-probe"]:
+            result=subprocess.run([sys.executable,"-I","-B","-c",STARTUP_PAIR_SOURCE,str(source),str(dist),str(tmp),"default-full"],
+                                  cwd=source,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=420)
+            output=result.stdout[-65536:].decode("utf-8",errors="replace").replace(chr(13)+chr(10),chr(10))
+            emit_pair_diagnostics(output)
+            # No raw child output. Only witness completion of exact main and
+            # canonical existing report keys as a diagnostic, never release.
+            complete=result.returncode==0 and "STARTUP_PAIR mode=default-full result=pass" in output.splitlines()
+            if complete:
+                begin=output.find('{'+chr(10)+'  "single_window"')
+                end=output.find(chr(10)+"STARTUP_PAIR mode=default-full",begin) if begin>=0 else -1
+                # The exact smoke JSON is not uploaded or printed. Validate
+                # the report only after the original smoke assertions finish.
+                try:
+                    if begin<0 or end<0: raise ValueError("missing report")
+                    report=json.loads(output[begin:end])
+                    complete=all(report.get(k)=="passed" for k in ("corrupt_database_unmodified_on_startup","isolated_install_uninstall","tray_game_start_exit","legacy_migration_and_backup")) and report.get("sqlite_schema")==21
+                except (ValueError,TypeError):complete=False
+            print("DEFAULT_FULL_DIAGNOSTIC complete="+str(complete).lower()+" release_gate=red",flush=True)
+        require(False,"startup pair incomplete; preserve private or hosted probe failure")
+    print("PASS both isolated startup probes; original native smoke unchanged",flush=True)
+
 def installer_receipt(dist,tmp,env):
     import winreg
     key=r"Software\Microsoft\Windows\CurrentVersion\Uninstall\NEXORA.Desktop_is1"
@@ -276,6 +414,7 @@ def main():
             p=tmp/key.lower();p.mkdir(exist_ok=True);env[key]=str(p)
         env["NEXORA_CAPTURE_DIR"]=str(tmp/"native-shots")
         stage("native-smoke")
+        startup_pair(source,dist,tmp,env)
         smoke=run_case([sys.executable,"-B","packaging/smoke_windows.py","--dist",str(dist)],source,env,420,"actual installed/portable Windows native smoke")
         report=json.loads(smoke)
         for k in ("corrupt_database_unmodified_on_startup","isolated_install_uninstall","tray_game_start_exit","legacy_migration_and_backup"):require(report.get(k)=="passed","native smoke witness missing")
