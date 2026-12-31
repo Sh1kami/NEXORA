@@ -11,6 +11,8 @@ LEGAL_BLOB="7d580ac8499eba9a2fa9817725345d3e9c51c57d"
 PARENT="abb0dbcd95b3314b97d8d09cdbeb7d12cf12bd3f"
 MAIN="9d36f18bcabaf55c2293906906f32ad32e2fb0e9"
 MAIN_TREE="4725288d67c7afb6caa001d20b3061df1b894719"
+V5_CONTROLLER="7d5378b857f092b7f99fc502e826ff825ffbadea"
+V5_CONTROLLER_TREE="8f55228884558c48513a61baee9a71de2e20ea59"
 V4_CONTROLLER="be318287f6f2b8e5f356691f898c3cd4c634d621"
 V4_CONTROLLER_TREE="0bd52a83eff18762dd94da4fc404b86c43e544a0"
 PREVIOUS_CONTROLLER="0000bbe420e720c9d9ba64e5f05a626f71bcfc56"
@@ -65,8 +67,10 @@ def guard(controller,source):
     require(re.fullmatch("[0-9a-f]{40}",head) and head==os.environ.get("APPROVED_CONTROLLER_SHA")==os.environ.get("GITHUB_WORKFLOW_SHA"),"controller approval invalid")
     require(not any(os.environ.get(k) for k in FORBIDDEN),"unexpected credential configuration")
     require(os.environ.get("NEXORA_CLOUD_ENDPOINT")==os.environ.get("NEXORA_AI_ENDPOINT")==ENDPOINT,"invalid endpoint gate")
-    require(g(controller,"rev-parse","HEAD")==head and g(controller,"rev-list","--parents","-n","1","HEAD")==head+" "+V4_CONTROLLER and g(controller,"rev-parse","HEAD^1^{tree}")==V4_CONTROLLER_TREE,"controller ancestry invalid")
-    require(set(g(controller,"diff","--name-status",V4_CONTROLLER,head).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"controller scope invalid")
+    require(g(controller,"rev-parse","HEAD")==head and g(controller,"rev-list","--parents","-n","1","HEAD")==head+" "+V5_CONTROLLER and g(controller,"rev-parse","HEAD^1^{tree}")==V5_CONTROLLER_TREE,"controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",V5_CONTROLLER,head).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"controller scope invalid")
+    require(g(controller,"rev-list","--parents","-n","1",V5_CONTROLLER)==V5_CONTROLLER+" "+V4_CONTROLLER and g(controller,"rev-parse",V4_CONTROLLER+"^{tree}")==V4_CONTROLLER_TREE,"V5 controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",V4_CONTROLLER,V5_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"V5 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",V4_CONTROLLER)==V4_CONTROLLER+" "+PREVIOUS_CONTROLLER and g(controller,"rev-parse",PREVIOUS_CONTROLLER+"^{tree}")==PREVIOUS_CONTROLLER_TREE,"V4 controller ancestry invalid")
     require(set(g(controller,"diff","--name-status",PREVIOUS_CONTROLLER,V4_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"V4 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",PREVIOUS_CONTROLLER)==PREVIOUS_CONTROLLER+" "+UTF8_CONTROLLER and g(controller,"rev-parse",UTF8_CONTROLLER+"^{tree}")==UTF8_CONTROLLER_TREE,"previous controller ancestry invalid")
@@ -164,8 +168,35 @@ def guard_webview():
                 if isinstance(value,str) and value and value!="0.0.0.0":return
         except FileNotFoundError:pass
     raise RuntimeError("Preinstalled WebView2 required for offline installer smoke")
+def smoke_failure_diagnostic(output):
+    """Return only closed-vocabulary reason and reviewed source location; never raw child output."""
+    tail=output[-65536:].decode("utf-8",errors="replace")
+    allowed={"main","run_app","wait","verify_installer","install","verify_game_mode","wait_for_widget","wait_for_game_exit","verify_corrupt_startup","verify_migration","verify_portable_upgrade","verify_upgrade_state","assert_auxiliary","assert_main_rounded","assert_main_caption_rejection","assert_main_caption_max_restore","assert_main_no_native_caption","assert_main_nc_rendering_disabled","verify_backdrops","test","check","start","__enter__","__exit__","sample","windows"}
+    frames=re.findall(r'(?m)^  File "[^"\r\n]*[\\/]smoke_windows\.py", line ([1-9][0-9]{0,3}), in ([a-zA-Z_][a-zA-Z_0-9]*)\r?$',tail)
+    frames=[(name,int(line)) for line,name in frames if name in allowed and 1<=int(line)<=1000]
+    exception=re.findall(r'(?m)^(RuntimeError|AssertionError|TimeoutError|OSError|FileNotFoundError|PermissionError|ValueError|JSONDecodeError|UnicodeDecodeError):[^\r\n]*\r?$',tail)
+    reason="unclassified"; category=exception[-1] if exception else "unknown"
+    # Match exact reviewed prefixes, but never disclose window names, PID, path, or child text.
+    patterns=(
+        (r'(?m)^RuntimeError: Expected \{[^\r\n]*\}, observed windows \[\][ \t]*\r?$',"window-deadline-empty"),
+        (r'(?m)^RuntimeError: Expected \{[^\r\n]*\}, observed windows \[[^\r\n]+\][ \t]*\r?$',"window-deadline-nonempty"),
+        (r'(?m)^RuntimeError: Application PID [0-9]+ exited with code [0-9]+[ \t]*\r?$',"process-nonzero-exit"),
+        (r'(?m)^RuntimeError: Application exited before showing \{[^\r\n]*\}[ \t]*\r?$',"process-exited-before-window"),
+        (r'(?m)^TimeoutError: Application PID [0-9]+ did not exit[ \t]*\r?$',"process-close-timeout"),
+        (r'(?m)^RuntimeError: The recovery dialog did not open[ \t]*\r?$',"recovery-window-deadline"),
+        (r'(?m)^RuntimeError: Existing installation detected\. Installer verification skipped\.[ \t]*\r?$',"preexisting-installation"),
+        (r'(?m)^RuntimeError: Game start did not show its widget:[^\r\n]*\r?$',"widget-not-shown"),
+        (r'(?m)^RuntimeError: Game exit did not restore widget visibility:[^\r\n]*\r?$',"widget-not-restored"),
+    )
+    for pattern,code in patterns:
+        if re.search(pattern,tail):reason=code;break
+    location=">".join(f"{name}:{line}" for name,line in frames[-4:]) if frames else "unavailable"
+    return f"SMOKE_DIAGNOSTIC reason={reason} exception={category} source={location}"
+
 def run_case(args, cwd, env, timeout, label):
     result=subprocess.run(args,cwd=cwd,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=timeout)
+    if result.returncode!=0 and QA_STAGE=="native-smoke":
+        print(smoke_failure_diagnostic(result.stdout),flush=True)
     require(result.returncode==0,label+" failed")
     print("PASS "+label,flush=True)
     return result.stdout
