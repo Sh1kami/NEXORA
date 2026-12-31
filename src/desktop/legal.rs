@@ -847,8 +847,20 @@ pub(super) fn assistant_sources(db:&Connection,server:&str,query:&str,detention:
         add(definition);
     }
     if detention&&!server.is_empty(){
-        for phrase in ["основания задержания","права задержанного","право на обжалование"]{
-            add(search_phrase(db,server,phrase,"Процессуальный кодекс",false,1)?);
+        // Editions may express the same procedural topic in a full sentence
+        // rather than a short heading. Match only trusted, exact phrases and
+        // retain one result per topic in the selected server's procedural code.
+        // The first matching wording wins; no article-number shortcut.
+        let procedural_phrases: &[&[&str]] = &[
+            &["основания задержания","лицо может быть задержано за совершение преступления"],
+            &["права задержанного"],
+            &["право на обжалование","для обжалования действий сотрудников правоохранительных органов"],
+        ];
+        for variants in procedural_phrases {
+            for phrase in *variants {
+                let matches=search_phrase(db,server,phrase,"Процессуальный кодекс",false,1)?;
+                if !matches.is_empty(){add(matches);break;}
+            }
         }
     }
     let context_query=if let Some((_,number))=reference {
@@ -1324,6 +1336,34 @@ fn contextual_search_prioritizes_the_charge_and_scoped_procedure()->Result<()> {
 
 #[cfg(test)]
 #[test]
+fn procedural_topics_support_verified_edition_phrasing_without_cross_server_lookup()->Result<()> {
+    let db=Connection::open_in_memory().map_err(err)?;
+    db.execute_batch("CREATE TABLE documents(id INTEGER PRIMARY KEY,server TEXT NOT NULL,title TEXT NOT NULL,section TEXT NOT NULL,source TEXT NOT NULL,text TEXT NOT NULL,favorite INTEGER NOT NULL DEFAULT 0,retired INTEGER NOT NULL DEFAULT 0);
+        CREATE VIRTUAL TABLE legal_fts USING fts5(title,section,text,content='documents',content_rowid='id');").map_err(err)?;
+    let entries=[
+        ("Phoenix","ПК · 2.1","Лицо может быть задержано за совершение преступления при наличии хотя бы одного из следующих оснований:\n\nСинтетическое основание."),
+        ("Phoenix","ПК · 2.11","Права задержанного и арестованного.\n\nСинтетическое право."),
+        ("Phoenix","ПК · 7.2","Синтетический срок для обжалования действий сотрудников правоохранительных органов."),
+        ("Denver","ПК · 3.1","Основания задержания.\n\nРедакция другого сервера."),
+        ("Denver","ПК · 12.1","Право на обжалование.\n\nРедакция другого сервера."),
+    ];
+    for (server,section,text) in entries {
+        db.execute("INSERT INTO documents(server,title,section,source,text) VALUES(?,?,?,?,?)",
+            params![server,"Процессуальный кодекс",section,SOURCES[0].2,text]).map_err(err)?;
+    }
+    db.execute("INSERT INTO legal_fts(legal_fts) VALUES('rebuild')",[]).map_err(err)?;
+    assert!(search_phrase(&db,"Phoenix","основания задержания","Процессуальный кодекс",false,1)?.is_empty());
+    assert!(search_phrase(&db,"Phoenix","право на обжалование","Процессуальный кодекс",false,1)?.is_empty());
+    let results=assistant_sources(&db,"Phoenix","Меня задержали, что делать?",true,5)?;
+    assert_eq!(results.iter().map(|item|item.section.as_str()).collect::<Vec<_>>(),vec!["ПК · 2.1","ПК · 2.11","ПК · 7.2"]);
+    assert!(results.iter().all(|item|item.server=="Phoenix"&&item.title=="Процессуальный кодекс"));
+    assert!(assistant_sources(&db,"Chicago","Меня задержали, что делать?",true,5)?.is_empty());
+    assert!(document(&db,"Denver",results[0].id).is_err());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
 #[ignore = "requires the rule catalog converted from the supplied archive"]
 fn imports_supplied_corpus_with_separate_ooc_and_server_laws()->Result<()> {
     let corpus=std::env::var("NEXORA_QA_LEGAL_CORPUS").map_err(err)?;
@@ -1341,7 +1381,18 @@ fn imports_supplied_corpus_with_separate_ooc_and_server_laws()->Result<()> {
             assert!(!procedure.is_empty(),"Phoenix actual archive must provide procedure");
             assert!(procedure.iter().all(|item|item.server=="Phoenix"&&item.title=="Процессуальный кодекс"));
             let actual=procedure.iter().map(|item|document(&db,"Phoenix",item.id)).collect::<Result<Vec<_>>>()?;
-            assert!(actual.iter().any(|item|item.text.to_lowercase().starts_with("основания задержания")));
+            // This exact supplied Phoenix edition phrases the grounds and
+            // appeal as full sentences, not the short synthetic headings.
+            let expected=[
+                ("ПК · 2.1","лицо может быть задержано за совершение преступления"),
+                ("ПК · 2.11","права задержанного и арестованного"),
+                ("ПК · 7.2","гражданам дается 48 часов с момента задержания"),
+            ];
+            assert_eq!(actual.len(),expected.len());
+            for (item,(section,prefix)) in actual.iter().zip(expected){
+                assert_eq!(item.section,section);
+                assert!(item.text.to_lowercase().starts_with(prefix));
+            }
         }
         let criminal=search_scoped(&db,"Phoenix","1.1",false,75,2,"Уголовный кодекс",0)?;
         assert!(!criminal.is_empty());
