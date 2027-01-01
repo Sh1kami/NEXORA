@@ -1,8 +1,13 @@
 """Disposable hosted Windows unsigned installer QA; not a release or signed candidate."""
 import hashlib, json, os, re, socket, struct, subprocess, sys, tempfile, zlib
 from pathlib import Path
-SOURCE="aeef2740b38df5e1d1a4d6123370c0f9f18eff43"
-TREE="c3815545c8452c0e73d82435a0bc8cb9f80233f3"
+SOURCE="55e1c011043aa95993f03fc96c82d7af9105d83c"
+TREE="9f0d91c0bc0affc5c45b47320f6de85c7126db34"
+QA8_SOURCE="aeef2740b38df5e1d1a4d6123370c0f9f18eff43"
+QA8_TREE="c3815545c8452c0e73d82435a0bc8cb9f80233f3"
+SMOKE_PATH="packaging/smoke_windows.py"
+SMOKE_PREVIOUS="1299648a49c3cda2be46c831a1a105c5fd7f895a"
+SMOKE_CURRENT="6d73c7721051fe7acc051a9831f0fac8c9a081ad"
 REVIEW_BASE="58d7390fa711da03875add912f1bac9f68da8577"
 REVIEW_BASE_TREE="668ec39f233777b7d0aab68ccab2b74e31b3f1c8"
 REVIEW_CHANGES={
@@ -139,6 +144,8 @@ LEGAL_BLOB="7d580ac8499eba9a2fa9817725345d3e9c51c57d"
 PARENT="abb0dbcd95b3314b97d8d09cdbeb7d12cf12bd3f"
 MAIN="9d36f18bcabaf55c2293906906f32ad32e2fb0e9"
 MAIN_TREE="4725288d67c7afb6caa001d20b3061df1b894719"
+V8_CONTROLLER="5f3e04485686b334e05f301a05f624adb2603fb3"
+V8_CONTROLLER_TREE="7c015eefd0773b31845230deac0623b6861aa2f6"
 V7_CONTROLLER="295567ae4d429c8db843f4931b5225c2df1fe065"
 V7_CONTROLLER_TREE="855d3ef662d5d325f8f83e94d399a5a7a3624aa9"
 V6_CONTROLLER="38125ae71bfe0119ad12d3eb898f9903990a3438"
@@ -199,8 +206,10 @@ def guard(controller,source):
     require(re.fullmatch("[0-9a-f]{40}",head) and head==os.environ.get("APPROVED_CONTROLLER_SHA")==os.environ.get("GITHUB_WORKFLOW_SHA"),"controller approval invalid")
     require(not any(os.environ.get(k) for k in FORBIDDEN),"unexpected credential configuration")
     require(os.environ.get("NEXORA_CLOUD_ENDPOINT")==os.environ.get("NEXORA_AI_ENDPOINT")==ENDPOINT,"invalid endpoint gate")
-    require(g(controller,"rev-parse","HEAD")==head and g(controller,"rev-list","--parents","-n","1","HEAD")==head+" "+V7_CONTROLLER and g(controller,"rev-parse","HEAD^1^{tree}")==V7_CONTROLLER_TREE,"controller ancestry invalid")
-    require(set(g(controller,"diff","--name-status",V7_CONTROLLER,head).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"controller scope invalid")
+    require(g(controller,"rev-parse","HEAD")==head and g(controller,"rev-list","--parents","-n","1","HEAD")==head+" "+V8_CONTROLLER and g(controller,"rev-parse","HEAD^1^{tree}")==V8_CONTROLLER_TREE,"controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",V8_CONTROLLER,head).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"controller scope invalid")
+    require(g(controller,"rev-list","--parents","-n","1",V8_CONTROLLER)==V8_CONTROLLER+" "+V7_CONTROLLER and g(controller,"rev-parse",V7_CONTROLLER+"^{tree}")==V7_CONTROLLER_TREE,"V8 controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",V7_CONTROLLER,V8_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"V8 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",V7_CONTROLLER)==V7_CONTROLLER+" "+V6_CONTROLLER and g(controller,"rev-parse",V6_CONTROLLER+"^{tree}")==V6_CONTROLLER_TREE,"V7 ancestry invalid")
     require(set(g(controller,"diff","--name-status",V6_CONTROLLER,V7_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"V7 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",V6_CONTROLLER)==V6_CONTROLLER+" "+V5_CONTROLLER and g(controller,"rev-parse",V5_CONTROLLER+"^{tree}")==V5_CONTROLLER_TREE,"V6 controller ancestry invalid")
@@ -215,9 +224,12 @@ def guard(controller,source):
     require(set(g(controller,"diff","--name-status",ORIGINAL_CONTROLLER,UTF8_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"UTF8 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",ORIGINAL_CONTROLLER)==ORIGINAL_CONTROLLER+" "+MAIN and g(controller,"rev-parse",MAIN+"^{tree}")==MAIN_TREE,"original controller ancestry invalid")
     require(set(g(controller,"diff","--name-status",MAIN,ORIGINAL_CONTROLLER).splitlines())=={"A\t"+WORKFLOW,"A\t"+HARNESS},"original additive scope invalid")
-    require(g(source,"rev-parse","HEAD")==SOURCE and g(source,"rev-parse","HEAD^{tree}")==TREE and g(source,"rev-list","--parents","-n","1","HEAD")==SOURCE+" "+REVIEW_BASE,"review product ancestry invalid")
+    require(g(source,"rev-parse","HEAD")==SOURCE and g(source,"rev-parse","HEAD^{tree}")==TREE and g(source,"rev-list","--parents","-n","1","HEAD")==SOURCE+" "+QA8_SOURCE,"QA9 test-only source ancestry invalid")
+    require(g(source,"rev-parse",QA8_SOURCE+"^{tree}")==QA8_TREE and g(source,"rev-list","--parents","-n","1",QA8_SOURCE)==QA8_SOURCE+" "+REVIEW_BASE,"QA8 product ancestry invalid")
+    require(set(g(source,"diff","--name-status",QA8_SOURCE,SOURCE).splitlines())=={"M\t"+SMOKE_PATH},"QA9 smoke-test scope invalid")
+    require(blob(git(source,"show",QA8_SOURCE+":"+SMOKE_PATH))==SMOKE_PREVIOUS and blob(git(source,"show",SOURCE+":"+SMOKE_PATH))==SMOKE_CURRENT,"QA9 smoke-test blob mismatch")
     require(g(source,"rev-parse",REVIEW_BASE+"^{tree}")==REVIEW_BASE_TREE and g(source,"rev-list","--parents","-n","1",REVIEW_BASE)==REVIEW_BASE+" "+DESIGN_SOURCE,"product ancestry invalid")
-    require(set(g(source,"diff","--name-status",REVIEW_BASE,SOURCE).splitlines())=={mode+"\t"+p for p,(mode,digest) in REVIEW_CHANGES.items()},"review product scope invalid")
+    require(set(g(source,"diff","--name-status",REVIEW_BASE,QA8_SOURCE).splitlines())=={mode+"\t"+p for p,(mode,digest) in REVIEW_CHANGES.items()},"review product scope invalid")
     for p,(mode,digest) in REVIEW_CHANGES.items():
         require(blob(git(source,"show",SOURCE+":"+p))==digest,"review product blob mismatch")
     require(g(source,"rev-parse",DESIGN_SOURCE+"^{tree}")==DESIGN_TREE and g(source,"rev-list","--parents","-n","1",DESIGN_SOURCE)==DESIGN_SOURCE+" "+PARENT,"design product ancestry invalid")
@@ -311,7 +323,7 @@ def guard_webview():
 def smoke_failure_diagnostic(output):
     """Return only closed-vocabulary reason and reviewed source location; never raw child output."""
     tail=output[-65536:].decode("utf-8",errors="replace")
-    allowed={"main","run_app","wait","verify_installer","install","verify_game_mode","wait_for_widget","wait_for_game_exit","verify_corrupt_startup","verify_migration","verify_portable_upgrade","verify_upgrade_state","assert_auxiliary","assert_main_rounded","assert_main_caption_rejection","assert_main_caption_max_restore","assert_main_no_native_caption","assert_main_nc_rendering_disabled","verify_backdrops","test","check","start","__enter__","__exit__","sample","windows"}
+    allowed={"main","run_app","fresh_ledger","ordinary","wait","verify_installer","install","verify_game_mode","wait_for_widget","wait_for_game_exit","verify_corrupt_startup","verify_migration","verify_portable_upgrade","verify_upgrade_state","assert_auxiliary","assert_main_rounded","assert_main_caption_rejection","assert_main_caption_max_restore","assert_main_no_native_caption","assert_main_nc_rendering_disabled","verify_backdrops","test","check","start","__enter__","__exit__","sample","windows"}
     frames=re.findall(r'(?m)^  File "[^"\r\n]*[\\/]smoke_windows\.py", line ([1-9][0-9]{0,3}), in ([a-zA-Z_][a-zA-Z_0-9]*)\r?$',tail)
     frames=[(name,int(line)) for line,name in frames if name in allowed and 1<=int(line)<=1000]
     exception=re.findall(r'(?m)^(RuntimeError|AssertionError|TimeoutError|OSError|FileNotFoundError|PermissionError|ValueError|JSONDecodeError|UnicodeDecodeError):[^\r\n]*\r?$',tail)
@@ -342,7 +354,7 @@ def run_case(args, cwd, env, timeout, label):
     return result.stdout
 STARTUP_PAIR_SOURCE = r'''# Executed on the disposable, credential-free GitHub-hosted Windows runner only.
 # Same product binary, source and existing smoke checks, with fresh profiles.
-import importlib.util, json, os, re, shutil, sys, tempfile
+import importlib.util, json, os, re, shutil, sys, tempfile, traceback
 from pathlib import Path
 def safe_diagnostic(raw, work):
     text=raw[-12288:].decode("utf-8",errors="replace")
@@ -424,6 +436,15 @@ def main():
         except Exception as exc:
             category=type(exc).__name__
             if category not in {"RuntimeError","AssertionError","TimeoutError","OSError","FileNotFoundError","PermissionError","ValueError","TypeError"}:category="other"
+            # Only allowlisted Python function names and numeric line
+            # numbers; never the exception value, filenames, or traceback text.
+            allowed={"main","run_app","fresh_ledger","ordinary","wait","verify_installer","install","verify_game_mode","verify_corrupt_startup","verify_migration","verify_portable_upgrade","verify_upgrade_state","assert_auxiliary","assert_main_rounded","assert_main_caption_rejection","assert_main_caption_max_restore","assert_main_no_native_caption","assert_main_nc_rendering_disabled","verify_backdrops","test","check","start","__enter__","__exit__","sample","windows","wait_for_widget","wait_for_game_exit"}
+            frames=[]
+            for frame in traceback.extract_tb(exc.__traceback__):
+                origin=Path(frame.filename).resolve()
+                if origin in (root/"packaging/smoke_windows.py",root/"packaging/vexora_native_smoke.py") and frame.name in allowed and 1<=frame.lineno<=2000:
+                    frames.append(frame.name+":"+str(frame.lineno))
+            print("PAIR_TRACE mode="+mode+" frames="+(">".join(frames[-4:]) or "unknown"),flush=True)
             print("STARTUP_PAIR mode="+mode+" result=fail exception="+category+" "+safe_diagnostic(str(exc).encode("utf-8"),work),flush=True)
             raise SystemExit(1)
 if __name__=="__main__":main()
@@ -433,6 +454,13 @@ def emit_pair_diagnostics(output):
     # Child only emits known bounded diagnostic tokens; re-filter all output,
     # including library warnings and exceptions, before writing CI log.
     for line in output.splitlines():
+        if len(line)<=240 and re.fullmatch(r"PAIR_TRACE mode=(?:private-probe|default-probe|default-full) frames=(?:unknown|[a-z_]+:[1-9][0-9]{0,3}(?:>[a-z_]+:[1-9][0-9]{0,3}){0,3})",line):
+            # Recheck closed frame function vocabulary independently.
+            approved={"main","run_app","fresh_ledger","ordinary","wait","verify_installer","install","verify_game_mode","verify_corrupt_startup","verify_migration","verify_portable_upgrade","verify_upgrade_state","assert_auxiliary","assert_main_rounded","assert_main_caption_rejection","assert_main_caption_max_restore","assert_main_no_native_caption","assert_main_nc_rendering_disabled","verify_backdrops","test","check","start","__enter__","__exit__","sample","windows","wait_for_widget","wait_for_game_exit"}
+            frame_text=line.split(" frames=",1)[1]
+            if frame_text=="unknown" or all(x.split(":",1)[0] in approved for x in frame_text.split(">")):
+                print(line,flush=True)
+            continue
         if len(line)<=240 and re.fullmatch(r"DESKTOP_WITNESS mode=(?:private-probe|default-probe|default-full) explorer_tray=(?:true|false)|STARTUP_PAIR mode=(?:private-probe|default-probe|default-full) result=(?:pass|fail)(?: exception=(?:RuntimeError|AssertionError|TimeoutError|OSError|FileNotFoundError|PermissionError|ValueError|TypeError|other) startup-tags=[a-z,-]+ exit=(?:unknown|[0-9]{1,10}) hresult=(?:unknown|0x[0-9a-f]{8}) locations=(?:unknown|[a-z_]+:[0-9]{1,4}(?:>[a-z_]+:[0-9]{1,4}){0,2}))?|native \| startup-tags=[a-z,-]+ exit=(?:unknown|[0-9]{1,10}) hresult=(?:unknown|0x[0-9a-f]{8}) locations=(?:unknown|[a-z_]+:[0-9]{1,4}(?:>[a-z_]+:[0-9]{1,4}){0,2})",line):
             print(line,flush=True)
 
@@ -440,7 +468,7 @@ def guard_startup_helpers(source,phase):
     # The same exact byte/mode guard runs at authenticated preflight and
     # immediately before execution. Report only fixed paths/categories.
     require(phase in ("preflight","execution"),"invalid helper phase")
-    for path,expected in (("packaging/smoke_windows.py","1299648a49c3cda2be46c831a1a105c5fd7f895a"),("packaging/vexora_native_smoke.py","19b1de4da072262df5d29e70b4a968fc57ae1e84")):
+    for path,expected in ((SMOKE_PATH,SMOKE_CURRENT),("packaging/vexora_native_smoke.py","19b1de4da072262df5d29e70b4a968fc57ae1e84")):
         name=Path(path).name
         try:
             actual=source/path
