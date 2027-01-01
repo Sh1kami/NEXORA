@@ -635,6 +635,33 @@ def verify_game_mode(desktop, exe, database):
         return background
 
 
+def fresh_ledger(temp):
+    """Select the exact portable ledger, separately from the legal library.
+
+    Fresh RC6 also creates legal-library.sqlite3 in the same directory.
+    Reject missing ledger, unexpected databases, and reparse points rather
+    than substituting an arbitrary database or relaxing the integrity checks.
+    """
+    import stat
+    root = temp / "nexora-data"
+    ledger = root / "ledger.sqlite3"
+    legal = root / "legal-library.sqlite3"
+
+    def ordinary(path, directory=False):
+        info = path.lstat()
+        expected = stat.S_ISDIR if directory else stat.S_ISREG
+        return expected(info.st_mode) and not (
+            getattr(info, "st_file_attributes", 0) & 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+        )
+
+    if not ordinary(root, directory=True) or not ordinary(ledger):
+        raise RuntimeError("Fresh portable ledger is not an ordinary file")
+    for database in root.rglob("*.sqlite3"):
+        if database not in (ledger, legal) or not ordinary(database):
+            raise RuntimeError("Unexpected database in fresh portable fixture")
+    return ledger
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser()
@@ -649,7 +676,7 @@ def main():
         for name in ("update.exe", "update-recovery.exe"):
             shutil.copy2(dist / name, temp)
         main_window = run_app(desktop, exe)
-        database, = (temp / "nexora-data").rglob("*.sqlite3")
+        database = fresh_ledger(temp)
         with closing(sqlite3.connect(database)) as db, db:
             assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             schema = db.execute("PRAGMA user_version").fetchone()[0]
