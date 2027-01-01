@@ -1,8 +1,136 @@
 """Disposable hosted Windows unsigned installer QA; not a release or signed candidate."""
 import hashlib, json, os, re, socket, struct, subprocess, sys, tempfile, zlib
 from pathlib import Path
-SOURCE="58d7390fa711da03875add912f1bac9f68da8577"
-TREE="668ec39f233777b7d0aab68ccab2b74e31b3f1c8"
+SOURCE="aeef2740b38df5e1d1a4d6123370c0f9f18eff43"
+TREE="c3815545c8452c0e73d82435a0bc8cb9f80233f3"
+REVIEW_BASE="58d7390fa711da03875add912f1bac9f68da8577"
+REVIEW_BASE_TREE="668ec39f233777b7d0aab68ccab2b74e31b3f1c8"
+REVIEW_CHANGES={
+  "src/desktop/actions.rs": [
+    "M",
+    "af70841aea6638d8714b9a75eddc6aa6c773178b"
+  ],
+  "src/desktop/media.rs": [
+    "M",
+    "acfd9c0aa99d4730d29e3b897b8419bd49c10c41"
+  ],
+  "src/farm.rs": [
+    "M",
+    "fa823fed5f6e618ecd7f4c8cad4509aeced2b6b5"
+  ],
+  "ui/src/App.svelte": [
+    "M",
+    "ea0fac20d83bde708d4a1b99bdf6bbe7c4888508"
+  ],
+  "ui/src/Chart.svelte": [
+    "M",
+    "15460b5866c675ad95873e3a2d811d3629d55fb7"
+  ],
+  "ui/src/ContextualHelp.svelte": [
+    "A",
+    "7afa9b252d000c0930418a3187cc7037e14d47b6"
+  ],
+  "ui/src/FarmCapture.svelte": [
+    "M",
+    "c32a07f294aabb9faeda798fe1954184dafe1d28"
+  ],
+  "ui/src/FarmSessionSummary.svelte": [
+    "A",
+    "0a0756b4c6f24b75ec32201ceed067202b951e98"
+  ],
+  "ui/src/FinanceDashboard.svelte": [
+    "M",
+    "45237a8a7f721aa5db7f58997714de160505e24c"
+  ],
+  "ui/src/Logo.svelte": [
+    "M",
+    "5c75bda88edee420e922ebb71cb4309e21564049"
+  ],
+  "ui/src/Operation.svelte": [
+    "M",
+    "16fb5884e0dc157f243db683f25be336c2f5aa37"
+  ],
+  "ui/src/Pages.svelte": [
+    "M",
+    "bbbf00cda22fec144010ecfd1ab621d3a257caff"
+  ],
+  "ui/src/PrivacyReview.svelte": [
+    "A",
+    "10bffbf9433de773d223bad00db2198e61f8c5a0"
+  ],
+  "ui/src/ProfileCenter.svelte": [
+    "M",
+    "350cf5fed71004df20c5f99a9bb75099065cfcd4"
+  ],
+  "ui/src/Settings.svelte": [
+    "M",
+    "ea6ea6d7a8cf56e9b6d659ee0c38a753a97420de"
+  ],
+  "ui/src/chart.ts": [
+    "M",
+    "cffb1e882e2c09211d6e5b21bbcff1c239db4007"
+  ],
+  "ui/src/contextual-help.ts": [
+    "A",
+    "741e38621e1f8dff19fa07a273b87e4ea574c362"
+  ],
+  "ui/src/entry-form.ts": [
+    "A",
+    "ad479b29335c44ce5ee610c28ae9b4390007fd82"
+  ],
+  "ui/src/farm-session-report.ts": [
+    "A",
+    "624fd18566c5651ac74e2caebf398822d728f264"
+  ],
+  "ui/src/farm-ui-state.ts": [
+    "A",
+    "4007e8ff6e8becd36aee0de8149fabbf3a5055b6"
+  ],
+  "ui/src/friendly-actions.ts": [
+    "M",
+    "6a04d887c126397f1d4bc467d60f269127b211c0"
+  ],
+  "ui/src/privacy-review.ts": [
+    "A",
+    "8423ede2b7611bfd30a73d6e709618f42a86264f"
+  ],
+  "ui/src/rose-sunset.css": [
+    "M",
+    "c869b629dced3f39819611b36db3d7c733237ce9"
+  ],
+  "ui/src/ui-text.ts": [
+    "M",
+    "1dfeed19d052ca92d719e1d68caefa1f64d5cecb"
+  ],
+  "ui/tests/chart-review.test.mjs": [
+    "A",
+    "6a9b6a45fb9dc017798da4f9c9dcc98f82806944"
+  ],
+  "ui/tests/contextual-help.test.mjs": [
+    "A",
+    "5518a29829acfd126345dd8291d7290fc7e573d6"
+  ],
+  "ui/tests/entry-form-review.test.mjs": [
+    "A",
+    "7619e341c40e1427b513a496e40f20408fcd5537"
+  ],
+  "ui/tests/farm-session-report.test.mjs": [
+    "A",
+    "a3d36c1d25dab68ba6281b2b63616f9e78b93ffa"
+  ],
+  "ui/tests/farm-ui-state.test.mjs": [
+    "A",
+    "d01215aa09c7b093ceae5b9e4860e23cd66febb4"
+  ],
+  "ui/tests/privacy-review.test.mjs": [
+    "A",
+    "cf5012cc7e77fbbca985bef333a9444565cb3308"
+  ],
+  "ui/tests/rose-operation.test.mjs": [
+    "M",
+    "8852c3cc8761e25bbe8c9dfb6da047f165dfd83e"
+  ]
+}
 DESIGN_SOURCE="5404d0787f47b958c9d87bdfe6fa433391ad4170"
 DESIGN_TREE="f3158ec344e306152f337cab7a40bec7fdac3550"
 LEGAL_PATH="src/desktop/legal.rs"
@@ -11,6 +139,8 @@ LEGAL_BLOB="7d580ac8499eba9a2fa9817725345d3e9c51c57d"
 PARENT="abb0dbcd95b3314b97d8d09cdbeb7d12cf12bd3f"
 MAIN="9d36f18bcabaf55c2293906906f32ad32e2fb0e9"
 MAIN_TREE="4725288d67c7afb6caa001d20b3061df1b894719"
+V7_CONTROLLER="295567ae4d429c8db843f4931b5225c2df1fe065"
+V7_CONTROLLER_TREE="855d3ef662d5d325f8f83e94d399a5a7a3624aa9"
 V6_CONTROLLER="38125ae71bfe0119ad12d3eb898f9903990a3438"
 V6_CONTROLLER_TREE="826b1ce1c7b7fb5b88f00c1df449e6f0717727c7"
 V5_CONTROLLER="7d5378b857f092b7f99fc502e826ff825ffbadea"
@@ -46,7 +176,7 @@ PRODUCT={
 }
 RESET={"reset_native_smoke.py":"06126b26e2eaadcaf1ec3004f04e7599f1a77108","reset_native_smoke.mjs":"7c8241ce451175c84b7a52987f67dbbe520902e3"}
 FORBIDDEN=("NEXORA_GOOGLE_CLIENT_ID","NEXORA_GOOGLE_DESKTOP_SECRET","NEXORA_UPDATE_SIGNING_KEY","NEXORA_UPDATE_PUBLIC_KEY","NEXORA_VEXORA_PATH","NEXORA_VEXORA_SHA256","NEXORA_ALLOW_QA_ENDPOINT_OVERRIDE","GH_TOKEN","GITHUB_TOKEN","ACTIONS_RUNTIME_TOKEN","ACTIONS_ID_TOKEN_REQUEST_TOKEN","QA_ARTIFACT_TOKEN")
-STAGES={"startup","controller-and-product-guard","version-metadata","installer-identity-source","source-brand-bytes","preinstalled-webview","catalogue-proof","unsigned-pe","compiled-endpoints-and-icons","closed-loopback-proxy","native-smoke","installed-receipt","native-webview-flows","local-reset","final-byte-guard","proof-write"}
+STAGES={"startup","controller-and-product-guard","startup-helper-preflight","version-metadata","installer-identity-source","source-brand-bytes","preinstalled-webview","catalogue-proof","unsigned-pe","compiled-endpoints-and-icons","closed-loopback-proxy","native-smoke","installed-receipt","native-webview-flows","local-reset","final-byte-guard","proof-write"}
 QA_STAGE="startup"
 ERROR_TYPES={"RuntimeError","UnicodeDecodeError","UnicodeEncodeError","FileNotFoundError","PermissionError","OSError","AssertionError","ValueError","KeyError","TypeError","TimeoutExpired","CalledProcessError","JSONDecodeError","TOMLDecodeError","ConnectionError","WinError"}
 def stage(name):
@@ -69,8 +199,10 @@ def guard(controller,source):
     require(re.fullmatch("[0-9a-f]{40}",head) and head==os.environ.get("APPROVED_CONTROLLER_SHA")==os.environ.get("GITHUB_WORKFLOW_SHA"),"controller approval invalid")
     require(not any(os.environ.get(k) for k in FORBIDDEN),"unexpected credential configuration")
     require(os.environ.get("NEXORA_CLOUD_ENDPOINT")==os.environ.get("NEXORA_AI_ENDPOINT")==ENDPOINT,"invalid endpoint gate")
-    require(g(controller,"rev-parse","HEAD")==head and g(controller,"rev-list","--parents","-n","1","HEAD")==head+" "+V6_CONTROLLER and g(controller,"rev-parse","HEAD^1^{tree}")==V6_CONTROLLER_TREE,"controller ancestry invalid")
-    require(set(g(controller,"diff","--name-status",V6_CONTROLLER,head).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"controller scope invalid")
+    require(g(controller,"rev-parse","HEAD")==head and g(controller,"rev-list","--parents","-n","1","HEAD")==head+" "+V7_CONTROLLER and g(controller,"rev-parse","HEAD^1^{tree}")==V7_CONTROLLER_TREE,"controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",V7_CONTROLLER,head).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"controller scope invalid")
+    require(g(controller,"rev-list","--parents","-n","1",V7_CONTROLLER)==V7_CONTROLLER+" "+V6_CONTROLLER and g(controller,"rev-parse",V6_CONTROLLER+"^{tree}")==V6_CONTROLLER_TREE,"V7 ancestry invalid")
+    require(set(g(controller,"diff","--name-status",V6_CONTROLLER,V7_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"V7 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",V6_CONTROLLER)==V6_CONTROLLER+" "+V5_CONTROLLER and g(controller,"rev-parse",V5_CONTROLLER+"^{tree}")==V5_CONTROLLER_TREE,"V6 controller ancestry invalid")
     require(set(g(controller,"diff","--name-status",V5_CONTROLLER,V6_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"V6 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",V5_CONTROLLER)==V5_CONTROLLER+" "+V4_CONTROLLER and g(controller,"rev-parse",V4_CONTROLLER+"^{tree}")==V4_CONTROLLER_TREE,"V5 controller ancestry invalid")
@@ -83,13 +215,17 @@ def guard(controller,source):
     require(set(g(controller,"diff","--name-status",ORIGINAL_CONTROLLER,UTF8_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"UTF8 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",ORIGINAL_CONTROLLER)==ORIGINAL_CONTROLLER+" "+MAIN and g(controller,"rev-parse",MAIN+"^{tree}")==MAIN_TREE,"original controller ancestry invalid")
     require(set(g(controller,"diff","--name-status",MAIN,ORIGINAL_CONTROLLER).splitlines())=={"A\t"+WORKFLOW,"A\t"+HARNESS},"original additive scope invalid")
-    require(g(source,"rev-parse","HEAD")==SOURCE and g(source,"rev-parse","HEAD^{tree}")==TREE and g(source,"rev-list","--parents","-n","1","HEAD")==SOURCE+" "+DESIGN_SOURCE,"product ancestry invalid")
+    require(g(source,"rev-parse","HEAD")==SOURCE and g(source,"rev-parse","HEAD^{tree}")==TREE and g(source,"rev-list","--parents","-n","1","HEAD")==SOURCE+" "+REVIEW_BASE,"review product ancestry invalid")
+    require(g(source,"rev-parse",REVIEW_BASE+"^{tree}")==REVIEW_BASE_TREE and g(source,"rev-list","--parents","-n","1",REVIEW_BASE)==REVIEW_BASE+" "+DESIGN_SOURCE,"product ancestry invalid")
+    require(set(g(source,"diff","--name-status",REVIEW_BASE,SOURCE).splitlines())=={mode+"\t"+p for p,(mode,digest) in REVIEW_CHANGES.items()},"review product scope invalid")
+    for p,(mode,digest) in REVIEW_CHANGES.items():
+        require(blob(git(source,"show",SOURCE+":"+p))==digest,"review product blob mismatch")
     require(g(source,"rev-parse",DESIGN_SOURCE+"^{tree}")==DESIGN_TREE and g(source,"rev-list","--parents","-n","1",DESIGN_SOURCE)==DESIGN_SOURCE+" "+PARENT,"design product ancestry invalid")
     expected={("A" if p=="packaging/installer-scene.webp" else "M")+"\t"+p for p in PRODUCT}
     require(set(g(source,"diff","--name-status",PARENT,DESIGN_SOURCE).splitlines())==expected,"design product scope invalid")
     for p,h in PRODUCT.items():
         require(blob(git(source,"show",DESIGN_SOURCE+":"+p))==h and blob(git(source,"show",SOURCE+":"+p))==h,"product blob mismatch")
-    require(set(g(source,"diff","--name-status",DESIGN_SOURCE,SOURCE).splitlines())=={"M\t"+LEGAL_PATH},"legal correction scope invalid")
+    require(set(g(source,"diff","--name-status",DESIGN_SOURCE,REVIEW_BASE).splitlines())=={"M\t"+LEGAL_PATH},"legal correction scope invalid")
     require(blob(git(source,"show",DESIGN_SOURCE+":"+LEGAL_PATH))==LEGAL_BASE_BLOB and blob(git(source,"show",SOURCE+":"+LEGAL_PATH))==LEGAL_BLOB,"legal correction blob mismatch")
     require(not g(source,"status","--porcelain","--untracked-files=no"),"tracked product changed")
 def png(raw):
@@ -300,13 +436,32 @@ def emit_pair_diagnostics(output):
         if len(line)<=240 and re.fullmatch(r"DESKTOP_WITNESS mode=(?:private-probe|default-probe|default-full) explorer_tray=(?:true|false)|STARTUP_PAIR mode=(?:private-probe|default-probe|default-full) result=(?:pass|fail)(?: exception=(?:RuntimeError|AssertionError|TimeoutError|OSError|FileNotFoundError|PermissionError|ValueError|TypeError|other) startup-tags=[a-z,-]+ exit=(?:unknown|[0-9]{1,10}) hresult=(?:unknown|0x[0-9a-f]{8}) locations=(?:unknown|[a-z_]+:[0-9]{1,4}(?:>[a-z_]+:[0-9]{1,4}){0,2}))?|native \| startup-tags=[a-z,-]+ exit=(?:unknown|[0-9]{1,10}) hresult=(?:unknown|0x[0-9a-f]{8}) locations=(?:unknown|[a-z_]+:[0-9]{1,4}(?:>[a-z_]+:[0-9]{1,4}){0,2})",line):
             print(line,flush=True)
 
-def startup_pair(source,dist,tmp,env):
-    # Verify exact immutable reviewed helpers before running from checkout.
+def guard_startup_helpers(source,phase):
+    # The same exact byte/mode guard runs at authenticated preflight and
+    # immediately before execution. Report only fixed paths/categories.
+    require(phase in ("preflight","execution"),"invalid helper phase")
     for path,expected in (("packaging/smoke_windows.py","1299648a49c3cda2be46c831a1a105c5fd7f895a"),("packaging/vexora_native_smoke.py","19b1de4da072262df5d29e70b4a968fc57ae1e84")):
-        actual=source/path
-        require(actual.is_file() and not actual.is_symlink() and blob(actual.read_bytes())==expected,"startup diagnostic helper changed")
+        name=Path(path).name
+        try:
+            actual=source/path
+            raw=git(source,"cat-file","blob",expected)
+            require(blob(raw)==expected and git(source,"ls-tree","HEAD","--",path)==f"100644 blob {expected}\t{path}\n".encode(),"startup helper canonical blob changed")
+            require(actual.is_file() and not actual.is_symlink(),"startup helper unavailable")
+            working=actual.read_bytes()
+            # Only exact raw bytes or complete LF-to-CRLF conversion.
+            if working==raw: outcome="exact"
+            elif b"\r" not in raw and working==raw.replace(b"\n",b"\r\n"):outcome="exact-crlf"
+            else:raise RuntimeError("startup diagnostic helper changed")
+        except Exception:
+            print("STARTUP_HELPER phase="+phase+" helper="+name+" result=rejected",flush=True)
+            raise
+        print("STARTUP_HELPER phase="+phase+" helper="+name+" result="+outcome,flush=True)
+
+def startup_pair(source,dist,tmp,env):
+    guard_startup_helpers(source,"execution")
     outcomes={}
     for mode in ("private-probe","default-probe"):
+        print("PROBE_START mode="+mode,flush=True)
         result=subprocess.run([sys.executable,"-I","-B","-c",STARTUP_PAIR_SOURCE,str(source),str(dist),str(tmp),mode],
                               cwd=source,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=120)
         output=result.stdout[-65536:].decode("utf-8",errors="replace")
@@ -317,6 +472,7 @@ def startup_pair(source,dist,tmp,env):
         # desktop does not, execute all original smoke cases there for
         # diagnosis only. The original private failure remains FULLY RED.
         if outcomes["default-probe"] and not outcomes["private-probe"]:
+            print("PROBE_START mode=default-full",flush=True)
             result=subprocess.run([sys.executable,"-I","-B","-c",STARTUP_PAIR_SOURCE,str(source),str(dist),str(tmp),"default-full"],
                                   cwd=source,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=420)
             output=result.stdout[-65536:].decode("utf-8",errors="replace").replace(chr(13)+chr(10),chr(10))
@@ -368,6 +524,9 @@ def main():
     stage("controller-and-product-guard")
     guard(controller,source)
     print("PASS exact controller and product Git identity",flush=True)
+    if phase=="preflight":
+        stage("startup-helper-preflight")
+        guard_startup_helpers(source,"preflight")
     arts=verify_source(source)
     if phase=="preflight":
         stage("preinstalled-webview")
