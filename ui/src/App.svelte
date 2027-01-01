@@ -30,6 +30,10 @@
   import { donationUiEnabled } from '../../assets/release-features';
   import ProfileCenter from './ProfileCenter.svelte';
   import Guide from './Guide.svelte';
+  import ContextualHelp from './ContextualHelp.svelte';
+  import PrivacyReview from './PrivacyReview.svelte';
+  import {ownerId} from './privacy-review';
+  import {syncBackupState} from './sync-backup-state';
   import VexoraCenter from './VexoraCenter.svelte';
   import { identityText } from './static-identity';
   import { parseSession, parseSessionReason, restoreSyncLabel, sessionLabel, type CloudSession, type CloudSessionReason } from './cloud-session';
@@ -42,21 +46,26 @@
   const ui=(text:string)=>uiText(locale,text);
   let w=$state<Workspace|null>(null);
   let page=$state('home');
+  let contextualVisit=$state(0);
   let cloudSession=$state<CloudSession>('local');
+  let privacyOwner=$state<string|null>(null);
+  let privacyRequest=$state(0);
+  let privacyReviewBlocking=$state(false);
+  const openPrivacy=()=>{if(cloudSession==='online'&&privacyOwner)privacyRequest++;};
   let cloudSessionReason=$state<CloudSessionReason|null>(null);
   let restoreSyncReason=$state<CloudSessionReason|null>(null);
   let sessionGeneration=0,sessionChecked=0,sessionPending=false;
   async function checkCloudSession(force=false){
     if(!['main','assistant'].includes(view))return;
-    if(!w?.cloudActive){sessionGeneration++;cloudSession='local';cloudSessionReason=null;sessionChecked=0;sessionPending=false;return;}
-    if(navigator.onLine===false){sessionGeneration++;cloudSession='offline';cloudSessionReason='cloud_network';sessionChecked=0;sessionPending=false;return;}
+    if(!w?.cloudActive){sessionGeneration++;cloudSession='local';privacyOwner=null;cloudSessionReason=null;sessionChecked=0;sessionPending=false;return;}
+    if(navigator.onLine===false){sessionGeneration++;cloudSession='offline';privacyOwner=null;cloudSessionReason='cloud_network';sessionChecked=0;sessionPending=false;return;}
     if(!force&&(sessionPending||Date.now()-sessionChecked<300000))return;
     const generation=++sessionGeneration;
     sessionPending=true;cloudSession='checking';cloudSessionReason=null;
     try{
       const receipt=await api.cloud('session');
-      if(generation===sessionGeneration){cloudSession=parseSession(receipt);cloudSessionReason=cloudSession==='online'||cloudSession==='local'?null:parseSessionReason(receipt);}
-    }catch{if(generation===sessionGeneration){cloudSession='unconfirmed';cloudSessionReason='cloud_unconfirmed';}}
+      if(generation===sessionGeneration){cloudSession=parseSession(receipt);privacyOwner=cloudSession==='online'&&receipt&&typeof receipt==='object'&&'owner' in receipt?ownerId(receipt.owner):null;cloudSessionReason=cloudSession==='online'||cloudSession==='local'?null:parseSessionReason(receipt);}
+    }catch{if(generation===sessionGeneration){cloudSession='unconfirmed';privacyOwner=null;cloudSessionReason='cloud_unconfirmed';}}
     finally{if(generation===sessionGeneration){sessionChecked=Date.now();sessionPending=false;}}
   }
   async function refreshSession(){await refresh();await checkCloudSession(true);}
@@ -167,6 +176,20 @@
   let updatesQuietGame=$state(true);
   let focused=$state(document.hasFocus());
   let visible=$state(!document.hidden);
+  let introPlayed=false;
+  let introMotion=$state(false);
+  let introPlacement=$state<'sidebar'|'title'|null>(null);
+  $effect(()=>{
+    const eligible=view==='main'&&Boolean(w&&boot?.server&&boot.locale&&!boot.recovery)&&activeApp==='nexora'&&!vexoraOpen&&visible&&focused;
+    if(!eligible){introMotion=false;return;}
+    if(!introPlayed){
+      introPlayed=true;
+      introPlacement=w?.advanced?'sidebar':'title';
+      introMotion=true;
+      const timer=setTimeout(()=>{introMotion=false;},460);
+      return ()=>{clearTimeout(timer);introMotion=false;};
+    }
+  });
   let cloudPrompt=$state<HTMLDialogElement>();
   let cloudPromptBusy=$state(false);
   let cloudPromptError=$state('');
@@ -400,6 +423,7 @@
     if(next==='vexora'){openVexora();return;}
     switchApplication('nexora');
     if(remember&&next!==page){tabHistory=tabHistory.slice(0,tabIndex+1);tabHistory.push(next);tabIndex=tabHistory.length-1;}
+    if(next!==page&&!guide)contextualVisit++;
     page=next;error='';form=null;if(['profile','settings'].includes(next)&&!sessionPending)void checkCloudSession(true);if(next==='goals')sharedPending=0;document.querySelector('.workspace')?.scrollTo(0,0);
   }
   function mouseHistory(event:PointerEvent){
@@ -452,7 +476,7 @@
     try{error='';await api.action(name,data);await refresh();revision++;notify('Сохранено')}
     catch(cause){error=message(cause)}
   }
-  async function saved(){ await refresh();revision++;notify('Операция сохранена') }
+  async function saved(announce=true){ await refresh();revision++;if(announce)notify('Операция сохранена') }
   async function recover(name:string,backup?:string){
     try{error='';await api.storage(name,{confirmed,backup});confirmed=false;await initialize();void showPreferences().catch(cause=>error=message(cause));}
     catch(cause){error=message(cause)}
@@ -489,7 +513,7 @@
       </div>
     {/if}
     <div class="title-drag" role="presentation" onpointerdown={(event)=>{if(event.button===0)void api.native('drag')}}
-      ondblclick={()=>api.native('maximize')}>{#if !vexoraOpen}<Logo size={21}/><span>NEXORA</span>{/if}</div>
+      ondblclick={()=>api.native('maximize')}>{#if !vexoraOpen}{#if w?.advanced&&boot?.server&&boot.locale&&!boot.recovery}<span class="title-server" title={'NEXORA · '+w.server}>{w.server}</span>{:else}<Logo size={21} animate={introMotion&&introPlacement==='title'}/><span>NEXORA</span>{/if}{/if}</div>
     {#if w&&!boot?.recovery&&activeApp==='nexora'}
       <div class="segment mode-switch" class:glass-toggle={page==='home'} role="group" aria-label={ui("Режим интерфейса")}>
         <button class:active={!w.advanced} aria-pressed={!w.advanced} onclick={()=>void changeMode(false)}>{t('simple')}</button>
@@ -497,6 +521,7 @@
       </div>
     {/if}
     <div class="window-controls">
+      {#if w&&boot?.server&&boot.locale&&!boot.recovery}<ContextualHelp route={activeApp==='vexora'&&vexoraAllowed?'vexora':page} title={activeApp==='vexora'?'VEXORA':page==='assistant'?'NEXORA AI':t(page)} {locale} visit={contextualVisit} active={visible&&focused&&(activeApp==='nexora'||vexoraAllowed)} ready={!guide&&!boot.recovery} allowAuto={!privacyReviewBlocking&&activeApp==='nexora'&&!w.game&&!guide&&!form&&!multiReconcile&&!offer&&!successOffer&&!error&&!toast&&!cloudPrompt?.open&&!restoreSyncReason&&!starPrompt&&sharedPending===0}/>{/if}
       {#if boot?.server&&boot.locale&&activeApp==='nexora'}<button class="icon-button service-indicator" aria-label={t('services')+' · '+serviceSummary} aria-busy={serviceReport.checking} title={'Apps Script · '+serviceText(services.storage)+'\nCloudflare AI · '+serviceText(services.ai)+'\n'+serviceSummary} onclick={()=>void checkServices(true)}><span class="server-dot" data-state={servicesState}></span></button>{/if}
       {#if boot?.server&&boot.locale&&activeApp==='nexora'}<button class="icon-button window-profile" title={sessionLabel(locale,cloudSession)+' · '+t('profile')} aria-label={t('profile')} onclick={()=>go('profile')}><CircleUserRound size={17}/></button>{/if}
       <button class="icon-button" aria-label={t('minimize')} onclick={()=>api.native('minimize')}><Minus size={16}/></button>
@@ -536,7 +561,7 @@
     <div class="shell" class:glass-home={page==='home'} class:simple-shell={!w.advanced} class:sidebar-collapsed={w.advanced&&sidebarCollapsed}>
       {#if w.advanced}
       <aside class="sidebar glass">
-        <div class="sidebar-brand"><Logo size={32}/><div><strong>NEXORA</strong><small>{t('finance')}</small></div></div>
+        <div class="sidebar-brand"><Logo size={32} animate={introMotion&&introPlacement==='sidebar'}/><div><strong>NEXORA</strong><small>{t('finance')}</small></div></div>
         <button class="icon-button collapse-sidebar" title={sidebarCollapsed?ui("Развернуть панель"):ui("Свернуть панель")}
           aria-label={sidebarCollapsed?ui("Развернуть панель"):ui("Свернуть панель")} aria-expanded={!sidebarCollapsed}
           onclick={()=>void toggleSidebar()}>{#if sidebarCollapsed}<PanelLeftOpen size={17}/>{:else}<PanelLeftClose size={17}/>{/if}</button>
@@ -561,6 +586,8 @@
         </button>
       </aside>
       {/if}
+      <PrivacyReview {locale} owner={privacyOwner} online={cloudSession==='online'} request={privacyRequest} onBlocking={value=>privacyReviewBlocking=value}
+        safe={activeApp==='nexora'&&visible&&focused&&!guide&&!form&&!multiReconcile&&!offer&&!successOffer&&!error&&!toast&&!cloudPrompt?.open&&!cloudPromptBusy&&!restoreSyncReason&&!$syncBackupState.busy}/>
       <main class="workspace" data-page={page} use:trackWorkspaceFade aria-label={page==='assistant'?'NEXORA AI':t(page)}>
         {#if guide}<Guide {locale} {go} close={()=>guide=false}/>{/if}
         <div class="workspace-content" class:finance-home={w.advanced&&page==='home'} class:simple-home={!w.advanced&&page==='home'}>
@@ -599,9 +626,9 @@
           {:else if page==='legal'}{#key w.server}<div class="page-enter"><LegalCenter {locale} server={w.server}/></div>{/key}
           {:else if page==='assistant'}<div class="page-enter"><AssistantCenter {locale} {cloudSession} game={w.game}/></div>
           {:else if donationUiEnabled&&page==='supporters'}<div class="page-enter"><Supporters {locale}/></div>
-          {:else if page==='profile'||page==='about'}{#key page}<div class="page-enter"><ProfileCenter {page} {w} {locale} {cloudSession} {cloudSessionReason} {saveLocale} refresh={refreshSession} openSettings={()=>go('settings')}/></div>{/key}
+          {:else if page==='profile'||page==='about'}{#key page}<div class="page-enter"><ProfileCenter {page} {w} {locale} {cloudSession} {cloudSessionReason} {saveLocale} refresh={refreshSession} openSettings={()=>go('settings')} {openPrivacy} privacyReady={cloudSession==='online'&&!!privacyOwner}/></div>{/key}
           {:else if page==='settings'||page==='widgets'}{#key page}<div class="page-enter">
-            <Settings {page} {w} {cloudSession} {cloudSessionReason} refresh={refreshSession} {locale} {saveLocale} openProfile={()=>go('profile')}/></div>{/key}
+            <Settings {page} {w} {cloudSession} {cloudSessionReason} refresh={refreshSession} {locale} {saveLocale} openProfile={()=>go('profile')} {openPrivacy} privacyReady={cloudSession==='online'&&!!privacyOwner}/></div>{/key}
           {:else}{#key page}<div class="page-enter"><Pages {page} {w} {locale} open={(spec)=>form=spec} {run} {revision}/></div>{/key}{/if}
         </div>
       </main>
@@ -623,7 +650,7 @@
       </div>
     {/if}
     {#if form}<Operation spec={form} workspace={w} {locale} onClose={()=>form=null} onSaved={saved}
-      onMulti={()=>{form=null;multiReconcile=true}}/>{/if}
+      onMulti={()=>{form=null;multiReconcile=true}} onHistory={()=>go('history')}/>{/if}
     {#if multiReconcile}<Reconcile {w} {locale} close={()=>multiReconcile=false} {saved}/>{/if}
   {:else}
     <main class="welcome"><section class="welcome-shell loading"><Logo/><h1>NEXORA</h1><p>{error||ui("Загружаем рабочее пространство…")}</p>
@@ -674,6 +701,7 @@
 
 
 <style>
+  .title-server{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .friendly-more-link{align-items:center;gap:9px;padding-block:8px;min-height:46px}
   .more-link-copy{display:grid;gap:3px;min-width:0;line-height:1.25}
   .more-link-copy strong{font-weight:610;overflow-wrap:anywhere}

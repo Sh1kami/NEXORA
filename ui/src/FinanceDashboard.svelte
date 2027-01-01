@@ -51,6 +51,8 @@
     profit: sum.profit + net(day),
   }), { income:0n, expense:0n, profit:0n });
   let totals = $derived(sumDays(days));
+  let periodPending = $derived(['all','custom','30'].includes(period)
+    && (loading || Boolean(rangeError) || (period==='custom'&&(!from||!to))));
   let previous = $derived.by(()=>{
     if(!Number.isFinite(count))return null;
     const source=period==='30'?rangeDays:timeline;
@@ -117,32 +119,38 @@
     <QuickActions {w} {open} {locale}/>
   </header>
 
-  <dl class="glass finance-metrics" aria-label={t("Финансовые показатели")}>
+  <div class="finance-period-controls">
+    <div class="finance-period-heading">
+      <small class="muted">{t("Период показателей и графика")}</small>
+      <div class="segment" role="group" aria-label={t("Период показателей и графика")}>
+        {#each periods as option (option.id)}
+          <button class:active={period === option.id} aria-pressed={period === option.id} onclick={() => period = option.id}>{option.id==='custom'?f('customDates'):t(option.label)}</button>
+        {/each}
+      </div>
+    </div>
+    {#if period==='custom'}
+      <div class="chart-dates"><label>{t("С")} <input type="date" bind:value={from}/></label><label>{t("По")} <input type="date" bind:value={to}/></label></div>
+    {/if}
+  </div>
+
+  <dl class="glass finance-metrics" aria-label={t("Финансовые показатели")} aria-busy={loading}>
     <div class="finance-balance-metric"><dt>{t("Общий баланс")}</dt><dd>{money(w.available)}</dd><small class="muted metric-context">{f('balanceSource')}</small></div>
-    <div title={t("Проводки дохода за выбранный период")}><dt>{t("Доходы за период")}</dt><dd class="positive">{money(totals.income)}</dd>{@render delta(totals.income,previous?.income)}</div>
-    <div title={t("Обычные расходы и покупки целей. Расходы сделок учтены в их результате.")}><dt>{t("Расходы за период")}</dt><dd>{money(totals.expense)}</dd>{@render delta(totals.expense,previous?.expense,true)}</div>
-    <div title={t("Доходы минус расходы, плюс проценты и чистый результат перекупа")}><dt>{t("Чистая прибыль")}</dt><dd class:positive={totals.profit > 0n} class:negative={totals.profit < 0n}>{signed(totals.profit)}</dd>{@render delta(totals.profit,previous?.profit)}</div>
+    <div title={t("Проводки дохода за выбранный период")}><dt>{t("Доходы за период")}</dt><dd class="positive">{periodPending?'—':money(totals.income)}</dd>{#if !periodPending}{@render delta(totals.income,previous?.income)}{/if}</div>
+    <div title={t("Обычные расходы и покупки целей. Расходы сделок учтены в их результате.")}><dt>{t("Расходы за период")}</dt><dd>{periodPending?'—':money(totals.expense)}</dd>{#if !periodPending}{@render delta(totals.expense,previous?.expense,true)}{/if}</div>
+    <div title={t("Доходы минус расходы, плюс проценты и чистый результат перекупа")}><dt>{t("Чистая прибыль")}</dt><dd class:positive={!periodPending&&totals.profit > 0n} class:negative={!periodPending&&totals.profit < 0n}>{periodPending?'—':signed(totals.profit)}</dd>{#if !periodPending}{@render delta(totals.profit,previous?.profit)}{/if}</div>
   </dl>
 
   <div class="finance-analysis">
     <section class="glass finance-panel finance-chart">
       <div class="between chart-heading">
         <h2>{t("Динамика финансов")}</h2>
-        <div class="segment" role="group" aria-label={t("Период графика")}>
-          {#each periods as option (option.id)}
-            <button class:active={period === option.id} aria-pressed={period === option.id} onclick={() => period = option.id}>{option.id==='custom'?f('customDates'):t(option.label)}</button>
-          {/each}
-        </div>
-      </div>
+       </div>
       <div class="chart-metrics" role="group" aria-label={t("Показатель графика")}>
         {#each metrics as option (option.id)}
           <button class:active={metric === option.id} aria-pressed={metric === option.id} onclick={() => metric = option.id}>{option.id==='realized_trade'?f('tradeProfit'):t(option.label)}</button>
         {/each}
       </div>
-      {#if period==='custom'}
-        <div class="chart-dates"><label>{t("С")} <input type="date" bind:value={from}/></label><label>{t("По")} <input type="date" bind:value={to}/></label></div>
-      {/if}
-      {#if rangeError&&['all','custom','30'].includes(period)}<p class="notice error" role="alert">{rangeError}</p>
+       {#if rangeError&&['all','custom','30'].includes(period)}<p class="notice error" role="alert">{rangeError}</p>
       {:else if loading&&!days.length}<p class="chart-empty muted" role="status">{t("Загружаем операции…")}</p>
       {:else if period==='custom'&&(!from||!to)}<p class="chart-empty muted">{t("Выбери начало и конец периода.")}</p>
       {:else}<Chart {days} {metric} {locale} interactive/>{/if}
@@ -236,6 +244,10 @@
 
 
 <style>
+  .finance-period-controls{display:grid;gap:6px;min-width:0}
+  .finance-period-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .finance-period-heading .segment{max-width:100%;min-width:0;flex-wrap:wrap}
+  .finance-period-heading .segment button{min-height:30px;padding:4px 9px;font-size:.81rem}
   .metric-context{display:block;font-size:.74rem;line-height:1.35;margin-top:4px;overflow-wrap:anywhere}
   .finance-panel .between:has(>.destination-link){flex-wrap:wrap;gap:5px 8px}
   .destination-link{white-space:normal;overflow-wrap:anywhere;gap:4px;font-size:.79rem;padding:3px 5px;min-height:27px}

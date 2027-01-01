@@ -12,12 +12,13 @@
   import { identityText } from './static-identity';
   import { languages, tr, type Locale } from './i18n';
   import { uiText } from './ui-text';
+  import {privacyText} from './privacy-review';
   import { applyAppearance, backdropStrength, palettes, windowOpacity, systemBackdropEnabled, preferredBackdropStrength } from './appearance';
   import { applyNativeBackdrop, nativeBackdropStatus } from './native-backdrop';
 
   type Widget={enabled:boolean;pinned:boolean;passthrough:boolean;framed:boolean;opacity:number;zoom:number;size:number[];position:number[]|null;background:boolean;outline:boolean;blur:number|null};
   type CloudInfo={available:boolean;enabled:boolean;connected:boolean;staged:boolean;endpoint:string|null;profileEndpoint:string|null;owner:string|null;status:{pending:number;conflicts:number;blocked:number};conflicts:{entity:string;id:string;local:string;remote:string}[];stockRejections:[string,string,number][]};
-  let { page,w,refresh,locale,cloudSession,cloudSessionReason,saveLocale,openProfile }: {page:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale;cloudSession:CloudSession;cloudSessionReason?:CloudSessionReason|null;saveLocale:(next:Locale)=>Promise<void>;openProfile:()=>void}=$props();
+  let { page,w,refresh,locale,cloudSession,cloudSessionReason,saveLocale,openProfile,openPrivacy,privacyReady }: {page:string;w:Workspace;refresh:()=>Promise<void>;locale:Locale;cloudSession:CloudSession;cloudSessionReason?:CloudSessionReason|null;saveLocale:(next:Locale)=>Promise<void>;openProfile:()=>void;openPrivacy:()=>void;privacyReady:boolean}=$props();
   const ui=(text:string)=>uiText(locale,text);
   const t=(key:string)=>tr(locale,key);
   const widgetTitles=['Баланс','Выбранная цель','Фарм','Перекуп','Цель','Доходы и расходы','Заработок в час','Игроки','Рейтинги','График капитала'];
@@ -40,7 +41,6 @@
   let confirmRevoke=$state(false);
   let confirmDrivePull=$state(false);
   let syncBusy=$derived($syncBackupState.busy);
-  let visibility=$state<Record<string,boolean>>({});
   let switchServer=$state<string|null>(null);
   let helper=$state<HTMLDialogElement>();
   let restore=$state<HTMLDialogElement>();
@@ -49,7 +49,6 @@
   let deletionConfirmation=$state('');
   let deletionError=$state('');
   let backdropFrame=0;
-  const privacyOptions={capital:'Капитал',earnings:'Заработок',trade:'Прибыль перекупа',goals:'Цели',achievements:'Достижения',farmSeconds:'Время фарма',lastWork:'Последняя работа',lastSync:'Последнее обновление'};
   async function preferences(){
     prefs=await api.preferences();
     try {
@@ -64,7 +63,7 @@
     server=w.server;
     nickname=w.nickname??'';
     void preferences().catch(cause=>error=message(cause));
-    if(page==='settings') void cloudInfo().then(loadVisibility).catch(cause=>error=message(cause));
+    if(page==='settings') void cloudInfo().catch(cause=>error=message(cause));
     if(page==='settings') void googleStatus().catch(()=>{});
     const listener=page==='widgets'?listen('nexora-widgets-changed',()=>void preferences().catch(cause=>error=message(cause))):null;
     return ()=>{void listener?.then(stop=>stop()).catch(()=>{});if(backdropFrame)cancelAnimationFrame(backdropFrame);if(statusTimer)clearTimeout(statusTimer);};
@@ -124,11 +123,6 @@
   function previewBackdrop(value:string){prefs.ui_backdrop_strength=value;applyBackdrop()}
   async function googleStatus(){google=await api.googleDrive('status');}
   async function syncDone(){await Promise.allSettled([cloudInfo(),googleStatus(),refresh()]);}
-  async function loadVisibility(){
-    if(!info?.connected||!info.enabled)return;
-    visibility=await api.cloud('privacy');
-
-  }
   async function drive(action:string,caption:string){
     if(syncBusy||busy)return;
     await run(async()=>{
@@ -182,7 +176,6 @@
       const result=await api.cloud(name,data);
       if(name==='recovery-export')exported=String(result);
       await cloudInfo();
-      if(name==='enable'||name==='restore')await loadVisibility();
       if(['enable','disable','sync','restore'].includes(name))await refresh();
       if(name==='restore'){recoveryCode='';restore?.close()}
       if(name==='rotate'){
@@ -231,6 +224,7 @@
   </div>
 {:else}
   <header class="page-heading"><h1>{ui("Настройки")}</h1><p>{ui("Профиль, приложение и данные.")}</p></header>
+  <section class="glass card settings-card"><h2><Shield size={19}/> {privacyText(locale,'title')}</h2><p class="muted">{privacyText(locale,'intro')}</p><button class="primary" disabled={!privacyReady||busy||syncBusy} onclick={openPrivacy}>{privacyText(locale,'title')}</button>{#if !privacyReady}<p class="muted">{privacyText(locale,'online')}</p>{/if}</section>
   {#if !w.advanced}
     <section class="glass card settings-card simple-account-card" aria-label={t('simpleAccountTitle')}>
       <div class="simple-account-main"><div class="simple-account-icon"><Cloud size={24}/></div><div><h2>{t('simpleAccountTitle')}</h2>
@@ -355,12 +349,6 @@
         {/if}
       {/if}
     </details>
-    {#if info?.connected&&info.enabled}<details class="disclosure"><summary>{ui("Видимость профиля")}</summary>
-      <div class="actions"><button class="secondary" disabled={busy||syncBusy} onclick={()=>run(loadVisibility,ui("Видимость загружена"))}>{ui("Обновить настройки")}</button></div>
-      <div class="profile-privacy-grid">{#each Object.entries(privacyOptions) as [key,label]}<label class="privacy-option switch-row"><span>{ui(label)}</span><input type="checkbox" role="switch" bind:checked={visibility[key]}/></label>{/each}</div>
-      <button class="primary privacy-save" disabled={busy||syncBusy} onclick={()=>cloudTask('privacy',{options:visibility})}>{ui("Сохранить видимость")}</button>
-      <p class="muted">{identityText(locale,'hint')}</p>
-    </details>{/if}
   </section>{/if}
   <section class="glass card settings-card">
     <h2><Database size={19}/> {ui("Данные и резервные копии")}</h2>

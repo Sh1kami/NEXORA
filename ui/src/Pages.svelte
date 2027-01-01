@@ -5,6 +5,7 @@
   import { api, amount, date, duration, kinds, message, money, net, progress, servers, signed, type Achievement, type Day, type Farm, type Money, type Row, type Workspace } from './api';
   import * as forms from './forms';
   import {canCapture, farmText, farmJobGuidance, hasResourceCounters} from './farm-mode';
+  import {farmUiText,captureUiState,farmPrimary,manualIncomeAllowed,unknownCapture,type CaptureSnapshot} from './farm-ui-state';
   import FarmResources from './FarmResources.svelte';
   import type { FormSpec } from './forms';
   import Chart from './Chart.svelte';
@@ -13,6 +14,7 @@
   import Listing from './Listing.svelte';
   import SharedGoals from './SharedGoals.svelte';
   import FarmCapture from './FarmCapture.svelte';
+  import {summaryText} from './farm-session-report';
   import RowMenu from './RowMenu.svelte';
   import IdentityName from './IdentityName.svelte';
   import type { PlayerCosmetics } from './identity-cosmetics';
@@ -27,7 +29,31 @@
   const f=(key:FriendlyAction)=>friendly(locale,key);
   let hasStock=$derived(w.stock.some(item=>item.units>0));
   let copiedNotice=$state('');
-  let captureSession=$state('');
+  let captureSnapshot=$state<CaptureSnapshot>(unknownCapture(''));
+  let activeFarm=$derived(w.farm.filter(item=>item.state==='Running'||item.state==='Paused'));
+  let farmJournal=$state<{session:string;server:string;rows:Row[];loading:boolean;failed:boolean}|null>(null);
+  let journalRequest=0;
+  const captureMode=(item:Farm)=>captureUiState(item,canCapture(item.title),w.server,captureSnapshot);
+  async function showFarmJournal(item:Farm){
+    const request=++journalRequest,server=w.server;
+    farmJournal={session:item.id,server,rows:[],loading:true,failed:false};
+    try{
+      const result=await api.history(0,'',0,'newest');
+      if(request===journalRequest&&w.server===server&&activeFarm.some(row=>row.id===item.id))farmJournal={session:item.id,server,rows:result.slice(0,10),loading:false,failed:false};
+    }catch{if(request===journalRequest&&w.server===server)farmJournal={session:item.id,server,rows:[],loading:false,failed:true};}
+  }
+  function closeFarmJournal(){journalRequest++;farmJournal=null;}
+  function jumpCaptureSettings(){const target=document.getElementById('farm-capture-settings');target?.scrollIntoView({block:'start'});target?.focus({preventScroll:true});}
+  function farmPayout(item:Farm){
+    const trips=item.trips??[];
+    const latest=trips.reduce<typeof trips[number]|null>((current,trip)=>!current||trip.observed_at>current.observed_at?trip:current,null);
+    const captured=captureSnapshot.server===w.server&&captureSnapshot.verified&&captureSnapshot.detailSession===item.id?captureSnapshot.recordedPayout:null;
+    if(captured&&(!latest||captured.observedAt>=latest.observed_at))return {amount:captured.amount,at:captured.observedAt,recorded:true};
+    return latest?{amount:latest.payout,at:latest.observed_at,recorded:false}:null;
+  }
+  function finishFarmSummary(item:Farm){
+    open({...forms.finishFarm(w,item),description:[farmUiText(locale,'finishSummary'),forms.jobLabel(locale,item.title),duration(item.active_seconds),ui('Доходы')+' '+money(item.income),ui('Расходы')+' '+money(item.expense),ui('Чистая прибыль')+' '+signed(item.net)].join(' · ')});
+  }
   let resourceIndex=$state<Set<string>>(new Set());
   function resourcesChanged(id:string,hasItems:boolean){
     const next=new Set(resourceIndex);
@@ -198,14 +224,19 @@
   </div>
   {#if !archive}<SharedGoals {locale} connected={w.cloudActive}/>{/if}
 {:else if page==='trade'||page==='stock'}
-  {@render heading(page==='stock'?ui("Склад"):ui("Перекуп"),page==='stock'?ui("Партии, остатки и фотографии товаров."):ui("Управляй сделками без лишних действий."))}
+  <header class="page-heading"><h1>{page==='stock'?ui("Склад"):ui("Перекуп")}</h1>{#if page==='stock'}<p>{ui("Партии, остатки и фотографии товаров.")}</p>{/if}</header>
   <div class="actions page-actions"><button class={hasStock?'secondary':'primary'} onclick={()=>open(forms.stock(w,false))}><Plus size={18} aria-hidden="true"/> {f('recordPurchase')}</button>
-    <button class={hasStock?'primary':'secondary'} disabled={!hasStock} title={f(hasStock?'saleHint':'noStock')} aria-describedby={!hasStock?'stock-sale-hint':undefined} onclick={()=>open(forms.stock(w,true))}><Plus size={18} aria-hidden="true"/> {f('recordSale')}</button>
+    <button class={hasStock?'primary':'secondary'} disabled={!hasStock} title={f(hasStock?'saleHint':'noStock')} aria-describedby={!hasStock?'stock-sale-hint':undefined} onclick={()=>open(forms.stock(w,true))}><Plus size={18} aria-hidden="true"/> {f('sellFromStock')}</button>
     {#if !hasStock}<small class="muted" id="stock-sale-hint">{f('noStock')}</small>{/if}</div>
   {#if page==='trade'}
-    <section class="glass metrics">
-      {@render metric(ui("Чистая прибыль"),w.trade.profit,'positive')}{@render metric(f('investedStock'),w.trade.in_stock,'accent')}
-      {@render metric(ui("Выручка"),w.trade.revenue,'')}{@render metric(ui("Комиссии"),w.trade.commission,'')}{@render metric(ui("Убытки"),w.trade.losses,'negative')}
+    <section class="glass review-trade-summary" aria-label={f('tradeOverview')}>
+      <div class="review-trade-primary">
+        {@render metric(ui("Чистая прибыль"),w.trade.profit,'positive')}{@render metric(f('investedStock'),w.trade.in_stock,'accent')}{@render metric(ui("Выручка"),w.trade.revenue,'')}
+      </div>
+      <details class="review-trade-details">
+        <summary>{f('tradeFeesLosses')}</summary>
+        <div class="review-trade-secondary">{@render metric(ui("Комиссии"),w.trade.commission,'')}{@render metric(ui("Убытки"),w.trade.losses,'negative')}</div>
+      </details>
     </section>
     <div class="segment inline" role="group" aria-label={ui("Перекуп")}><button class:active={!legacy} aria-pressed={!legacy} title={f('stockTabHint')} onclick={()=>legacy=false}>{ui("Склад")}</button><button class:active={legacy} aria-pressed={legacy} title={f('legacyTabHint')} onclick={()=>legacy=true}>{ui("Индивидуальные сделки")}</button></div>
   {/if}
@@ -222,11 +253,13 @@
       {#each products as item (item.id)}
         <article class="glass list-row tall stock-card">
           <Photo {locale} entity="trade" id={item.id} title={item.name}/>
-          <div class="item-body"><h3>{item.name}</h3><p class="muted">{item.units} {ui("шт. ·")} {money(item.cost)}</p></div>
+          <div class="item-body"><h3>{item.name}</h3><p class="muted review-stock-values">{item.units} {ui("шт.")} · {f('stockCostLabel')}: {money(item.cost)}</p></div>
           <span class:positive={item.units>0} class="pill">{item.units>0?ui("В наличии"):ui("Продано")}</span>
-          <div class="row-actions"><button class="secondary" onclick={()=>open(forms.stock(w,false,item))}>{f('stockBatch')}</button>
-            <button class="primary" disabled={item.units<=0} onclick={()=>open(forms.stock(w,true,item))}>{f('stockSaleRecord')}</button>
-            <button class="secondary" disabled={item.units<=0} onclick={()=>listing={card:item.id,title:item.name}}>{f('prepareListing')}</button></div>
+          <div class="row-actions"><button class="primary" disabled={item.units<=0} onclick={()=>open(forms.stock(w,true,item))}>{f('sellStockItem')}</button>
+            <RowMenu {locale} label={f('stockItemActions')}>
+              <button onclick={()=>open(forms.stock(w,false,item))}>{f('stockBatch')}</button>
+              <button disabled={item.units<=0} onclick={()=>listing={card:item.id,title:item.name}}>{f('prepareListing')}</button>
+            </RowMenu></div>
         </article>
       {:else}{@render empty(Boxes,search||stockFilter!=='all'?ui("Товары не найдены"):ui("Склад пока пуст"),
         search||stockFilter!=='all'?ui("Проверь название и остаток."):ui("Добавь первую партию."),
@@ -253,8 +286,12 @@
   {/if}
 {:else if page==='farm'}
   {@render heading(ui("Фарм"),farmText(locale,'intro'))}
-  <div class="actions page-actions"><button class="primary" onclick={()=>open(forms.startFarm(w))}><Plus size={18}/> {ui("Начать сессию")}</button></div>
-  {#each w.farm.filter(item=>item.state==='Running'||item.state==='Paused') as item (item.id)}
+  <div class="actions page-actions"><button class={activeFarm.length?'secondary':'primary'} onclick={()=>open(forms.startFarm(w))}><Plus size={18}/> {activeFarm.length?farmUiText(locale,'startAnother'):ui("Начать сессию")}</button></div>
+  {#each activeFarm as item (item.id)}
+    {@const captureState=captureMode(item)}
+    {@const allowManual=manualIncomeAllowed(captureState,w.server,captureSnapshot,activeFarm.some(row=>row.state==='Running'&&canCapture(row.title)))}
+    {@const primary=farmPrimary(item,allowManual?'off':captureState==='off'?'unknown':captureState)}
+    {@const payout=farmPayout(item)}
     <article class="glass card farm-card">
       {#if item.needsConfirmation}
         <h2>{forms.jobLabel(locale,item.title)}</h2><p class="muted">{ui("Работа продолжалась, пока NEXORA была закрыта?")}</p>
@@ -264,18 +301,33 @@
 
       <p class={item.state==='Running'?'positive':'muted'}><span class="status-dot"></span> {item.state==='Running'?ui("Активная сессия"):ui("На паузе")} · {forms.jobLabel(locale,item.title)}</p>
       <div class="live-numbers"><strong>{duration(item.active_seconds)}</strong><strong class={Number(item.net)<0?'negative':'positive'}>{signed(item.net)}</strong><span>{item.hourly==null?'—':money(item.hourly)+('/'+ui('ч'))}</span></div>
-      <div class="farm-job-mode"><span class="pill" class:accent={canCapture(item.title)}>{farmText(locale,!canCapture(item.title)?'manual':item.id===captureSession&&item.state==='Running'?'active':'available')}</span>
-        <p class="muted">{farmJobGuidance(locale,item.title)}</p></div>
+      <div class="farm-job-mode"><span class="pill" class:accent={captureState==='enabled'}>{farmUiText(locale,captureState)}</span>
+        <p class="muted">{farmJobGuidance(locale,item.title)}</p>
+        <p>{farmUiText(locale,'sessionIncome')} · <strong>{money(item.income)}</strong></p>
+        {#if payout}<p class="muted">{farmUiText(locale,payout.recorded?'lastPayout':'lastTripReport')} · {money(payout.amount)} · {date(payout.at)}</p>{:else}<small class="muted">{farmUiText(locale,'payoutUnknown')}</small>{/if}
+      </div>
       <div class="actions farm-money-actions">
-        <button class="secondary" onclick={()=>open(forms.farmEntry(w,item,'income'))}><ArrowDownLeft size={16}/> {farmText(locale,'income')}</button>
+        {#if allowManual}<button class={primary==='income'?'primary':'secondary'} onclick={()=>open(forms.farmEntry(w,item,'income'))}><ArrowDownLeft size={16}/> {farmText(locale,'income')}</button>{/if}
+        <button class={primary==='journal'?'primary':'secondary'} onclick={()=>void showFarmJournal(item)}>{farmUiText(locale,'journal')}</button>
         <button class="secondary" onclick={()=>open(forms.farmEntry(w,item,'expense'))}><ArrowUpRight size={16}/> {farmText(locale,'expense')}</button>
       </div>
-      {#if canCapture(item.title)}<small class="muted">{farmText(locale,'verifyJournal')}</small>{/if}
+      {#if !allowManual}<p class="muted">{farmUiText(locale,captureState==='off'?'otherCapture':'journalRule')}</p><button class="text-button" onclick={jumpCaptureSettings}>{farmUiText(locale,'settings')}</button>{:else if canCapture(item.title)}<small class="muted">{farmText(locale,'verifyJournal')}</small>{/if}
+      {#if farmJournal?.session===item.id&&farmJournal.server===w.server}
+        <section class="row-detail farm-journal" aria-label={farmUiText(locale,'journal')}>
+          <div class="between"><strong>{farmUiText(locale,'journal')}</strong><button class="text-button" onclick={closeFarmJournal}>{t('close')}</button></div>
+          <p class="muted">{farmUiText(locale,'journalIntro')}</p>
+          {#if farmJournal.loading}<p role="status">{farmUiText(locale,'journalLoading')}</p>
+          {:else if farmJournal.failed}<p role="alert">{farmUiText(locale,'journalError')}</p><button class="secondary" onclick={()=>void showFarmJournal(item)}>{farmText(locale,'retry')}</button>
+          {:else}{#each farmJournal.rows as row (row.id)}
+            <div class="between"><div><strong>{row.comment||row.category||ui(kinds[row.kind])||ui('Операция')}</strong><small class="muted">{ui(kinds[row.kind])} · {date(row.date)}</small></div><span>{[3,4,8,11].includes(row.kind)?'−':[2,5,9].includes(row.kind)?'+':''}{money(row.amount)}</span></div>
+          {:else}<p class="muted">{farmUiText(locale,'journalEmpty')}</p>{/each}{/if}
+        </section>
+      {/if}
       {#if hasResourceCounters(item.title)||resourceIndex.has(item.id)}
         <FarmResources session={item} {locale} onChanged={resourcesChanged}/>
       {/if}
-      <div class="actions"><button class="secondary" onclick={()=>run('farm-state',{id:item.id,state:item.state==='Running'?1:0})}>{f(item.state==='Running'?'pauseSession':'resumeSession')}</button>
-        <button class="primary" onclick={()=>open(forms.finishFarm(w,item))}>{f('finishSession')}</button>
+      <div class="actions"><button class={primary==='resume'?'primary':'secondary'} onclick={()=>run('farm-state',{id:item.id,state:item.state==='Running'?1:0})}>{f(item.state==='Running'?'pauseSession':'resumeSession')}</button>
+        <button class="secondary" onclick={()=>finishFarmSummary(item)}>{f('finishSession')}</button>
         <RowMenu {locale} label={f('farmActionMenu')}>
           <button onclick={()=>open(forms.editFarm(item))}>{f('editSession')}</button>
           <button onclick={()=>useExisting('farm-link',item.id,ui("Привязать операцию к фарму"))}>{ui("Привязать операцию")}</button>
@@ -285,7 +337,7 @@
       {/if}
     </article>
   {:else}{@render empty(Clock,ui("Активной сессии нет"),ui("Начни сессию, чтобы видеть время и доход в час."))}{/each}
-  <FarmCapture {w} {locale} {open} onCaptureSession={id=>captureSession=id}/>
+  <FarmCapture {w} {locale} {open} onCaptureState={snapshot=>captureSnapshot=snapshot}/>
   {#if jobReport.length}<section class="glass card"><h2>{ui('Отчёт по профессиям')}</h2>
     {#each jobReport as [title,row]}<div class="row-detail"><div class="between"><strong>{forms.jobLabel(locale,title)}</strong><strong class:positive={row.income>=row.expense} class:negative={row.income<row.expense}>{signed(row.income-row.expense)}</strong></div>
       <p class="muted">{ui('Сессий')} {row.count} · {duration(row.seconds)} · {ui('Доходы')} {money(row.income)} · {ui('Расходы')} {money(row.expense)}{#if row.seconds>0} · {money((row.income-row.expense)*3600n/BigInt(row.seconds))}/{ui('ч')}{/if}</p></div>{/each}
@@ -293,7 +345,7 @@
   <h2 class="section-title">{ui("Недавние сессии")}</h2>
   {#each w.farm.filter(item=>item.state==='Finished'||item.state==='Cancelled') as item (item.id)}
     <article class="glass card"><div class="between"><strong>{forms.jobLabel(locale,item.title)}</strong><span class="muted">{duration(item.active_seconds)}</span>
-      <div><small class="muted">{ui('Чистая прибыль')}</small><strong class={Number(item.net)<0?'negative':'positive'} style="display:block">{signed(item.net)}</strong></div><button class="text-button" title={f('editSession')} onclick={()=>open(forms.editFarm(item))}>{f('editSession')}</button></div><p class="muted">{ui('Доходы')} {money(item.income)} · {ui('Расходы')} {money(item.expense)}</p>{@render tripDetails(item)}
+      <div><small class="muted">{ui('Чистая прибыль')}</small><strong class={Number(item.net)<0?'negative':'positive'} style="display:block">{signed(item.net)}</strong></div>{#if item.state==='Finished'}<button class="secondary" onclick={()=>open({name:'farm-summary-view',title:summaryText(locale,'title'),fields:[],values:{id:item.id}})}>{summaryText(locale,'details')}</button>{/if}<button class="text-button" title={f('editSession')} onclick={()=>open(forms.editFarm(item))}>{f('editSession')}</button></div><p class="muted">{ui('Доходы')} {money(item.income)} · {ui('Расходы')} {money(item.expense)}</p>{@render tripDetails(item)}
       {#if resourceIndex.has(item.id)}<FarmResources session={item} {locale} historical onChanged={resourcesChanged}/>{/if}
     </article>
   {:else}<p class="muted">{ui("Завершённые сессии появятся здесь.")}</p>{/each}
@@ -501,6 +553,15 @@
 {/snippet}
 
 <style>
+  .review-trade-summary{padding:12px 16px;display:grid;gap:7px;min-width:0}
+  .review-trade-primary,.review-trade-secondary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+  .review-trade-secondary{grid-template-columns:repeat(2,minmax(0,1fr));padding-top:6px}
+  .review-trade-primary>div,.review-trade-secondary>div{min-width:0;overflow-wrap:anywhere}
+  .review-trade-primary p,.review-trade-secondary p{margin:0 0 4px;font-size:.82rem}
+  .review-trade-primary strong,.review-trade-secondary strong{font-size:1rem;line-height:1.25;font-variant-numeric:tabular-nums}
+  .review-trade-details summary{cursor:pointer;padding:3px 0;color:var(--muted);font-size:.82rem}
+  .review-stock-values{overflow-wrap:anywhere}
+  @media(max-width:440px){.review-trade-summary{padding:10px 12px}.review-trade-primary{gap:6px}.review-trade-primary strong{font-size:.9rem}}
   .achievement-button{min-width:0;text-align:left;justify-content:flex-start;align-items:flex-start;gap:10px;min-height:114px;width:100%;font-weight:400}
   .achievement-button:hover{border-color:var(--accent-line)}
   .achievement-button .item-body{display:grid;gap:6px;min-width:0;flex:1;overflow-wrap:anywhere}
@@ -515,4 +576,8 @@
   .achievement-detail dl>div{display:flex;align-items:center;justify-content:space-between;gap:10px;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--accent-soft)}
   .achievement-detail dd{margin:0;font-weight:650;white-space:nowrap}
   .achievement-detail dt{color:var(--muted)}
+  .farm-journal{display:grid;gap:8px;min-width:0;overflow-wrap:anywhere}
+  .farm-journal>.between{gap:12px;align-items:flex-start}
+  .farm-journal>.between>div{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+  .farm-journal>.between>span{flex:none;white-space:nowrap}
 </style>

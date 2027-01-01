@@ -6,12 +6,18 @@ const op=source('Operation.svelte'), app=source('App.svelte'), css=source('rose-
 
 test('Shared native dialog retains modality, focus, busy and required quote steps',()=>{
   assert.match(op,/aria-labelledby="operation-dialog-title"/);
-  assert.match(op,/<h2 id="operation-dialog-title">\{t\(spec\.title\)\}<\/h2>/);
-  assert.match(op,/<small class="operation-context">\{workspace\.server\}<\/small>/);
+  assert.match(op,/<h2 id="operation-dialog-title">\{savedFarm\?summaryText\(locale,savedFarm\.completed\?'complete':'title'\):t\(savedEntry\?\(savedEntry\.type==='income'\?'Доход записан':'Расход записан'\):spec\.title\)\}<\/h2>/);
+  assert.match(op,/<small class="operation-context">\{savedFarm\?savedFarm\.server:savedEntry\?savedEntry\.server:workspace\.server\}<\/small>/);
   assert.match(op,/dialog\.showModal\(\)/);
-  assert.match(op,/queueMicrotask\(\(\)=>dialog\.querySelector/);
-  assert.match(op,/oncancel=\{\(event\)=>\{if\(busy\) event\.preventDefault\(\)\}\}/);
-  assert.match(op,/if\(busy\)return;busy=true/);
+  assert.match(op,/queueMicrotask\(\(\)=>\{/);
+  assert.match(op,/opener\?\.isConnected&&!document\.querySelector\('dialog\[open\]'\)/);
+  assert.match(op,/if\(entryType&&first instanceof HTMLInputElement&&first\.value==='0'\)first\.select\(\)/);
+  assert.match(op,/oncancel=\{\(event\)=>\{event\.preventDefault\(\);dismiss\(\)\}\}/);
+  assert.match(op,/function dismiss\(\)\{if\(!busy\)closeDialog\(\);\}/);
+  assert.match(op,/if\(busy\|\|savedEntry\|\|savedFarm\)return;/);
+  assert.ok(op.indexOf('if(busy||savedEntry||savedFarm)return;')<op.indexOf('busy=true;error='));
+  assert.ok(op.indexOf('busy=true;error=')<op.indexOf('await api.action(spec.name,payload)'));
+  assert.ok(op.indexOf('if(!savedProduct)await api.action(spec.name,payload);')<op.indexOf('savedEntry={type:submittedType'));
   assert.match(op,/if \(!quoted\) \{quoted=await api\.action\('stock-quote',payload\);return;\}/);
   assert.match(op,/payload\.quotedCost=quoted\.cost/);
   assert.match(op,/if\(spec\.name==='trade-edit' && !impacts\) \{impacts=await api\.action\('trade-impact',payload\);return;\}/);

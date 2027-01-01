@@ -573,11 +573,15 @@ impl Ledger {
     }
 
     pub fn farm_sessions(&self, server: &str, now: i64) -> Result<Vec<FarmSession>> {
+        self.farm_sessions_matching(server, now, None)
+    }
+
+    fn farm_sessions_matching(&self, server: &str, now: i64, session: Option<&str>) -> Result<Vec<FarmSession>> {
         let mut query = self.db.prepare(
             "SELECT id,title,started,ended,initial_balance,final_balance,state,transition_at,active_seconds,account,comment
-             FROM farm_sessions WHERE server=?1 ORDER BY started DESC,id",
+             FROM farm_sessions WHERE server=?1 AND (?2 IS NULL OR id=?2) ORDER BY started DESC,id",
         )?;
-        let mut rows = query.query([server])?;
+        let mut rows = query.query(params![server, session])?;
         let mut result = Vec::new();
         let mut financial = self.db.prepare(
             "SELECT e.kind,e.amount FROM farm_entries f JOIN entries e ON e.id=f.entry
@@ -622,6 +626,44 @@ impl Ledger {
                 trips,
             });
         }
+        Ok(result)
+    }
+
+    /// Read an existing finished session, with only its own non-voided
+    /// financial records. This never creates or changes a payout or counter.
+    pub fn farm_session_report(&self, server: &str, session: &str, now: i64, offset: u32) -> Result<serde_json::Value> {
+        const PAGE: usize = 40;
+        let tx = self.db.unchecked_transaction()?;
+        let item = self.farm_sessions_matching(server, now, Some(session))?.into_iter().next()
+            .filter(|item| item.state == FarmState::Finished).ok_or(Error::InvalidEntry)?;
+        // Do not display an apparently coherent report from a corrupt or
+        // improperly imported cross-server/non-financial link.
+        let invalid_links:bool=tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM farm_entries f JOIN entries e ON e.id=f.entry
+            WHERE f.session=?1 AND e.voided=0 AND (e.server<>?2 OR e.kind NOT IN (2,3)))",
+            params![session,server], |row| row.get(0))?;
+        if invalid_links { return Err(Error::InvalidEntry); }
+        let mut entries = {
+            let mut query = tx.prepare(
+                "SELECT e.id,e.date,e.kind,e.amount,e.category,e.comment
+                FROM farm_entries f JOIN farm_sessions s ON s.id=f.session
+                JOIN entries e ON e.id=f.entry AND e.server=s.server
+                WHERE s.id=?1 AND s.server=?2 AND s.state=2 AND e.voided=0 AND e.kind IN (2,3)
+                ORDER BY e.date DESC,e.id DESC LIMIT ?3 OFFSET ?4"
+            )?;
+            let rows = query.query_map(params![session,server,(PAGE+1) as u32,offset], |row| Ok(serde_json::json!({
+                "id":row.get::<_,String>(0)?, "date":row.get::<_,i64>(1)?, "kind":row.get::<_,i64>(2)?,
+                "amount":row.get::<_,i64>(3)?, "category":row.get::<_,String>(4)?, "comment":row.get::<_,String>(5)?
+            })))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let has_more = entries.len()>PAGE;
+        entries.truncate(PAGE);
+        // Old local-only counters remain separate from money and may be absent.
+        let resources = self.farm_resource_counts(server,session)?;
+        let result = serde_json::json!({"server":server,"session":item,"entries":entries,
+            "offset":offset,"hasMore":has_more,"resources":resources});
+        tx.commit()?;
         Ok(result)
     }
 }
@@ -782,6 +824,50 @@ mod tests {
         assert_eq!(ledger.local_setting("farm_capture_session")?.as_deref(),Some(farm.as_str()));
         assert!(ledger.start_farm_with_capture("A","missing","Рыбак",2,true).is_err());
         assert_eq!(ledger.local_setting("farm_capture_session")?.as_deref(),Some(farm.as_str()));
+        Ok(())
+    }
+
+    #[test]
+    fn finished_report_is_session_scoped_paginated_and_read_only() -> Result<()> {
+        let mut ledger=Ledger::open(":memory:")?;
+        let cash=ledger.create_account("A","Cash",true)?;
+        let other=ledger.create_account("B","Cash",true)?;
+        let session=ledger.start_farm("A",&cash,"Дальнобойщик",0)?;
+        let parallel=ledger.start_farm("A",&cash,"Таксист",0)?;
+        let foreign=ledger.start_farm("B",&other,"Дальнобойщик",0)?;
+        assert!(ledger.farm_session_report("A",&session,1,0).is_err());
+        for n in 1..=43 {
+            ledger.post_farm_entry(&session,&Entry{id:Uuid::new_v4(),server:"A",kind:Kind::Income,amount:10,
+                debit:None,credit:Some(&cash),date:n,category:"Job",comment:"Own"})?;
+        }
+        ledger.post_farm_entry(&parallel,&Entry{id:Uuid::new_v4(),server:"A",kind:Kind::Income,amount:999,
+            debit:None,credit:Some(&cash),date:44,category:"Job",comment:"Not this session"})?;
+        ledger.post_farm_entry(&foreign,&Entry{id:Uuid::new_v4(),server:"B",kind:Kind::Income,amount:888,
+            debit:None,credit:Some(&other),date:44,category:"Job",comment:"Foreign"})?;
+        ledger.post_farm_entry(&session,&Entry{id:Uuid::new_v4(),server:"A",kind:Kind::Expense,amount:5,
+            debit:Some(&cash),credit:None,date:45,category:"Job",comment:"Own expense"})?;
+        ledger.change_farm_state("A",&session,FarmState::Finished,46,None)?;
+        let before=ledger.balance("A",&cash)?;
+        let first=ledger.farm_session_report("A",&session,50,0)?;
+        let second=ledger.farm_session_report("A",&session,50,40)?;
+        assert_eq!(first["session"]["income"],430);
+        assert_eq!(first["session"]["expense"],5);
+        assert_eq!(first["session"]["net"],425);
+        assert_eq!(first["entries"].as_array().unwrap().len(),40);
+        assert_eq!(first["hasMore"],true);
+        assert_eq!(second["entries"].as_array().unwrap().len(),4);
+        assert_eq!(second["hasMore"],false);
+        assert!(first["entries"].as_array().unwrap().iter().chain(second["entries"].as_array().unwrap()).all(|row|row["comment"].as_str().unwrap().starts_with("Own")));
+        assert!(ledger.farm_session_report("B",&session,55,0).is_err());
+        assert!(ledger.farm_session_report("A",&foreign,55,0).is_err());
+        assert_eq!(ledger.balance("A",&cash)?,before);
+        assert_eq!(ledger.farm_session_report("A",&session,60,0)?,first);
+        // Synthetic corruption only: the summary must reject a foreign link
+        // rather than report a total that does not agree with its journal.
+        let foreign_entry:String=ledger.db.query_row(
+            "SELECT entry FROM farm_entries WHERE session=?1",[&foreign],|row|row.get(0))?;
+        ledger.db.execute("UPDATE farm_entries SET session=?1 WHERE entry=?2",params![session,foreign_entry])?;
+        assert!(ledger.farm_session_report("A",&session,60,0).is_err());
         Ok(())
     }
 

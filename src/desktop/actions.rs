@@ -95,6 +95,7 @@ pub async fn action(
         "advanced"
             | "stock-quote"
             | "trade-impact"
+            | "farm-summary"
             | "analytics"
             | "rental-payments"
             | "deposit-forecast"
@@ -611,7 +612,16 @@ fn actions(ledger: &mut Ledger, name: &str, data: &Value, started: i64) -> Resul
                     .map_err(err)?;
             }
         }
+        "farm-summary" => {
+            if text_at("expectedServer") != server { return Err("Сессия больше недоступна".into()); }
+            let session=id(data,"id")?.to_string();
+            let offset=u32::try_from(num("offset")?).map_err(err)?;
+            return ledger.farm_session_report(server,&session,now(),offset).map_err(err);
+        }
         "farm-state" => {
+            if data.get("expectedServer").is_some() && text_at("expectedServer") != server {
+                return Err("Сессия больше недоступна".into());
+            }
             let next = FarmState::try_from(num("state")?).map_err(err)?;
             if let Ok(actual) = num("actual") {
                 ledger

@@ -6,6 +6,7 @@
   import {uiText} from './ui-text';
   import {farmJobs, isFarmJob, jobLabel, startFarm, reconcile, type FormSpec} from './forms';
   import {farmCapability, canCapture, farmJobGuidance, farmText, type FarmCapability} from './farm-mode';
+  import {farmUiText,requiresReview,unknownCapture,type CaptureSnapshot} from './farm-ui-state';
   type Region={x:number;y:number;width:number;height:number};
   type Slot={account:string;region:Region|null;track:boolean};
   type Config={slots:Slot[];interval:number;maxDelta:number;delivery:boolean;reportRegion:Region|null};
@@ -15,7 +16,7 @@
   type CaptureStatus={config:Config;session:string|null;activeJob:string|null;ready:boolean;capability:FarmCapability;status?:{rows?:Observation[];aggregate?:AggregateObservation|null;error?:string;trip?:{recorded?:boolean;error?:string};payout?:HunterPayout|null}};
   type Preview={region:Region;image:string};
 
-  let {w,locale,open,onCaptureSession}:{w:Workspace;locale:Locale;open:(spec:FormSpec)=>void;onCaptureSession:(session:string)=>void}=$props();
+  let {w,locale,open,onCaptureState}:{w:Workspace;locale:Locale;open:(spec:FormSpec)=>void;onCaptureState:(snapshot:CaptureSnapshot)=>void}=$props();
   const t=(key:string)=>tr(locale,key);
   const defaults=():Config=>({slots:[],interval:3,maxDelta:1_000_000,delivery:false,reportRegion:null});
   let config=$state<Config>(defaults());
@@ -51,17 +52,21 @@
   let ready=$derived(verified&&(config.slots.some(slot=>slot.track&&slot.region)||truck&&(config.delivery||!!config.reportRegion)||hunter&&hunterMethod==='report'&&!!config.reportRegion));
 
   async function status(initial=false){
-    const requested=job;
+    const requested=job, requestedServer=w.server;
     if(!canCapture(requested))return;
     const request=++statusRequest;loading=true;
     try{
       const result=await api.farmCapture<CaptureStatus>('status',{job:requested});
-      if(request!==statusRequest||job!==requested)return;
-      if(result.capability?.mode!==farmCapability(requested).mode){verified=false;onCaptureSession('');return;}
+      if(request!==statusRequest||job!==requested||w.server!==requestedServer)return;
+      if(result.capability?.mode!==farmCapability(requested).mode){verified=false;onCaptureState(unknownCapture(w.server));return;}
       const loadConfig=initial||!verified&&!dirty;
       verified=true;
       active=result.session??'';activeJob=result.activeJob??'';
-      onCaptureSession(active);
+      const hasDetail=Boolean(active&&activeJob.trim().toLowerCase()===requested.trim().toLowerCase());
+      const receipt=hasDetail?result.status:undefined;
+      const knownPayout=receipt?.payout;
+      onCaptureState({server:requestedServer,verified:true,activeSession:active,detailSession:hasDetail?active:'',review:requiresReview(receipt),
+        recordedPayout:knownPayout?.recorded===true&&knownPayout.session===active&&typeof knownPayout.amount==='string'&&/^\d{1,19}$/.test(knownPayout.amount)&&Number.isSafeInteger(knownPayout.observedAt)?{amount:knownPayout.amount,observedAt:knownPayout.observedAt}:undefined});
       if(loadConfig){
         config=result.config;hunterMethod=config.reportRegion?'report':'hud';
         selectedSession=activeJob===job?active:jobSessions[0]?.id??'';dirty=false;
@@ -72,19 +77,19 @@
       payout=hunter&&activeJob===job&&candidate?.format==='hunter'&&candidate.session===active&&typeof candidate.amount==='string'?candidate:null;
       if(activeJob===job&&result.status?.error)error=message(result.status.error);
       if(truck&&activeJob===job&&result.status?.trip?.error)error=message(result.status.trip.error);
-    }catch(cause){if(request===statusRequest){verified=false;onCaptureSession('');error=message(cause);}}
+    }catch(cause){if(request===statusRequest){verified=false;onCaptureState(unknownCapture(w.server));error=message(cause);}}
     finally{if(request===statusRequest)loading=false;}
   }
   function selectJob(next:string){
     clearInterval(poll);statusRequest++;job=next;config=defaults();verified=false;loading=false;
     active='';activeJob='';selectedSession='';observations=[];aggregate=null;payout=null;error='';dirty=false;
-    onCaptureSession('');
+    onCaptureState(unknownCapture(w.server));
     if(!canCapture(next))return;
     void status(true);
     poll=setInterval(()=>{if(!document.hidden&&!busy&&!loading)void status()},2000);
   }
   onMount(()=>{
-    selectJob(sessions[0]?.title??(w.favoriteFarm==='Автобусник'?'Водитель автобуса':w.favoriteFarm)??'');
+    selectJob(sessions.find(item=>canCapture(item.title))?.title??sessions[0]?.title??(w.favoriteFarm==='Автобусник'?'Водитель автобуса':w.favoriteFarm)??'');
     return()=>{clearInterval(poll);statusRequest++;};
   });
   function setHunterMethod(method:'hud'|'report'){
@@ -159,7 +164,7 @@
   }
 </script>
 
-<section class="glass card capture-settings" data-job-mode={capability.mode}>
+<section id="farm-capture-settings" class="glass card capture-settings" data-job-mode={capability.mode} tabindex="-1">
   <header class="between"><div><h2>{#if capability.mode==='manual'}<Clock3 size={20}/>{:else}<ScanLine size={20}/>{/if} {farmText(locale,'modeTitle')}</h2><p class="muted">{farmText(locale,'modeIntro')}</p></div>
     {#if active&&verified}<span class="positive">{farmText(locale,'active')} · {jobLabel(locale,activeJob)}</span>{/if}</header>
   <label for="capture-job">{t('captureJob')}</label>
@@ -182,7 +187,7 @@
   {:else if !verified}<p class="muted">{farmText(locale,'captureUnavailable')}</p><button class="secondary" onclick={()=>status(true)}>{farmText(locale,'retry')}</button>
   {:else}
   <details class="disclosure" oninput={()=>dirty=true}>
-    <summary>{t('captureConfigure')}</summary>
+    <summary>{farmUiText(locale,'how')} · {t('captureConfigure')}</summary>
     <p class="muted">{t('capturePrivacy')}</p>
     {#if hunter}
       <div class="row-detail">

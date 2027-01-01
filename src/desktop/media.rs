@@ -112,6 +112,11 @@ fn cloud_session(ledger: &Ledger) -> Result<Value> {
             Err(error) => (session_error(&error), Some(session_reason(&error))),
         },
     };
+    // Owner is already exposed to the local UI via authenticated profile status.
+    // Bind this value to the verified session while the cloud lock is held.
+    if result == "online" {
+        return Ok(json!({"state":result,"reason":reason,"owner":ledger.cloud_profile().map_err(err)?.and_then(|profile|profile.owner)}));
+    }
     Ok(json!({"state":result,"reason":reason}))
 }
 
@@ -209,7 +214,7 @@ pub async fn cloud(
         let _guard=state.cloud.lock().map_err(err)?;
         let _file=sync_lock(&state.path)?;
         let mut ledger=open(&state.path)?;
-        if matches!(name.as_str(),"enable"|"restore"|"rotate"|"resolve"|"privacy"|"directory"|"public-static"|"static-identity"|"google-profile-status"|"public-image"|
+        if matches!(name.as_str(),"enable"|"restore"|"rotate"|"resolve"|"privacy"|"privacy-review"|"directory"|"public-static"|"static-identity"|"google-profile-status"|"public-image"|
             "shared-list"|"shared-notifications"|"shared-create"|"shared-invite"|"shared-join"|"shared-respond"|"shared-contribute"|"identity-style")
             || (name=="rename"&&ledger.cloud_profile().map_err(err)?.is_some()) {
             super::google_drive::ensure_identity_token(&ledger)?;
@@ -279,6 +284,27 @@ pub async fn cloud(
                 Value::Null
             }
             "dismiss-stock" => { ledger.dismiss_stock_sync_rejection(get("id")).map_err(err)?; Value::Null }
+            "privacy-review" => {
+                require_cloud(&ledger)?;
+                // Existing cloud mutex and native sync lock are still held; check
+                // expected identity before any public_privacy request is made.
+                require_privacy_review_owner(&data, ledger.cloud_profile().map_err(err)?.and_then(|profile|profile.owner))?;
+                let desired = data.get("options").map(require_full_privacy).transpose()?;
+                let expected = data.get("expectedOptions").map(require_full_privacy).transpose()?;
+                if desired.is_some() != expected.is_some() { return Err("Invalid privacy review request".into()); }
+                let current = normalize_review_privacy(ledger.public_privacy(None).map_err(err)?)?;
+                if let (Some(desired), Some(expected)) = (desired, expected) {
+                    if current != expected { return Err("Privacy options changed".into()); }
+                    if current != desired {
+                        let receipt = ledger.public_privacy(Some(desired.clone())).map_err(err)?;
+                        if receipt != desired { return Err("Privacy save unconfirmed".into()); }
+                        let readback = normalize_review_privacy(ledger.public_privacy(None).map_err(err)?)?;
+                        if readback != desired { return Err("Privacy save unconfirmed".into()); }
+                        return Ok(json!({"options":readback}));
+                    }
+                }
+                return Ok(json!({"options":current}));
+            }
             "privacy" => {
                 require_cloud(&ledger)?;
                 let options=if data["options"].is_null() {None} else {Some(serde_json::from_value(data["options"].clone()).map_err(err)?)};
@@ -341,6 +367,55 @@ pub async fn cloud(
         if matches!(name.as_str(),"enable"|"restore"|"resolve"|"disable") { let _=app.emit("nexora-refresh",()); }
         Ok(result)
     }).await
+}
+
+const REVIEW_PRIVACY_KEYS: [&str; 13] = ["capital", "available", "earnings", "expense", "farm", "hourly", "trade", "goals", "achievements", "farmSeconds", "lastWork", "lastSync", "goalProgress"];
+
+fn require_privacy_review_owner(data: &Value, current: Option<uuid::Uuid>) -> Result<()> {
+    let expected = data["expectedOwner"].as_str()
+        .and_then(|value| uuid::Uuid::parse_str(value).ok());
+    if expected.is_none() || current != expected {
+        return Err("Privacy review profile changed".into());
+    }
+    Ok(())
+}
+
+fn require_full_privacy(value: &Value) -> Result<nexora::cloud::Privacy> {
+    let options: nexora::cloud::Privacy = serde_json::from_value(value.clone()).map_err(err)?;
+    if options.len() != REVIEW_PRIVACY_KEYS.len() || REVIEW_PRIVACY_KEYS.iter().any(|key| !options.contains_key(*key)) {
+        return Err("Invalid privacy options".into());
+    }
+    Ok(options)
+}
+
+fn normalize_review_privacy(options: nexora::cloud::Privacy) -> Result<nexora::cloud::Privacy> {
+    if options.keys().any(|key| !REVIEW_PRIVACY_KEYS.contains(&key.as_str())) {
+        return Err("Invalid privacy response".into());
+    }
+    Ok(REVIEW_PRIVACY_KEYS.iter().map(|key| ((*key).to_owned(), options.get(*key).copied().unwrap_or(false))).collect())
+}
+
+#[cfg(test)]
+#[test]
+fn privacy_review_rejects_wrong_profile_missing_or_unknown_options() -> Result<()> {
+    let a = uuid::Uuid::from_u128(1);
+    let b = uuid::Uuid::from_u128(2);
+    assert!(require_privacy_review_owner(&json!({"expectedOwner":a}), Some(a)).is_ok());
+    assert!(require_privacy_review_owner(&json!({"expectedOwner":a}), Some(b)).is_err());
+    assert!(require_privacy_review_owner(&json!({}), Some(a)).is_err());
+    assert!(require_privacy_review_owner(&json!({"expectedOwner":a}), None).is_err());
+    assert!(require_full_privacy(&json!({"capital":false})).is_err());
+    let full = normalize_review_privacy(nexora::cloud::Privacy::new())?;
+    assert_eq!(full.len(), 13);
+    assert!(full.values().all(|value| !value));
+    assert!(require_full_privacy(&json!(full)).is_ok());
+    let mut bad = json!(full);
+    bad["capital"] = json!("false");
+    assert!(require_full_privacy(&bad).is_err());
+    bad["capital"] = json!(false);
+    bad["other"] = json!(false);
+    assert!(require_full_privacy(&bad).is_err());
+    Ok(())
 }
 
 fn require_cloud(ledger: &Ledger) -> Result<()> {

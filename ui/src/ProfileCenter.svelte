@@ -14,7 +14,8 @@
   import { update, messages, type UpdateResult } from './update';
   import { sessionLabel, sessionReasonLabel, type CloudSession, type CloudSessionReason } from './cloud-session';
   import { uiText } from './ui-text';
-  let {page,w,locale,cloudSession,cloudSessionReason,saveLocale,refresh,openSettings}:{page:string;w:Workspace;locale:Locale;cloudSession:CloudSession;cloudSessionReason?:CloudSessionReason|null;saveLocale:(next:Locale)=>Promise<void>;refresh:()=>Promise<void>;openSettings:()=>void}=$props();
+  import {privacyText} from './privacy-review';
+  let {page,w,locale,cloudSession,cloudSessionReason,saveLocale,refresh,openSettings,openPrivacy,privacyReady}:{page:string;w:Workspace;locale:Locale;cloudSession:CloudSession;cloudSessionReason?:CloudSessionReason|null;saveLocale:(next:Locale)=>Promise<void>;refresh:()=>Promise<void>;openSettings:()=>void;openPrivacy:()=>void;privacyReady:boolean}=$props();
   const t=(key:string)=>tr(locale,key);
   const ui=(label:string)=>uiText(locale,label);
   const idText=(key:StaticText)=>identityText(locale,key);
@@ -138,6 +139,7 @@
     {#if w.cloudActive||syncCloud}<SyncBackupPanel {locale} cloud={syncCloud} {google} disabled={busy||cloudSession!=='online'} onDone={syncDone}/>{/if}
     <p class="muted">{idText('recoverHint')}</p>
   </section>
+  <section class="glass card"><h2>{privacyText(locale,'title')}</h2><p class="muted">{privacyText(locale,'intro')}</p><button class="primary" disabled={!privacyReady||busy||syncBusy} onclick={openPrivacy}>{privacyText(locale,'title')}</button>{#if !privacyReady}<p class="muted">{privacyText(locale,'online')}</p>{/if}</section>
   <OwnerAdminPanel active={cloudSession==='online'&&google?.connected===true&&!busy} identityKey={profile?.id??''} {locale}/>
   <IdentityCosmeticsEditor nickname={w.nickname??w.server} {locale} active={cloudSession==='online'} identityKey={w.server}/>
   <section class="glass card">

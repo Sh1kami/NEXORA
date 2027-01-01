@@ -1,7 +1,7 @@
 <script lang="ts">
   import { amount, money, net, type Day } from './api';
-  import { chartDate, type ChartMetric } from './chart';
-  import { localeTag, type Locale } from './i18n';
+  import { chartAxisLabels, chartBounds, chartDate, chartTicks, type ChartMetric } from './chart';
+  import type { Locale } from './i18n';
   import { uiText } from './ui-text';
 
   let { days, metric, locale='ru', interactive = false }: { days:Day[]; metric:ChartMetric; locale?:Locale; interactive?:boolean } = $props();
@@ -10,20 +10,7 @@
   const width=800, height=168, left=10, right=790, top=9, bottom=158;
   let focus=$state<number|null>(null);
   let values=$derived(days.map(day=>metric==='profit'?net(day):amount(day[metric])));
-  let bounds=$derived.by(()=>{
-    if(!values.length)return { min:0n, max:1n };
-    const first=metric==='capital'?values[0]:0n;
-    let min=first, max=first;
-    for(const value of values){
-      if(value<min)min=value;
-      if(value>max)max=value;
-    }
-    const spread=max-min;
-    const buffer=spread>0n?spread/10n+1n:1n;
-    if(metric==='capital' || min<0n)min-=buffer;
-    max+=buffer;
-    return {min,max};
-  });
+  let bounds=$derived(chartBounds(values,metric));
   function x(index:number){
     return values.length===1?width/2:left+index*(right-left)/Math.max(1,values.length-1);
   }
@@ -49,15 +36,11 @@
     return `C${mid},${preceding.y} ${mid},${point.y} ${point.x},${point.y}`;
   }).join(' '));
   let baseline=$derived(y(bounds.min>0n?bounds.min:bounds.max<0n?bounds.max:0n));
-  let labels=$derived([bounds.max,(bounds.max*2n+bounds.min)/3n,(bounds.max+bounds.min*2n)/3n,bounds.min]);
+  let labels=$derived(chartAxisLabels(chartTicks(bounds),locale));
   let active=$derived(focus===null?null:Math.min(focus,values.length-1));
   let current=$derived(active===null?values.at(-1):values[active]);
   let anchors=$derived([...new Set([0,Math.round((days.length-1)/2),days.length-1])]);
-  let compact = $derived(new Intl.NumberFormat(localeTag[locale],{notation:'compact',maximumFractionDigits:1}));
-  function axis(value:bigint){
-    return value<0n?'−$'+compact.format(-value):'$'+compact.format(value);
-  }
-  function pointer(event:PointerEvent){
+    function pointer(event:PointerEvent){
     if(!interactive||!values.length)return;
     const bounds=event.currentTarget instanceof HTMLElement?event.currentTarget.getBoundingClientRect():null;
     if(!bounds||bounds.width===0)return;
@@ -75,10 +58,16 @@
   $effect(()=>{if(metric&&days)focus=null});
 </script>
 
-{#if values.length}
+{#if interactive&&values.length===1}
+  <div class="chart-single" role="status">
+    <span class="muted">{chartDate(days[0].unix_day,true,locale)}</span>
+    <strong>{money(values[0])}</strong>
+    <p class="muted">{t("Для динамики нужна ещё одна запись.")}</p>
+  </div>
+{:else if values.length}
   <div class="chart-layout" class:chart-interactive={interactive}>
     {#if interactive}
-      <div class="chart-axis" aria-hidden="true">{#each labels as label}<span>{axis(label)}</span>{/each}</div>
+      <div class="chart-axis" aria-hidden="true">{#each labels as label}<span>{label}</span>{/each}</div>
     {/if}
     <div class="chart-plot" role="group" aria-label={t("Область графика")} onpointermove={pointer} onpointerdown={pointer} onpointerleave={()=>focus=null}>
       <svg class="chart" viewBox="0 0 {width} {height}" preserveAspectRatio="none" role="img" aria-label={t('График · последнее значение')+' '+money(values.at(-1))}>
@@ -126,3 +115,10 @@
 {:else}
   <p class="chart-empty muted">{t("За этот период ещё нет данных.")}</p>
 {/if}
+
+<style>
+  .chart-single{display:grid;justify-items:center;align-content:center;gap:6px;min-height:clamp(135px,20vh,220px);text-align:center}
+  .chart-single strong{font-size:clamp(1.5rem,3vw,2.1rem);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+  .chart-single p{margin:0;overflow-wrap:anywhere}
+  .chart-axis span{font-variant-numeric:tabular-nums}
+</style>
