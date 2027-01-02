@@ -77,8 +77,12 @@ if($Mode -ceq 'probe') {
         Need ([IO.File]::ReadAllText($w) -ceq 'synthetic') 'fixture acl'
         Remove-Item -LiteralPath $w
         # Controller supplies only its own local listener addresses, not arbitrary remote services.
-        $rows=@(Get-Content -LiteralPath $EndpointFile -Raw | ConvertFrom-Json)
-        Need ($rows.Count -eq 4) 'endpoints schema'
+        # A top-level JSON array is emitted differently by Windows PowerShell 5.1.
+        # Use a named array property so the four fixtures retain their exact shape.
+        $doc=ConvertFrom-Json -InputObject (Get-Content -LiteralPath $EndpointFile -Raw)
+        Need ($doc -is [pscustomobject] -and ((@($doc.PSObject.Properties.Name | Sort-Object) -join ',') -ceq 'endpoints,schema') -and $doc.schema -eq 1) 'endpoints schema'
+        $rows=$doc.endpoints
+        Need ($rows -is [array] -and $rows.Count -eq 4) 'endpoints schema'
         $results=@{}
         foreach($r in $rows){
             Need ($r.name -cin @('loop4','loop6','local4','local6') -and -not $results.ContainsKey($r.name)) 'endpoint'
@@ -204,7 +208,7 @@ try {
        $listener.Start(8);$listeners+=@($listener)
        $endpoints+=@([ordered]@{name=$name;address=$ip.ToString();port=$listener.LocalEndpoint.Port})
     }
-    ConvertTo-Json -InputObject $endpoints -Compress | Set-Content -LiteralPath "$base\control\endpoints.json" -Encoding UTF8
+    ConvertTo-Json -InputObject ([ordered]@{schema=1;endpoints=$endpoints}) -Depth 5 -Compress | Set-Content -LiteralPath "$base\control\endpoints.json" -Encoding UTF8
     $stage='baseline';$baseline=Run-Probe 'baseline'
     $profileEntry="HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
     Need (Test-Path -LiteralPath $profileEntry) 'profile SID missing'

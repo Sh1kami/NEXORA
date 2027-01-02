@@ -30,12 +30,12 @@ jobs:
           $ErrorActionPreference='Stop'
           Remove-Item Env:GH_TOKEN,Env:GITHUB_TOKEN,Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
           # Checkout filters can transform CRLF on Windows. Execute only the reviewed Git bytes.
-          $blob='d71ec0807978f926219b65bbb2eae05afdc0a370'
+          $blob='f44b8d120bd2bea6868122396c45386d7243b635'
           $actual=(git rev-parse 'HEAD:packaging/rc6-isolation-preflight.ps1')
           if($LASTEXITCODE -ne 0 -or $actual -cne $blob) {throw 'script blob mismatch'}
           $source=Join-Path $env:GITHUB_WORKSPACE 'packaging/rc6-isolation-preflight.ps1'
-          $lf='84d27fc4d530e1dbb97e55b9cd184513036810f416213d3312d9dfae7eba9960'
-          $crlf='cc34d50e50c461146f922ab80b9d7aa33fa73f603f5372b2056eae3ecfde7fbe'
+          $lf='f10dbdf2930575c4ebece91d2f327c83583524ff9fd7418c2742f64b70a9c932'
+          $crlf='2a76025ad062c1c0f2eb653f28f6a6fba341fa4edc251c6219496a54424c0c1a'
           $actualHash=(Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
           if($actualHash -cne $lf -and $actualHash -cne $crlf) {throw ('unexpected checkout hash: '+$actualHash)}
           $bytes=[IO.File]::ReadAllBytes($source)
