@@ -1,0 +1,35 @@
+name: RC6 synthetic Windows isolation preflight (not a release)
+on:
+  workflow_dispatch:
+    inputs:
+      approved_controller_sha:
+        description: exact reviewed main SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: rc6-isolation-preflight
+  cancel-in-progress: false
+jobs:
+  synthetic:
+    if: ${{ github.repository == 'Sh1kami/NEXORA' && github.repository_id == '1493284579' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && inputs.approved_controller_sha == github.sha }}
+    runs-on: windows-2025
+    timeout-minutes: 5
+    env:
+      APPROVED_CONTROLLER_SHA: ${{ inputs.approved_controller_sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging/rc6-isolation-preflight.ps1
+          sparse-checkout-cone-mode: false
+      - name: Synthetic fixture only (no product, no credentials, no upload)
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:GH_TOKEN,Env:GITHUB_TOKEN,Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
+          $file=(Resolve-Path -LiteralPath 'packaging/rc6-isolation-preflight.ps1').Path
+          if((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -cne '84d27fc4d530e1dbb97e55b9cd184513036810f416213d3312d9dfae7eba9960') {throw 'script hash mismatch'}
+          & $file
+          if(-not $?) {exit 1}
