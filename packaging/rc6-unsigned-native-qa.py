@@ -1,13 +1,16 @@
 """Disposable hosted Windows unsigned installer QA; not a release or signed candidate."""
 import hashlib, json, os, re, socket, struct, subprocess, sys, tempfile, zlib
 from pathlib import Path
-SOURCE="55e1c011043aa95993f03fc96c82d7af9105d83c"
-TREE="9f0d91c0bc0affc5c45b47320f6de85c7126db34"
+SOURCE="60f34e9514d163c4a61ad18e808977ade43aa11b"
+TREE="0105df4a453e857c6eca30479bbf48a9535f1807"
+QA9_SOURCE="55e1c011043aa95993f03fc96c82d7af9105d83c"
+QA9_TREE="9f0d91c0bc0affc5c45b47320f6de85c7126db34"
 QA8_SOURCE="aeef2740b38df5e1d1a4d6123370c0f9f18eff43"
 QA8_TREE="c3815545c8452c0e73d82435a0bc8cb9f80233f3"
 SMOKE_PATH="packaging/smoke_windows.py"
 SMOKE_PREVIOUS="1299648a49c3cda2be46c831a1a105c5fd7f895a"
-SMOKE_CURRENT="6d73c7721051fe7acc051a9831f0fac8c9a081ad"
+SMOKE_QA9="6d73c7721051fe7acc051a9831f0fac8c9a081ad"
+SMOKE_CURRENT="77525480ecac25fa4cb7d967ebd6cf1d29997ff4"
 REVIEW_BASE="58d7390fa711da03875add912f1bac9f68da8577"
 REVIEW_BASE_TREE="668ec39f233777b7d0aab68ccab2b74e31b3f1c8"
 REVIEW_CHANGES={
@@ -144,6 +147,8 @@ LEGAL_BLOB="7d580ac8499eba9a2fa9817725345d3e9c51c57d"
 PARENT="abb0dbcd95b3314b97d8d09cdbeb7d12cf12bd3f"
 MAIN="9d36f18bcabaf55c2293906906f32ad32e2fb0e9"
 MAIN_TREE="4725288d67c7afb6caa001d20b3061df1b894719"
+V9_CONTROLLER="a0e5656422120f2c939340aeba7699bfae210d8a"
+V9_CONTROLLER_TREE="47f533041b18c80bbda2997a56b8d72b9d62c5ac"
 V8_CONTROLLER="5f3e04485686b334e05f301a05f624adb2603fb3"
 V8_CONTROLLER_TREE="7c015eefd0773b31845230deac0623b6861aa2f6"
 V7_CONTROLLER="295567ae4d429c8db843f4931b5225c2df1fe065"
@@ -206,8 +211,10 @@ def guard(controller,source):
     require(re.fullmatch("[0-9a-f]{40}",head) and head==os.environ.get("APPROVED_CONTROLLER_SHA")==os.environ.get("GITHUB_WORKFLOW_SHA"),"controller approval invalid")
     require(not any(os.environ.get(k) for k in FORBIDDEN),"unexpected credential configuration")
     require(os.environ.get("NEXORA_CLOUD_ENDPOINT")==os.environ.get("NEXORA_AI_ENDPOINT")==ENDPOINT,"invalid endpoint gate")
-    require(g(controller,"rev-parse","HEAD")==head and g(controller,"rev-list","--parents","-n","1","HEAD")==head+" "+V8_CONTROLLER and g(controller,"rev-parse","HEAD^1^{tree}")==V8_CONTROLLER_TREE,"controller ancestry invalid")
-    require(set(g(controller,"diff","--name-status",V8_CONTROLLER,head).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"controller scope invalid")
+    require(g(controller,"rev-parse","HEAD")==head and g(controller,"rev-list","--parents","-n","1","HEAD")==head+" "+V9_CONTROLLER and g(controller,"rev-parse","HEAD^1^{tree}")==V9_CONTROLLER_TREE,"controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",V9_CONTROLLER,head).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"controller scope invalid")
+    require(g(controller,"rev-list","--parents","-n","1",V9_CONTROLLER)==V9_CONTROLLER+" "+V8_CONTROLLER and g(controller,"rev-parse",V8_CONTROLLER+"^{tree}")==V8_CONTROLLER_TREE,"V9 controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",V8_CONTROLLER,V9_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"V9 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",V8_CONTROLLER)==V8_CONTROLLER+" "+V7_CONTROLLER and g(controller,"rev-parse",V7_CONTROLLER+"^{tree}")==V7_CONTROLLER_TREE,"V8 controller ancestry invalid")
     require(set(g(controller,"diff","--name-status",V7_CONTROLLER,V8_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"V8 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",V7_CONTROLLER)==V7_CONTROLLER+" "+V6_CONTROLLER and g(controller,"rev-parse",V6_CONTROLLER+"^{tree}")==V6_CONTROLLER_TREE,"V7 ancestry invalid")
@@ -224,10 +231,13 @@ def guard(controller,source):
     require(set(g(controller,"diff","--name-status",ORIGINAL_CONTROLLER,UTF8_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"UTF8 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",ORIGINAL_CONTROLLER)==ORIGINAL_CONTROLLER+" "+MAIN and g(controller,"rev-parse",MAIN+"^{tree}")==MAIN_TREE,"original controller ancestry invalid")
     require(set(g(controller,"diff","--name-status",MAIN,ORIGINAL_CONTROLLER).splitlines())=={"A\t"+WORKFLOW,"A\t"+HARNESS},"original additive scope invalid")
-    require(g(source,"rev-parse","HEAD")==SOURCE and g(source,"rev-parse","HEAD^{tree}")==TREE and g(source,"rev-list","--parents","-n","1","HEAD")==SOURCE+" "+QA8_SOURCE,"QA9 test-only source ancestry invalid")
+    require(g(source,"rev-parse","HEAD")==SOURCE and g(source,"rev-parse","HEAD^{tree}")==TREE and g(source,"rev-list","--parents","-n","1","HEAD")==SOURCE+" "+QA9_SOURCE,"QA10 test-only source ancestry invalid")
+    require(g(source,"rev-parse",QA9_SOURCE+"^{tree}")==QA9_TREE and g(source,"rev-list","--parents","-n","1",QA9_SOURCE)==QA9_SOURCE+" "+QA8_SOURCE,"QA9 test-only source ancestry invalid")
+    require(set(g(source,"diff","--name-status",QA9_SOURCE,SOURCE).splitlines())=={"M\t"+SMOKE_PATH},"QA10 smoke-test scope invalid")
+    require(blob(git(source,"show",QA9_SOURCE+":"+SMOKE_PATH))==SMOKE_QA9 and blob(git(source,"show",SOURCE+":"+SMOKE_PATH))==SMOKE_CURRENT,"QA10 smoke-test blob mismatch")
     require(g(source,"rev-parse",QA8_SOURCE+"^{tree}")==QA8_TREE and g(source,"rev-list","--parents","-n","1",QA8_SOURCE)==QA8_SOURCE+" "+REVIEW_BASE,"QA8 product ancestry invalid")
-    require(set(g(source,"diff","--name-status",QA8_SOURCE,SOURCE).splitlines())=={"M\t"+SMOKE_PATH},"QA9 smoke-test scope invalid")
-    require(blob(git(source,"show",QA8_SOURCE+":"+SMOKE_PATH))==SMOKE_PREVIOUS and blob(git(source,"show",SOURCE+":"+SMOKE_PATH))==SMOKE_CURRENT,"QA9 smoke-test blob mismatch")
+    require(set(g(source,"diff","--name-status",QA8_SOURCE,QA9_SOURCE).splitlines())=={"M\t"+SMOKE_PATH},"QA9 smoke-test scope invalid")
+    require(blob(git(source,"show",QA8_SOURCE+":"+SMOKE_PATH))==SMOKE_PREVIOUS and blob(git(source,"show",QA9_SOURCE+":"+SMOKE_PATH))==SMOKE_QA9,"QA9 smoke-test blob mismatch")
     require(g(source,"rev-parse",REVIEW_BASE+"^{tree}")==REVIEW_BASE_TREE and g(source,"rev-list","--parents","-n","1",REVIEW_BASE)==REVIEW_BASE+" "+DESIGN_SOURCE,"product ancestry invalid")
     require(set(g(source,"diff","--name-status",REVIEW_BASE,QA8_SOURCE).splitlines())=={mode+"\t"+p for p,(mode,digest) in REVIEW_CHANGES.items()},"review product scope invalid")
     for p,(mode,digest) in REVIEW_CHANGES.items():
@@ -348,6 +358,7 @@ def smoke_failure_diagnostic(output):
 def run_case(args, cwd, env, timeout, label):
     result=subprocess.run(args,cwd=cwd,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=timeout)
     if result.returncode!=0 and QA_STAGE=="native-smoke":
+        emit_geometry(result.stdout[-65536:].decode("utf-8",errors="replace"))
         print(smoke_failure_diagnostic(result.stdout),flush=True)
     require(result.returncode==0,label+" failed")
     print("PASS "+label,flush=True)
@@ -388,6 +399,24 @@ def load_module(name,path):
     sys.modules[name]=module
     spec.loader.exec_module(module)
     return module
+def capture_witness(desktop,work,mode):
+    # Stat only; never expose paths or contents. A zero-byte stderr witness
+    # distinguishes silence from an unclassified native diagnostic.
+    try:
+        logs=desktop.logs
+        if not isinstance(logs,list) or len(logs)>32:raise ValueError("capture count")
+        nonempty=0;total=0
+        for index,item in enumerate(logs):
+            path=item[2]
+            if path!=work/("native-"+str(index)+".log") or path.is_symlink():raise ValueError("capture path")
+            info=path.lstat()
+            import stat
+            if not stat.S_ISREG(info.st_mode) or getattr(info,"st_file_attributes",0)&0x400:raise ValueError("capture type")
+            nonempty+=int(info.st_size>0);total=min(1000000,total+info.st_size)
+        print(f"PAIR_CAPTURE mode={mode} logs={len(logs)} nonempty={nonempty} bytes_capped={total}",flush=True)
+    except (OSError,ValueError,TypeError,IndexError,AttributeError):
+        print("PAIR_CAPTURE mode="+mode+" status=unavailable",flush=True)
+
 def main():
     if os.name!="nt" or os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted": raise RuntimeError("not hosted")
     root=Path(sys.argv[1]).resolve(strict=True)
@@ -433,7 +462,9 @@ def main():
                 with desktop:
                     smoke.run_app(desktop,exe,measure=False)
             print("STARTUP_PAIR mode="+mode+" result=pass",flush=True)
+            capture_witness(desktop,work,mode)
         except Exception as exc:
+            capture_witness(desktop,work,mode)
             category=type(exc).__name__
             if category not in {"RuntimeError","AssertionError","TimeoutError","OSError","FileNotFoundError","PermissionError","ValueError","TypeError"}:category="other"
             # Only allowlisted Python function names and numeric line
@@ -450,7 +481,58 @@ def main():
 if __name__=="__main__":main()
 '''
 
+GEOMETRY_PATTERN=re.compile(r"WIDGET_GEOMETRY owner=goals at_ms=(0|100|400|1000|2000) dpi=([1-9][0-9]{0,4}) before=([1-9][0-9]{0,4})x([1-9][0-9]{0,4}) requested=([1-9][0-9]{0,4})x([1-9][0-9]{0,4}) actual=([1-9][0-9]{0,4})x([1-9][0-9]{0,4})")
+def geometry_tuple(line):
+    # Exact closed schema. Never log a partially matched string.
+    match=GEOMETRY_PATTERN.fullmatch(line)
+    if match is None:return None
+    row=tuple(map(int,match.groups()))
+    if any(not 0<n<=32768 for n in row[1:]):return None
+    return row
+
+def geometry_rows(output):
+    rows=[]
+    for line in output.splitlines():
+        if line.startswith("WIDGET_GEOMETRY"):
+            row=geometry_tuple(line)
+            require(row is not None,"malformed widget geometry witness")
+            rows.append(row)
+            require(len(rows)<=10,"excess widget geometry witnesses")
+    return rows
+
+def check_geometry(output):
+    # The reviewed smoke exercises two separate goals windows. If geometry
+    # isn't present exactly twice, the full smoke cannot become green.
+    rows=geometry_rows(output)
+    require(len(rows)==10,"incomplete widget geometry witness")
+    for offset in (0,5):
+        series=rows[offset:offset+5]
+        require([r[0] for r in series]==[0,100,400,1000,2000],"widget sample order invalid")
+        _,dpi,width,height,target_w,target_h,_,_=series[0]
+        require(abs(width-round(340*dpi/96))<=1 and abs(height-round(230*dpi/96))<=1,"widget baseline mismatch")
+        require((target_w,target_h)==(width+40,height+20),"widget request invalid")
+        for row in series:
+            require(row[1:6]==series[0][1:6],"widget context changed")
+        for row in (series[2],series[4]):
+            require(row[6:]==(target_w,target_h),"widget resize parity failed")
+
+def emit_geometry(output):
+    # Diagnostic partial series are useful even on a failure, but not a pass.
+    count=0
+    for line in output.splitlines():
+        if geometry_tuple(line) is not None and count<10:
+            print(line,flush=True);count+=1
+
+def parse_native_smoke(raw):
+    output=raw.decode("utf-8",errors="strict")
+    emit_geometry(output)
+    check_geometry(output)
+    # Only strip the ten fully verified structured geometry lines. Other
+    # unexpected stdout remains fatal to the original JSON report parser.
+    return json.loads("\n".join(line for line in output.splitlines() if geometry_tuple(line) is None))
+
 def emit_pair_diagnostics(output):
+    emit_geometry(output)
     # Child only emits known bounded diagnostic tokens; re-filter all output,
     # including library warnings and exceptions, before writing CI log.
     for line in output.splitlines():
@@ -460,6 +542,14 @@ def emit_pair_diagnostics(output):
             frame_text=line.split(" frames=",1)[1]
             if frame_text=="unknown" or all(x.split(":",1)[0] in approved for x in frame_text.split(">")):
                 print(line,flush=True)
+            continue
+        if len(line)<=160 and re.fullmatch(r"PAIR_CAPTURE mode=(?:private-probe|default-probe|default-full) (?:logs=(?:[0-9]|[12][0-9]|3[0-2]) nonempty=(?:[0-9]|[12][0-9]|3[0-2]) bytes_capped=(?:0|[1-9][0-9]{0,5}|1000000)|status=unavailable)",line):
+            if " status=unavailable" in line:
+                print(line,flush=True)
+            else:
+                values=[int(x.split("=")[1]) for x in line.split()[2:]]
+                if values[1]<=values[0] and ((values[1]==0)==(values[2]==0)):
+                    print(line,flush=True)
             continue
         if len(line)<=240 and re.fullmatch(r"DESKTOP_WITNESS mode=(?:private-probe|default-probe|default-full) explorer_tray=(?:true|false)|STARTUP_PAIR mode=(?:private-probe|default-probe|default-full) result=(?:pass|fail)(?: exception=(?:RuntimeError|AssertionError|TimeoutError|OSError|FileNotFoundError|PermissionError|ValueError|TypeError|other) startup-tags=[a-z,-]+ exit=(?:unknown|[0-9]{1,10}) hresult=(?:unknown|0x[0-9a-f]{8}) locations=(?:unknown|[a-z_]+:[0-9]{1,4}(?:>[a-z_]+:[0-9]{1,4}){0,2}))?|native \| startup-tags=[a-z,-]+ exit=(?:unknown|[0-9]{1,10}) hresult=(?:unknown|0x[0-9a-f]{8}) locations=(?:unknown|[a-z_]+:[0-9]{1,4}(?:>[a-z_]+:[0-9]{1,4}){0,2})",line):
             print(line,flush=True)
@@ -515,9 +605,10 @@ def startup_pair(source,dist,tmp,env):
                 # the report only after the original smoke assertions finish.
                 try:
                     if begin<0 or end<0: raise ValueError("missing report")
+                    check_geometry(output)
                     report=json.loads(output[begin:end])
                     complete=all(report.get(k)=="passed" for k in ("corrupt_database_unmodified_on_startup","isolated_install_uninstall","tray_game_start_exit","legacy_migration_and_backup")) and report.get("sqlite_schema")==21
-                except (ValueError,TypeError):complete=False
+                except (ValueError,TypeError,RuntimeError):complete=False
             print("DEFAULT_FULL_DIAGNOSTIC complete="+str(complete).lower()+" release_gate=red",flush=True)
         require(False,"startup pair incomplete; preserve private or hosted probe failure")
     print("PASS both isolated startup probes; original native smoke unchanged",flush=True)
@@ -603,7 +694,7 @@ def main():
         stage("native-smoke")
         startup_pair(source,dist,tmp,env)
         smoke=run_case([sys.executable,"-B","packaging/smoke_windows.py","--dist",str(dist)],source,env,420,"actual installed/portable Windows native smoke")
-        report=json.loads(smoke)
+        report=parse_native_smoke(smoke)
         for k in ("corrupt_database_unmodified_on_startup","isolated_install_uninstall","tray_game_start_exit","legacy_migration_and_backup"):require(report.get(k)=="passed","native smoke witness missing")
         require(report.get("sqlite_schema")==21,"SQLite schema witness mismatch")
         stage("installed-receipt")
