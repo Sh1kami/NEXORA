@@ -33,12 +33,12 @@ jobs:
           $ErrorActionPreference='Stop'
           Remove-Item Env:GH_TOKEN,Env:GITHUB_TOKEN,Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
           # Checkout filters can transform CRLF on Windows. Execute only the reviewed Git bytes.
-          $blob='0c5ab13eb6c63459d1b0d703d61677e053881248'
+          $blob='56922590687cabedca6294790efc8352eb15411b'
           $actual=(git rev-parse 'HEAD:packaging/rc6-isolation-preflight.ps1')
           if($LASTEXITCODE -ne 0 -or $actual -cne $blob) {throw 'script blob mismatch'}
           $source=Join-Path $env:GITHUB_WORKSPACE 'packaging/rc6-isolation-preflight.ps1'
-          $lf='eee8ce497848aa2b8339020c3546e173154510864375b888f5f0a0fa0fce84ea'
-          $crlf='c350de2aece44fce6945c277c13b22c90bf0c8378da2fae313fd990053914461'
+          $lf='30147566e91417a997de3c1ea1640f66240207be60c80778eb361e05b0a78908'
+          $crlf='94d04eba26f1741b26bcb7d62370cdb5299bde9ede1f46b26d02a8aff72bb595'
           $actualHash=(Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
           if($actualHash -cne $lf -and $actualHash -cne $crlf) {throw ('unexpected checkout hash: '+$actualHash)}
           $bytes=[IO.File]::ReadAllBytes($source)
@@ -71,7 +71,7 @@ jobs:
             try{$handle.Write($bytes,0,$bytes.Length)}finally{$handle.Dispose()}
             if((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant() -cne $lf){throw 'native exact hash mismatch'}
           }
-          Copy-ExactSource 'rc6-wfp-fixture.cpp' '238734c989d64c86ded90b22958dac4cd1de31a6' '18f8a535905ec140217fce0d8934b6f74727e3f655c2af73e8405310c43405ae' '842b242c8a7df29322a6ee4697a6c66e9b2ed7970ee2702ad9bb90f54d8ee433'
+          Copy-ExactSource 'rc6-wfp-fixture.cpp' '410fa8884e7334900e07b342d33cccb1eee11581' '3f86757c55785d21d2ebaeaca17dcd9538f47017eab3db6bcd7ecfe07f321475' '49fb9aebfffe813954dfa33b5a9dd0d8e78c33418e0eb0c4ebec6b117c600de8'
           Copy-ExactSource 'wfp_scope.h' '218bb6680b7f91c44dd26a69cb0a5262278bccfd' '4d67241230213a2af1cc60cea353af3ad2c9751adc4211f99707a9cb98c765b2' '6f686d6ead1fcddaecb354c8b12c1458e189abf6949d2b62a5f52504d196fea3'
           $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           if(-not (Test-Path -LiteralPath $vswhere -PathType Leaf)){throw 'VS lookup missing'}

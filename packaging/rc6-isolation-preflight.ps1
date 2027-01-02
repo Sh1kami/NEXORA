@@ -130,7 +130,7 @@ $controllerDesktop=DesktopWitness
 Need ($controllerDesktop.elevated -and $controllerDesktop.default -and $controllerDesktop.tray) 'controller interactive session'
 Write-Output ('CONTROLLER_ELEVATION actual='+$controllerDesktop.elevated.ToString().ToLowerInvariant())
 $stage='setup'
-$ok=$false;$clean=$false;$user=$null;$sid=$null;$base=$null;$children=@();$listeners=@();$ruleNames=@();$baseline=$null;$blocked=$null;$wfp=$null;$wfpErr=$null;$wfpOut=$null;$wfpReady=$false
+$ok=$false;$clean=$false;$user=$null;$sid=$null;$base=$null;$children=@();$listeners=@();$ruleNames=@();$baseline=$null;$blocked=$null;$wfp=$null;$wfpErr=$null;$wfpOut=$null;$wfpReady=$false;$wfpStage='not-started';$wfpCleanupStage='not-started'
 $nonce=[Guid]::NewGuid().ToString('N')
 $account='NexQA'+$nonce.Substring(0,12)
 $runnerSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -187,8 +187,10 @@ function Witness-ControllerListeners {
     }
 }
 function Start-WfpFixture {
+    $script:wfpStage='verify-sealed-hash'
     $sealed=Join-Path $base 'sealed\wfp-fixture.exe'
     Need ((Get-FileHash -LiteralPath $sealed -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $WfpExpectedSha256) 'wfp sealed hash'
+    $script:wfpStage='configure-helper'
     $info=[Diagnostics.ProcessStartInfo]::new()
     $info.FileName=$sealed;$info.Arguments="$account $sid";$info.WorkingDirectory="$base\sealed"
     $info.UseShellExecute=$false;$info.RedirectStandardInput=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
@@ -198,17 +200,37 @@ function Start-WfpFixture {
     }
     # .NET Framework inherits Console.InputEncoding for redirected StandardInput.
     # The helper's exact STOP+EOF protocol must never include an encoding preamble.
+    $script:wfpStage='input-encoding'
     $inputEncoding=[Console]::InputEncoding
     try{
        [Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
+       $script:wfpStage='process-start'
        $script:wfp=[Diagnostics.Process]::Start($info)
     }finally{[Console]::InputEncoding=$inputEncoding}
+    $script:wfpStage='ready-pipe'
     $script:wfpErr=$wfp.StandardError.ReadToEndAsync()
     $read=$wfp.StandardOutput.ReadLineAsync()
-    Need ($read.Wait(15000) -and -not $wfp.HasExited) 'wfp ready deadline or early exit'
-    Need ($read.Result -ceq 'WFP_READY count=4') 'wfp readiness'
+    $script:wfpStage='ready-deadline'
+    Need ($read.Wait(15000)) 'wfp ready deadline'
+    $script:wfpStage='ready-line'
+    if($read.Result -cmatch '^WFP_DIAGNOSTIC stage=(account-description|account-flags|account-lookup|account-name|account-shape|account-sid|add-connect-v4|add-connect-v6|add-recv-v4|add-recv-v6|controller-elevation-read|controller-elevation-value|controller-token-identity|controller-token-open|controller-token-read|controller-token-size|descriptor-convert|descriptor-exact|engine-open|exact-account|filter-guid|hosted-guard|read-connect-v4|read-connect-v6|read-recv-v4|read-recv-v6|sd-ace-mask|sd-ace-read|sd-ace-sid|sd-ace-size|sd-ace-type|sd-control-flags|sd-control-read|sd-dacl-read|sd-dacl-shape|sd-invalid|sd-length|sd-sacl-present|sd-sacl-read|stdin-pipe|sublayer-add|sublayer-guid|sublayer-readback|transaction-begin|transaction-commit) code=[0-9]{1,10}$'){Write-Host $read.Result}
+    if($read.Result -cne 'WFP_READY count=4'){
+       # Collect only short, independently allowlisted cleanup witnesses after an
+       # early diagnostic line; never forward arbitrary stdout or stderr.
+       if($wfp.WaitForExit(2000)){
+          Write-Host ('WFP_HELPER_EXIT code='+$wfp.ExitCode)
+          $rest=$wfp.StandardOutput.ReadToEndAsync()
+          if($rest.Wait(3000) -and $rest.Result.Length -le 4096){
+             foreach($line in @($rest.Result -split '\r?\n')){
+                if($line -cmatch '^WFP_CLEANUP_PROOF state=(removed|no-engine)$' -or $line -ceq 'WFP_CLEANUP_FAILED'){Write-Host $line}
+             }
+          }
+       }
+       throw 'wfp readiness'
+    }
+    Need (-not $wfp.HasExited) 'wfp early exit'
     $script:wfpOut=$wfp.StandardOutput.ReadToEndAsync()
-    $script:wfpReady=$true
+    $script:wfpReady=$true;$script:wfpStage='ready'
 }
 function Assert-WfpAlive {
     Need ($wfpReady -and $null -ne $wfp -and -not $wfp.HasExited) 'wfp lease lost'
@@ -333,7 +355,10 @@ try {
     $stage='wfp';Start-WfpFixture;Assert-WfpAlive
     $stage='blocked';Witness-ControllerListeners;Assert-WfpAlive;$blocked=Run-Probe 'blocked';Assert-WfpAlive;Witness-ControllerListeners;Assert-WfpAlive
     $ok=$true
-} catch {Write-Output ('ISOLATION_PREFLIGHT_FAILED stage='+$stage)}
+} catch {
+    if($stage -ceq 'wfp'){Write-Output ('WFP_PARENT_PHASE phase='+$wfpStage)}
+    Write-Output ('ISOLATION_PREFLIGHT_FAILED stage='+$stage)
+}
 finally {
     $stage='cleanup'
     $clean=$true
@@ -346,26 +371,30 @@ finally {
          $fullName=$env:COMPUTERNAME+'\'+$account
          $owners=@(Get-Process -IncludeUserName -ErrorAction Stop | Where-Object {$_.UserName -ieq $fullName})
          Need ($owners.Count -eq 0) 'synthetic user processes remain'
-       }catch{$clean=$false}
+       }catch{$clean=$false;Write-Output 'CLEANUP_WITNESS_FAILED phase=process-inventory'}
        try {
          $profile=Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" -ErrorAction Stop
          if($profile){Need (-not $profile.Loaded) 'profile loaded';$profile | Remove-CimInstance}
          Need (-not (Get-CimInstance Win32_UserProfile -Filter "SID='$sid'")) 'profile cleanup'
-       } catch {$clean=$false}
+       } catch {$clean=$false;Write-Output 'CLEANUP_WITNESS_FAILED phase=profile'}
        try {
          Remove-LocalUser -SID ([Security.Principal.SecurityIdentifier]::new($sid))
          Need (-not (Get-LocalUser -SID ([Security.Principal.SecurityIdentifier]::new($sid)) -ErrorAction SilentlyContinue)) 'account cleanup'
-       } catch {$clean=$false}
+       } catch {$clean=$false;Write-Output 'CLEANUP_WITNESS_FAILED phase=account'}
     }
     if($null -ne $wfp){
       try{
-        Assert-WfpAlive
+        $script:wfpCleanupStage='lease';Assert-WfpAlive
+        $script:wfpCleanupStage='stop-command'
         $wfp.StandardInput.WriteLine('STOP');$wfp.StandardInput.Close()
+        $script:wfpCleanupStage='wait-exit'
         Need ($wfp.WaitForExit(10000)) 'wfp stop timeout'
+        $script:wfpCleanupStage='output'
         Need ($wfpOut.Wait(3000) -and $wfpErr.Wait(3000)) 'wfp cleanup output'
+        $script:wfpCleanupStage='proof'
         Need ($wfp.ExitCode -eq 0 -and $wfpOut.Result.Trim() -ceq 'WFP_CLEANED count=4' -and $wfpErr.Result.Length -eq 0) 'wfp cleanup proof'
       }catch{
-        $clean=$false
+        $clean=$false;Write-Output ('CLEANUP_WITNESS_FAILED phase=wfp-'+$wfpCleanupStage)
         try{if(-not $wfp.HasExited){$wfp.Kill();[void]$wfp.WaitForExit(5000)}}catch{}
       }finally{$wfp.Dispose()}
     }
