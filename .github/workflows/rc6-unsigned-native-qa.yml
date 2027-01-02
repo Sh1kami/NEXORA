@@ -67,18 +67,18 @@ jobs:
           from pathlib import Path
           root=Path("controller-src")
           path="packaging/rc6-unsigned-native-qa.py"
-          want="6cf7bdba8f98fe9936cfc5bc49a18427f0062a07"
+          want="7aad9a260458a58a369a957c70d84eb90d095b55"
           raw=subprocess.check_output(["git","-C",str(root),"cat-file","blob",want],timeout=15)
           expected=f"100644 blob {want}\t{path}\n".encode()
           assert subprocess.check_output(["git","-C",str(root),"ls-tree","HEAD","--",path])==expected
-          assert len(raw)==49212 and hashlib.sha256(raw).hexdigest()=="8f27c7e359e002dfccee8e1b1b694c4d6f324520df76e2ed6625989b0bdebb06"
+          assert len(raw)==51560 and hashlib.sha256(raw).hexdigest()=="a8d7976e7bec69001332cfdce5808c6bb7e993f9c0e3483cf8cb56fcb9563580"
           assert hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()==want
           target=Path(os.environ["RUNNER_TEMP"])/"rc6-unsigned-native-qa.py"
           with target.open("xb") as f:f.write(raw)
           '@ | python -I -B -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $qa=Join-Path $env:RUNNER_TEMP 'rc6-unsigned-native-qa.py'
-          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne '8f27c7e359e002dfccee8e1b1b694c4d6f324520df76e2ed6625989b0bdebb06') { throw 'Harness bytes changed' }
+          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'a8d7976e7bec69001332cfdce5808c6bb7e993f9c0e3483cf8cb56fcb9563580') { throw 'Harness bytes changed' }
           python -B $qa controller-src qa-source preflight
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Pin existing verified compiler, locked dependencies and test source
@@ -239,7 +239,7 @@ jobs:
           $ErrorActionPreference='Stop'
           Remove-Item Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
           $qa=Join-Path $env:RUNNER_TEMP 'rc6-unsigned-native-qa.py'
-          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne '8f27c7e359e002dfccee8e1b1b694c4d6f324520df76e2ed6625989b0bdebb06') { throw 'Harness bytes changed' }
+          if ((Get-FileHash -LiteralPath $qa -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'a8d7976e7bec69001332cfdce5808c6bb7e993f9c0e3483cf8cb56fcb9563580') { throw 'Harness bytes changed' }
           python -B $qa controller-src qa-source native
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Validate exact proof-only upload allowlist

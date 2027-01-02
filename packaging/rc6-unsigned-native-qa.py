@@ -147,6 +147,8 @@ LEGAL_BLOB="7d580ac8499eba9a2fa9817725345d3e9c51c57d"
 PARENT="abb0dbcd95b3314b97d8d09cdbeb7d12cf12bd3f"
 MAIN="9d36f18bcabaf55c2293906906f32ad32e2fb0e9"
 MAIN_TREE="4725288d67c7afb6caa001d20b3061df1b894719"
+V10_CONTROLLER="904139ea0a1b6ff209a17b90ad93c71b198e2353"
+V10_CONTROLLER_TREE="2b7bf7d867d7fdd4935a6a6fcf2cbfb51464626b"
 V9_CONTROLLER="a0e5656422120f2c939340aeba7699bfae210d8a"
 V9_CONTROLLER_TREE="47f533041b18c80bbda2997a56b8d72b9d62c5ac"
 V8_CONTROLLER="5f3e04485686b334e05f301a05f624adb2603fb3"
@@ -211,8 +213,10 @@ def guard(controller,source):
     require(re.fullmatch("[0-9a-f]{40}",head) and head==os.environ.get("APPROVED_CONTROLLER_SHA")==os.environ.get("GITHUB_WORKFLOW_SHA"),"controller approval invalid")
     require(not any(os.environ.get(k) for k in FORBIDDEN),"unexpected credential configuration")
     require(os.environ.get("NEXORA_CLOUD_ENDPOINT")==os.environ.get("NEXORA_AI_ENDPOINT")==ENDPOINT,"invalid endpoint gate")
-    require(g(controller,"rev-parse","HEAD")==head and g(controller,"rev-list","--parents","-n","1","HEAD")==head+" "+V9_CONTROLLER and g(controller,"rev-parse","HEAD^1^{tree}")==V9_CONTROLLER_TREE,"controller ancestry invalid")
-    require(set(g(controller,"diff","--name-status",V9_CONTROLLER,head).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"controller scope invalid")
+    require(g(controller,"rev-parse","HEAD")==head and g(controller,"rev-list","--parents","-n","1","HEAD")==head+" "+V10_CONTROLLER and g(controller,"rev-parse","HEAD^1^{tree}")==V10_CONTROLLER_TREE,"controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",V10_CONTROLLER,head).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"controller scope invalid")
+    require(g(controller,"rev-list","--parents","-n","1",V10_CONTROLLER)==V10_CONTROLLER+" "+V9_CONTROLLER and g(controller,"rev-parse",V9_CONTROLLER+"^{tree}")==V9_CONTROLLER_TREE,"V10 controller ancestry invalid")
+    require(set(g(controller,"diff","--name-status",V9_CONTROLLER,V10_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"V10 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",V9_CONTROLLER)==V9_CONTROLLER+" "+V8_CONTROLLER and g(controller,"rev-parse",V8_CONTROLLER+"^{tree}")==V8_CONTROLLER_TREE,"V9 controller ancestry invalid")
     require(set(g(controller,"diff","--name-status",V8_CONTROLLER,V9_CONTROLLER).splitlines())=={"M\t"+WORKFLOW,"M\t"+HARNESS},"V9 correction scope invalid")
     require(g(controller,"rev-list","--parents","-n","1",V8_CONTROLLER)==V8_CONTROLLER+" "+V7_CONTROLLER and g(controller,"rev-parse",V7_CONTROLLER+"^{tree}")==V7_CONTROLLER_TREE,"V8 controller ancestry invalid")
@@ -373,6 +377,12 @@ def safe_diagnostic(raw, work):
     groups={
         "webview2":("webview2","corewebview","webview creation","failed to create webview"),
         "tauri-setup":("error while setting up app","tauri::","tauri error"),
+        "wry":("wry::","wry-","wry error"),
+        "tao":("tao::","tao-","tao error"),
+        "com":("coinitialize","co_create_instance","class not registered","rpc_e_"),
+        "event-loop":("event loop","event_loop","eventloop"),
+        "unsupported":("not supported","e_notimpl"),
+        "private-desktop":("non-interactive desktop","noninteractive desktop","window station","winsta0"),
         "tray":("system tray unavailable","tray icon","shell_traywnd","notification area"),
         "access-denied":("access is denied","permission denied","отказано в доступе"),
         "missing-path":("cannot find the path specified","cannot find the file specified"),
@@ -413,6 +423,14 @@ def capture_witness(desktop,work,mode):
             import stat
             if not stat.S_ISREG(info.st_mode) or getattr(info,"st_file_attributes",0)&0x400:raise ValueError("capture type")
             nonempty+=int(info.st_size>0);total=min(1000000,total+info.st_size)
+            if mode=="private-probe" and len(logs)==1 and index==0 and info.st_size>0:
+                with path.open("rb") as stream:
+                    current=os.fstat(stream.fileno())
+                    if not stat.S_ISREG(current.st_mode) or (current.st_dev,current.st_ino,current.st_size)!=(info.st_dev,info.st_ino,info.st_size):
+                        raise ValueError("capture changed")
+                    stream.seek(max(0,current.st_size-12288))
+                    detail=safe_diagnostic(stream.read(12288),work)
+                print("PAIR_STDERR mode=private-probe "+detail,flush=True)
         print(f"PAIR_CAPTURE mode={mode} logs={len(logs)} nonempty={nonempty} bytes_capped={total}",flush=True)
     except (OSError,ValueError,TypeError,IndexError,AttributeError):
         print("PAIR_CAPTURE mode="+mode+" status=unavailable",flush=True)
@@ -551,8 +569,19 @@ def emit_pair_diagnostics(output):
                 if values[1]<=values[0] and ((values[1]==0)==(values[2]==0)):
                     print(line,flush=True)
             continue
-        if len(line)<=240 and re.fullmatch(r"DESKTOP_WITNESS mode=(?:private-probe|default-probe|default-full) explorer_tray=(?:true|false)|STARTUP_PAIR mode=(?:private-probe|default-probe|default-full) result=(?:pass|fail)(?: exception=(?:RuntimeError|AssertionError|TimeoutError|OSError|FileNotFoundError|PermissionError|ValueError|TypeError|other) startup-tags=[a-z,-]+ exit=(?:unknown|[0-9]{1,10}) hresult=(?:unknown|0x[0-9a-f]{8}) locations=(?:unknown|[a-z_]+:[0-9]{1,4}(?:>[a-z_]+:[0-9]{1,4}){0,2}))?|native \| startup-tags=[a-z,-]+ exit=(?:unknown|[0-9]{1,10}) hresult=(?:unknown|0x[0-9a-f]{8}) locations=(?:unknown|[a-z_]+:[0-9]{1,4}(?:>[a-z_]+:[0-9]{1,4}){0,2})",line):
+        if len(line)<=240 and re.fullmatch(r"DESKTOP_WITNESS mode=(?:private-probe|default-probe|default-full) explorer_tray=(?:true|false)|STARTUP_PAIR mode=(?:private-probe|default-probe|default-full) result=pass",line):
             print(line,flush=True)
+            continue
+        if len(line)<=320:
+            match=re.fullmatch(r"(?:STARTUP_PAIR mode=(?:private-probe|default-probe|default-full) result=fail exception=(?:RuntimeError|AssertionError|TimeoutError|OSError|FileNotFoundError|PermissionError|ValueError|TypeError|other) |native \| |PAIR_STDERR mode=private-probe )startup-tags=([a-z0-9,-]+) exit=(unknown|[0-9]{1,10}) hresult=(?:unknown|0x[0-9a-f]{8}) locations=(unknown|[a-z_]+:[1-9][0-9]{0,3}(?:>[a-z_]+:[1-9][0-9]{0,3}){0,2})",line)
+            if match:
+                names=match.group(1).split(",")
+                tags={"webview2","tauri-setup","wry","tao","com","event-loop","unsupported","private-desktop","tray","access-denied","missing-path","database","installation-lock","panic","rust-error","window-timeout"}
+                locations={"main","native","backdrop","update_paths","updates","start_menu","local_reset_restart"}
+                valid_tags=names==["unknown"] or len(names)==len(set(names)) and all(n in tags for n in names)
+                valid_locations=match.group(3)=="unknown" or all(x.split(":",1)[0] in locations for x in match.group(3).split(">"))
+                if valid_tags and valid_locations and (match.group(2)=="unknown" or int(match.group(2))<=0xffffffff):
+                    print(line,flush=True)
 
 def guard_startup_helpers(source,phase):
     # The same exact byte/mode guard runs at authenticated preflight and
