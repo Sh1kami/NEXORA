@@ -33,19 +33,19 @@ jobs:
           $blob='d71ec0807978f926219b65bbb2eae05afdc0a370'
           $actual=(git rev-parse 'HEAD:packaging/rc6-isolation-preflight.ps1')
           if($LASTEXITCODE -ne 0 -or $actual -cne $blob) {throw 'script blob mismatch'}
+          $source=Join-Path $env:GITHUB_WORKSPACE 'packaging/rc6-isolation-preflight.ps1'
+          $lf='84d27fc4d530e1dbb97e55b9cd184513036810f416213d3312d9dfae7eba9960'
+          $crlf='cc34d50e50c461146f922ab80b9d7aa33fa73f603f5372b2056eae3ecfde7fbe'
+          $actualHash=(Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($actualHash -cne $lf -and $actualHash -cne $crlf) {throw ('unexpected checkout hash: '+$actualHash)}
+          $bytes=[IO.File]::ReadAllBytes($source)
+          if($actualHash -ceq $crlf) {
+            $utf8=[System.Text.UTF8Encoding]::new($false,$true)
+            $bytes=$utf8.GetBytes($utf8.GetString($bytes).Replace("`r`n","`n"))
+          }
           $file=Join-Path $env:RUNNER_TEMP 'rc6-isolation-preflight.exact.ps1'
-          if(Test-Path -LiteralPath $file) {throw 'unexpected existing exact script path'}
-          $p=New-Object System.Diagnostics.Process
-          $p.StartInfo.FileName=(Get-Command git.exe -CommandType Application).Source
-          $p.StartInfo.Arguments='cat-file blob '+$blob
-          $p.StartInfo.UseShellExecute=$false
-          $p.StartInfo.RedirectStandardOutput=$true
-          if(-not $p.Start()) {throw 'cannot read reviewed blob'}
           $out=[IO.File]::Open($file,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-          try {$p.StandardOutput.BaseStream.CopyTo($out)} finally {$out.Dispose()}
-          $p.WaitForExit()
-          if($p.ExitCode -ne 0) {throw 'git blob read failed'}
-          $p.Dispose()
-          if((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -cne '84d27fc4d530e1dbb97e55b9cd184513036810f416213d3312d9dfae7eba9960') {throw 'script hash mismatch'}
+          try {$out.Write($bytes,0,$bytes.Length)} finally {$out.Dispose()}
+          if((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -cne $lf) {throw 'script hash mismatch'}
           & $file
           if(-not $?) {exit 1}
