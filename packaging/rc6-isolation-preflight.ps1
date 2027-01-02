@@ -1,7 +1,7 @@
 # Synthetic hosted Windows isolation experiment. Never runs NEXORA or any real API.
 param([ValidateSet('controller','probe')][string]$Mode='controller',
       [string]$Root='',[string]$Phase='', [string]$ExpectedSid='',
-      [string]$EndpointFile='')
+      [string]$EndpointFile='', [string]$WfpFixture='', [string]$WfpExpectedSha256='')
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 function Need([bool]$Value,[string]$Category) { if(-not $Value){throw $Category} }
@@ -16,9 +16,17 @@ function Connect-Local([string]$Address,[int]$Port) {
     $client=[Net.Sockets.TcpClient]::new($ip.AddressFamily)
     try {
         $task=$client.ConnectAsync($ip,$Port)
-        if(-not $task.Wait(2000)){return $false}
-        return $client.Connected
-    } catch {return $false} finally {$client.Dispose()}
+        if(-not $task.Wait(2000)){return 'deadline'}
+        if($client.Connected){return 'connected'}
+        return 'unexpected'
+    } catch {
+        $cause=$_.Exception.GetBaseException()
+        if($cause -is [Net.Sockets.SocketException]){
+           if($cause.SocketErrorCode -eq [Net.Sockets.SocketError]::AccessDenied){return 'access-denied'}
+           if($cause.SocketErrorCode -eq [Net.Sockets.SocketError]::TimedOut){return 'timeout'}
+        }
+        return 'unexpected'
+    } finally {$client.Dispose()}
 }
 function DesktopWitness {
     Add-Type -TypeDefinition @'
@@ -89,6 +97,8 @@ if($Mode -ceq 'probe') {
             $ip=[Net.IPAddress]::Parse($r.address)
             Need (($r.name.EndsWith('4') -and $ip.AddressFamily -eq [Net.Sockets.AddressFamily]::InterNetwork) -or ($r.name.EndsWith('6') -and $ip.AddressFamily -eq [Net.Sockets.AddressFamily]::InterNetworkV6)) 'family'
             Need ([Net.IPAddress]::IsLoopback($ip) -eq $r.name.StartsWith('loop')) 'loopback mapping'
+            if($r.name -ceq 'loop4'){Need ($ip.Equals([Net.IPAddress]::Parse('127.0.0.1'))) 'loopback mapping'}
+            if($r.name -ceq 'loop6'){Need ($ip.Equals([Net.IPAddress]::Parse('::1'))) 'loopback mapping'}
             if(-not $r.name.StartsWith('loop')){
                 $family=if($r.name.EndsWith('4')){'IPv4'}else{'IPv6'}
                 $matches=@(Get-NetIPAddress -AddressFamily $family -AddressState Preferred | Where-Object {
@@ -101,10 +111,10 @@ if($Mode -ceq 'probe') {
             Need ($r.port -ge 1024 -and $r.port -le 65535) 'port'
             $results[$r.name]=Connect-Local $r.address $r.port
         }
-        Need ($results.loop4 -and $results.loop6) 'loopback unavailable'
-        if($Phase -ceq 'baseline'){Need ($results.local4 -and $results.local6) 'nonloopback baseline unavailable'}
-        else {Need (-not $results.local4 -and -not $results.local6) 'nonloopback block not witnessed'}
-        [ordered]@{schema=1;phase=$Phase;standard_user=$true;medium_integrity=$true;not_elevated=$true;default_desktop=$true;explorer_tray=$true;private_desktop_creation=$true;actual_profile=$true;hkcu_fixture=$true;runner_sentinel_denied=$true;fixture_acl=$true;loop4=$results.loop4;loop6=$results.loop6;local4=$results.local4;local6=$results.local6;session=[Diagnostics.Process]::GetCurrentProcess().SessionId} | ConvertTo-Json -Compress
+        Need ($results.loop4 -ceq 'connected' -and $results.loop6 -ceq 'connected') 'loopback unavailable'
+        if($Phase -ceq 'baseline'){Need ($results.local4 -ceq 'connected' -and $results.local6 -ceq 'connected') 'nonloopback baseline unavailable'}
+        else {Need ($results.local4 -cin @('access-denied') -and $results.local6 -cin @('access-denied')) 'nonloopback block not witnessed'}
+        [ordered]@{schema=2;phase=$Phase;standard_user=$true;medium_integrity=$true;not_elevated=$true;default_desktop=$true;explorer_tray=$true;private_desktop_creation=$true;actual_profile=$true;hkcu_fixture=$true;runner_sentinel_denied=$true;fixture_acl=$true;loop4=$results.loop4;loop6=$results.loop6;local4=$results.local4;local6=$results.local6;session=[Diagnostics.Process]::GetCurrentProcess().SessionId} | ConvertTo-Json -Compress
         exit 0
     } catch {
         $category=$_.Exception.Message
@@ -117,10 +127,10 @@ if($Mode -ceq 'probe') {
 Need (IsHosted) 'hosted context'
 Need ($env:GITHUB_SHA -cmatch '^[0-9a-f]{40}$' -and $env:GITHUB_SHA -ceq $env:APPROVED_CONTROLLER_SHA -and $env:GITHUB_SHA -ceq $env:GITHUB_WORKFLOW_SHA) 'approval'
 $controllerDesktop=DesktopWitness
-Need ($controllerDesktop.default -and $controllerDesktop.tray) 'controller interactive session'
+Need ($controllerDesktop.elevated -and $controllerDesktop.default -and $controllerDesktop.tray) 'controller interactive session'
 Write-Output ('CONTROLLER_ELEVATION actual='+$controllerDesktop.elevated.ToString().ToLowerInvariant())
 $stage='setup'
-$ok=$false;$clean=$false;$user=$null;$sid=$null;$base=$null;$children=@();$listeners=@();$ruleNames=@();$baseline=$null;$blocked=$null
+$ok=$false;$clean=$false;$user=$null;$sid=$null;$base=$null;$children=@();$listeners=@();$ruleNames=@();$baseline=$null;$blocked=$null;$wfp=$null;$wfpErr=$null;$wfpOut=$null;$wfpReady=$false
 $nonce=[Guid]::NewGuid().ToString('N')
 $account='NexQA'+$nonce.Substring(0,12)
 $runnerSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -140,6 +150,69 @@ function Set-ExactAcl([string]$Path,[string]$QaRights) {
     Set-Acl -LiteralPath $Path -AclObject $acl
     Need ((Get-Acl -LiteralPath $Path).AreAccessRulesProtected) 'acl inheritance'
 }
+function Witness-ProbeAccepts([string]$Which) {
+    Need ($listeners.Count -eq 4 -and $endpoints.Count -eq 4) 'listener count'
+    for($i=0;$i -lt $endpoints.Count;$i++){
+        $row=$endpoints[$i];$listener=$listeners[$i]
+        $count=0
+        while($listener.Pending()){
+           Need ($count -lt 4) 'unexpected connection backlog'
+           $accepted=$listener.AcceptTcpClient()
+           try{Need ($accepted.Client.LocalEndPoint.Equals($listener.LocalEndpoint)) 'wrong accepting listener';$count++}finally{$accepted.Dispose()}
+        }
+        $expected=if($Which -ceq 'baseline' -or $row.name.StartsWith('loop')){1}else{0}
+        Need ($count -eq $expected) 'unexpected accepted probe socket count'
+    }
+}
+function Witness-ControllerListeners {
+    Need ($listeners.Count -eq 4 -and $endpoints.Count -eq 4) 'listener count'
+    for($i=0;$i -lt $endpoints.Count;$i++){
+       $row=$endpoints[$i];$listener=$listeners[$i]
+       $ip=[Net.IPAddress]::Parse($row.address)
+       Need ($listener.Server.IsBound -and $listener.LocalEndpoint.Port -eq $row.port -and $listener.LocalEndpoint.Address.Equals($ip)) 'listener binding'
+       Need (-not $listener.Pending()) 'unexpected listener connection'
+       $client=[Net.Sockets.TcpClient]::new($ip.AddressFamily)
+       try{
+           $connect=$client.ConnectAsync($ip,$row.port)
+           Need ($connect.Wait(2000) -and $client.Connected) 'runner positive control'
+           $clock=[Diagnostics.Stopwatch]::StartNew()
+           while(-not $listener.Pending() -and $clock.ElapsedMilliseconds -lt 2000){Start-Sleep -Milliseconds 10}
+           Need ($listener.Pending()) 'runner listener did not witness socket'
+           $accepted=$listener.AcceptTcpClient()
+           try{
+               Need ($accepted.Client.RemoteEndPoint.Equals($client.Client.LocalEndPoint) -and $accepted.Client.LocalEndPoint.Equals($client.Client.RemoteEndPoint)) 'runner socket tuple'
+           }finally{$accepted.Dispose()}
+       }finally{$client.Dispose()}
+       Need (-not $listener.Pending()) 'unexpected listener connection'
+    }
+}
+function Start-WfpFixture {
+    $sealed=Join-Path $base 'sealed\wfp-fixture.exe'
+    Need ((Get-FileHash -LiteralPath $sealed -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $WfpExpectedSha256) 'wfp sealed hash'
+    $info=[Diagnostics.ProcessStartInfo]::new()
+    $info.FileName=$sealed;$info.Arguments="$account $sid";$info.WorkingDirectory="$base\sealed"
+    $info.UseShellExecute=$false;$info.RedirectStandardInput=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
+    $info.EnvironmentVariables.Clear()
+    foreach($key in @('SystemRoot','WINDIR','SystemDrive','RUNNER_ENVIRONMENT','RUNNER_OS','GITHUB_ACTIONS','GITHUB_REPOSITORY','GITHUB_REPOSITORY_ID','GITHUB_REF','GITHUB_EVENT_NAME','GITHUB_RUN_ATTEMPT','GITHUB_SHA','GITHUB_WORKFLOW_SHA','APPROVED_CONTROLLER_SHA')) {
+      $value=[Environment]::GetEnvironmentVariable($key);if($value){$info.EnvironmentVariables[$key]=$value}
+    }
+    # .NET Framework inherits Console.InputEncoding for redirected StandardInput.
+    # The helper's exact STOP+EOF protocol must never include an encoding preamble.
+    $inputEncoding=[Console]::InputEncoding
+    try{
+       [Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
+       $script:wfp=[Diagnostics.Process]::Start($info)
+    }finally{[Console]::InputEncoding=$inputEncoding}
+    $script:wfpErr=$wfp.StandardError.ReadToEndAsync()
+    $read=$wfp.StandardOutput.ReadLineAsync()
+    Need ($read.Wait(15000) -and -not $wfp.HasExited) 'wfp ready deadline or early exit'
+    Need ($read.Result -ceq 'WFP_READY count=4') 'wfp readiness'
+    $script:wfpOut=$wfp.StandardOutput.ReadToEndAsync()
+    $script:wfpReady=$true
+}
+function Assert-WfpAlive {
+    Need ($wfpReady -and $null -ne $wfp -and -not $wfp.HasExited) 'wfp lease lost'
+}
 function Run-Probe([string]$Which) {
     $info=[Diagnostics.ProcessStartInfo]::new()
     $info.FileName="$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -153,9 +226,23 @@ function Run-Probe([string]$Which) {
     }
     $info.EnvironmentVariables['PATH']="$env:SystemRoot\System32;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
     $info.EnvironmentVariables['TEMP']="$base\work";$info.EnvironmentVariables['TMP']="$base\work"
+    if($Which -ceq 'blocked'){Assert-WfpAlive}
     $process=[Diagnostics.Process]::Start($info);$script:children+=@($process)
     $out=$process.StandardOutput.ReadToEndAsync();$err=$process.StandardError.ReadToEndAsync()
-    Need ($process.WaitForExit(60000)) 'probe timeout'
+    if($Which -ceq 'blocked'){
+       $clock=[Diagnostics.Stopwatch]::StartNew()
+       try {
+          do {
+              Assert-WfpAlive
+              if($process.WaitForExit(100)){break}
+              Need ($clock.ElapsedMilliseconds -lt 60000) 'probe timeout'
+          } while($true)
+          Assert-WfpAlive
+       } catch {
+          if(-not $process.HasExited){$process.Kill();Need ($process.WaitForExit(5000)) 'probe kill on lease loss'}
+          throw
+       }
+    }else{Need ($process.WaitForExit(60000)) 'probe timeout'}
     Need ($out.Wait(3000) -and $err.Wait(3000) -and $out.Result.Length -le 4096 -and $err.Result.Length -le 4096) 'probe output'
     if($process.ExitCode -ne 0){
       $line=$out.Result.Trim()
@@ -166,9 +253,12 @@ function Run-Probe([string]$Which) {
     $r=$out.Result | ConvertFrom-Json
     $expected=@('schema','phase','standard_user','medium_integrity','not_elevated','default_desktop','explorer_tray','private_desktop_creation','actual_profile','hkcu_fixture','runner_sentinel_denied','fixture_acl','loop4','loop6','local4','local6','session')
     Need ((@($r.PSObject.Properties.Name | Sort-Object) -join ',') -ceq (@($expected | Sort-Object) -join ',')) 'probe schema'
-    Need ($r.schema -eq 1 -and $r.phase -ceq $Which -and $r.session -eq [Diagnostics.Process]::GetCurrentProcess().SessionId) 'session'
-    foreach($k in $expected | Where-Object {$_ -notin @('schema','phase','local4','local6','session')}){Need ($r.$k -is [bool] -and $r.$k) 'probe witness'}
-    foreach($k in @('local4','local6')){Need ($r.$k -is [bool] -and $r.$k -eq ($Which -ceq 'baseline')) 'network witness'}
+    Need ($r.schema -eq 2 -and $r.phase -ceq $Which -and $r.session -eq [Diagnostics.Process]::GetCurrentProcess().SessionId) 'session'
+    foreach($k in $expected | Where-Object {$_ -notin @('schema','phase','loop4','loop6','local4','local6','session')}){Need ($r.$k -is [bool] -and $r.$k) 'probe witness'}
+    foreach($k in @('loop4','loop6')){Need ($r.$k -ceq 'connected') 'network witness'}
+    foreach($k in @('local4','local6')){if($Which -ceq 'baseline'){Need ($r.$k -ceq 'connected') 'network witness'}else{Need ($r.$k -cin @('access-denied')) 'network witness'}}
+    Witness-ProbeAccepts $Which
+    Write-Host ('LOCAL_TCP phase='+$Which+' loop4='+$r.loop4+' loop6='+$r.loop6+' local4='+$r.local4+' local6='+$r.local6)
     return $r
 }
 try {
@@ -178,6 +268,8 @@ try {
     Need (-not (Get-LocalUser -Name $account -ErrorAction SilentlyContinue)) 'account collision'
     $user=New-LocalUser -Name $account -Password $password -Description 'Disposable Nexora synthetic hosted preflight'
     $sid=$user.SID.Value
+    $admins=Get-LocalGroup -SID ([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+    Need (@(Get-LocalGroupMember -Group $admins | Where-Object {$_.SID.Value -ceq $sid}).Count -eq 0) 'fixture must not have admin membership'
     $usersGroup=Get-LocalGroup -SID ([Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'))
     $member=@(Get-LocalGroupMember -Group $usersGroup | Where-Object {$_.SID.Value -ceq $sid})
     if($member.Count -eq 0){Add-LocalGroupMember -Group $usersGroup -Member $user}
@@ -193,6 +285,14 @@ try {
     [IO.File]::WriteAllText("$base\sealed\runner-sentinel.txt",'synthetic secret sentinel')
     Copy-Item -LiteralPath $PSCommandPath -Destination "$base\control\probe.ps1"
     Need ((Get-FileHash -LiteralPath $PSCommandPath).Hash -ceq (Get-FileHash -LiteralPath "$base\control\probe.ps1").Hash) 'script copy'
+    Need ($account -cmatch '^NexQA[0-9a-f]{12}$' -and $sid -cmatch '^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+$') 'wfp scope'
+    Need ($WfpFixture -and $WfpFixture -ceq (Join-Path (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path 'rc6-wfp-fixture.exe')) 'wfp exact path'
+    $exe=Get-Item -LiteralPath $WfpFixture
+    Need (-not ($exe.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $exe.Length -gt 0) 'wfp artifact'
+    Need ($WfpExpectedSha256 -cmatch '^[a-f0-9]{64}$' -and (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $WfpExpectedSha256) 'wfp provenance hash'
+    $sealed=Join-Path $base 'sealed\wfp-fixture.exe'
+    Copy-Item -LiteralPath $exe.FullName -Destination $sealed
+    Need ((Get-FileHash -LiteralPath $sealed).Hash -ceq (Get-FileHash -LiteralPath $exe.FullName).Hash) 'wfp copy'
     # Only listeners on addresses assigned locally to this disposable VM.
     $stage='local-fixture'
     $v4=@(Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred | Where-Object {$_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*'} | Sort-Object InterfaceIndex)
@@ -209,7 +309,7 @@ try {
        $endpoints+=@([ordered]@{name=$name;address=$ip.ToString();port=$listener.LocalEndpoint.Port})
     }
     ConvertTo-Json -InputObject ([ordered]@{schema=1;endpoints=$endpoints}) -Depth 5 -Compress | Set-Content -LiteralPath "$base\control\endpoints.json" -Encoding UTF8
-    $stage='baseline';$baseline=Run-Probe 'baseline'
+    $stage='baseline';Witness-ControllerListeners;$baseline=Run-Probe 'baseline';Witness-ControllerListeners
     $profileEntry="HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
     Need (Test-Path -LiteralPath $profileEntry) 'profile SID missing'
     Need (-not (Test-Path -LiteralPath 'HKCU:\Software\NexoraSyntheticIsolation')) 'runner HKCU contamination'
@@ -230,7 +330,8 @@ try {
        $filter=$rule | Get-NetFirewallAddressFilter
        Need (@($filter.RemoteAddress).Count -ge 4 -and -not ($filter.RemoteAddress -contains 'Any')) 'effective addresses'
     }
-    $stage='blocked';$blocked=Run-Probe 'blocked'
+    $stage='wfp';Start-WfpFixture;Assert-WfpAlive
+    $stage='blocked';Witness-ControllerListeners;Assert-WfpAlive;$blocked=Run-Probe 'blocked';Assert-WfpAlive;Witness-ControllerListeners;Assert-WfpAlive
     $ok=$true
 } catch {Write-Output ('ISOLATION_PREFLIGHT_FAILED stage='+$stage)}
 finally {
@@ -240,6 +341,12 @@ finally {
     foreach($l in $listeners){try{$l.Stop()}catch{$clean=$false}}
     # Keep the firewall in force until processes/profile/account are gone.
     if($sid){
+       try{
+         # Only read inventory; never terminate arbitrary processes by name.
+         $fullName=$env:COMPUTERNAME+'\'+$account
+         $owners=@(Get-Process -IncludeUserName -ErrorAction Stop | Where-Object {$_.UserName -ieq $fullName})
+         Need ($owners.Count -eq 0) 'synthetic user processes remain'
+       }catch{$clean=$false}
        try {
          $profile=Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" -ErrorAction Stop
          if($profile){Need (-not $profile.Loaded) 'profile loaded';$profile | Remove-CimInstance}
@@ -250,14 +357,26 @@ finally {
          Need (-not (Get-LocalUser -SID ([Security.Principal.SecurityIdentifier]::new($sid)) -ErrorAction SilentlyContinue)) 'account cleanup'
        } catch {$clean=$false}
     }
-    foreach($n in $ruleNames){try {
+    if($null -ne $wfp){
+      try{
+        Assert-WfpAlive
+        $wfp.StandardInput.WriteLine('STOP');$wfp.StandardInput.Close()
+        Need ($wfp.WaitForExit(10000)) 'wfp stop timeout'
+        Need ($wfpOut.Wait(3000) -and $wfpErr.Wait(3000)) 'wfp cleanup output'
+        Need ($wfp.ExitCode -eq 0 -and $wfpOut.Result.Trim() -ceq 'WFP_CLEANED count=4' -and $wfpErr.Result.Length -eq 0) 'wfp cleanup proof'
+      }catch{
+        $clean=$false
+        try{if(-not $wfp.HasExited){$wfp.Kill();[void]$wfp.WaitForExit(5000)}}catch{}
+      }finally{$wfp.Dispose()}
+    }
+    if($clean){foreach($n in $ruleNames){try {
       if(Get-NetFirewallRule -Name $n -ErrorAction SilentlyContinue){Remove-NetFirewallRule -Name $n -ErrorAction Stop}
       Need (-not (Get-NetFirewallRule -Name $n -ErrorAction SilentlyContinue)) 'rule cleanup'
-    }catch{$clean=$false}}
+    }catch{$clean=$false}}}
     try {if($base -and (Test-Path -LiteralPath $base)){Remove-Item -LiteralPath $base -Recurse -Force;Need (-not (Test-Path -LiteralPath $base)) 'fixture cleanup'}}catch{$clean=$false}
     if(-not $clean){Write-Output 'ISOLATION_PREFLIGHT_FAILED stage=cleanup'}
 }
 Need ($ok -and $clean) 'synthetic isolation preflight incomplete'
 # Do not call this a WebView2 test or general egress proof. The local canary may be bypassed
 # by Windows loopback semantics, and broker traffic is not exercised.
-Write-Output 'SYNTHETIC_PREFLIGHT_PASS account_desktop_acl_local_tcp_ipv4_ipv6=true cleanup=true webview2=false broker_containment=false release_gate=red'
+Write-Output 'SYNTHETIC_PREFLIGHT_PASS account_desktop_acl_local_tcp_ipv4_ipv6=true wfp_dynamic_fixture=true cleanup=true webview2=false broker_containment=false release_gate=red'

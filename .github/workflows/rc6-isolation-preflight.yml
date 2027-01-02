@@ -22,7 +22,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          sparse-checkout: packaging/rc6-isolation-preflight.ps1
+          sparse-checkout: |
+            packaging/rc6-isolation-preflight.ps1
+            packaging/rc6-wfp-fixture.cpp
+            packaging/wfp_scope.h
           sparse-checkout-cone-mode: false
       - name: Synthetic fixture only (no product, no credentials, no upload)
         shell: powershell
@@ -30,12 +33,12 @@ jobs:
           $ErrorActionPreference='Stop'
           Remove-Item Env:GH_TOKEN,Env:GITHUB_TOKEN,Env:ACTIONS_RUNTIME_TOKEN,Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -ErrorAction SilentlyContinue
           # Checkout filters can transform CRLF on Windows. Execute only the reviewed Git bytes.
-          $blob='f44b8d120bd2bea6868122396c45386d7243b635'
+          $blob='0c5ab13eb6c63459d1b0d703d61677e053881248'
           $actual=(git rev-parse 'HEAD:packaging/rc6-isolation-preflight.ps1')
           if($LASTEXITCODE -ne 0 -or $actual -cne $blob) {throw 'script blob mismatch'}
           $source=Join-Path $env:GITHUB_WORKSPACE 'packaging/rc6-isolation-preflight.ps1'
-          $lf='f10dbdf2930575c4ebece91d2f327c83583524ff9fd7418c2742f64b70a9c932'
-          $crlf='2a76025ad062c1c0f2eb653f28f6a6fba341fa4edc251c6219496a54424c0c1a'
+          $lf='eee8ce497848aa2b8339020c3546e173154510864375b888f5f0a0fa0fce84ea'
+          $crlf='c350de2aece44fce6945c277c13b22c90bf0c8378da2fae313fd990053914461'
           $actualHash=(Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
           if($actualHash -cne $lf -and $actualHash -cne $crlf) {throw ('unexpected checkout hash: '+$actualHash)}
           $bytes=[IO.File]::ReadAllBytes($source)
@@ -47,5 +50,53 @@ jobs:
           $out=[IO.File]::Open($file,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
           try {$out.Write($bytes,0,$bytes.Length)} finally {$out.Dispose()}
           if((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -cne $lf) {throw 'script hash mismatch'}
-          & $file
+          # Native helper is compiled from independently pinned source bytes on Microsoft-hosted Windows only.
+          $nativeDir=Join-Path $env:RUNNER_TEMP 'rc6-wfp-native-exact'
+          if(Test-Path -LiteralPath $nativeDir){throw 'native source collision'}
+          New-Item -ItemType Directory -Path $nativeDir | Out-Null
+          function Copy-ExactSource([string]$name,[string]$blob,[string]$lf,[string]$crlf){
+            if($name -cnotin @('rc6-wfp-fixture.cpp','wfp_scope.h')){throw 'unexpected native source'}
+            $actual=(git rev-parse ('HEAD:packaging/'+$name))
+            if($LASTEXITCODE -ne 0 -or $actual -cne $blob){throw 'native source blob mismatch'}
+            $source=Join-Path $env:GITHUB_WORKSPACE ('packaging/'+$name)
+            $hash=(Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
+            if($hash -cne $lf -and $hash -cne $crlf){throw 'native checkout hash mismatch'}
+            $bytes=[IO.File]::ReadAllBytes($source)
+            if($hash -ceq $crlf){
+              $utf8=[Text.UTF8Encoding]::new($false,$true)
+              $bytes=$utf8.GetBytes($utf8.GetString($bytes).Replace("`r`n","`n"))
+            }
+            $dest=Join-Path $nativeDir $name
+            $handle=[IO.File]::Open($dest,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            try{$handle.Write($bytes,0,$bytes.Length)}finally{$handle.Dispose()}
+            if((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant() -cne $lf){throw 'native exact hash mismatch'}
+          }
+          Copy-ExactSource 'rc6-wfp-fixture.cpp' '238734c989d64c86ded90b22958dac4cd1de31a6' '18f8a535905ec140217fce0d8934b6f74727e3f655c2af73e8405310c43405ae' '842b242c8a7df29322a6ee4697a6c66e9b2ed7970ee2702ad9bb90f54d8ee433'
+          Copy-ExactSource 'wfp_scope.h' '218bb6680b7f91c44dd26a69cb0a5262278bccfd' '4d67241230213a2af1cc60cea353af3ad2c9751adc4211f99707a9cb98c765b2' '6f686d6ead1fcddaecb354c8b12c1458e189abf6949d2b62a5f52504d196fea3'
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if(-not (Test-Path -LiteralPath $vswhere -PathType Leaf)){throw 'VS lookup missing'}
+          $vs=@(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
+          if($LASTEXITCODE -ne 0 -or $vs.Count -ne 1){throw 'VS installation missing'}
+          $vcvars=Join-Path $vs[0] 'VC\Auxiliary\Build\vcvars64.bat'
+          if(-not (Test-Path -LiteralPath $vcvars -PathType Leaf)){throw 'MSVC setup missing'}
+          $exe=Join-Path $env:RUNNER_TEMP 'rc6-wfp-fixture.exe'
+          if(Test-Path -LiteralPath $exe){throw 'native artifact collision'}
+          $cpp=Join-Path $nativeDir 'rc6-wfp-fixture.cpp'
+          $obj=Join-Path $nativeDir 'fixture.obj'
+          # Use a fixed compile script. No downloaded source/dependencies/toolchain.
+          $cmd=Join-Path $nativeDir 'compile.cmd'
+          $commands=@(
+            '@echo off',
+            ('call "'+$vcvars+'"'),
+            'if errorlevel 1 exit /b 1',
+            ('cl.exe /nologo /MT /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE "'+$cpp+'" /Fo"'+$obj+'" /Fe"'+$exe+'" /link /INCREMENTAL:NO'),
+            'exit /b %errorlevel%'
+          )
+          $commands | Set-Content -LiteralPath $cmd -Encoding ascii
+          & "$env:SystemRoot\System32\cmd.exe" /d /c $cmd
+          if($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe -PathType Leaf)){throw 'native Windows SDK compile failed'}
+          $builtHash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($builtHash -cnotmatch '^[a-f0-9]{64}$'){throw 'native output hash'}
+          Write-Host 'WFP_NATIVE_COMPILE_PASS'
+          & $file -WfpFixture $exe -WfpExpectedSha256 $builtHash
           if(-not $?) {exit 1}
