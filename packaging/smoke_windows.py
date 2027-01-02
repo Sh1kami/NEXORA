@@ -15,6 +15,14 @@ import time
 import uuid
 import winreg
 
+# Same synthetic, local-only fixture accepted by the RC5 native gate.
+FIXTURE_PREFS = {
+    "ui_locale": "ru", "active_server": "Phoenix", "profile_nickname": "Installer QA",
+    "cloud_disabled": "1", "cloud_prompt_dismissed": "1",
+    "updates_start": "0", "updates_background": "0", "close_to_tray": "0",
+    "game_hotkey": "", "game_processes": "nexora-qa-never-game.exe", "ui_fx_enabled": "0",
+}
+
 kernel = c.WinDLL("kernel32", use_last_error=True)
 user = c.WinDLL("user32", use_last_error=True)
 psapi = c.WinDLL("psapi", use_last_error=True)
@@ -410,10 +418,47 @@ def run_app(desktop, exe, widget_titles=(), click_through=None, environment=None
             assert extended & 0x0008  # WS_EX_TOPMOST
         if widget_titles:
             hwnd = windows[widget_titles[-1]]
-            width, height = assert_auxiliary(hwnd)
-            check(set_position(hwnd, None, 0, 0, width + 40, height + 20, 0x0016))
-            time.sleep(.4)
-            assert assert_auxiliary(hwnd) == (width + 40, height + 20)
+            previous_dpi = set_thread_dpi(c.c_void_p(-4))
+            check(previous_dpi)
+            try:
+                before = assert_auxiliary(hwnd)
+                width, height = before
+                dpi_for_window = bind(user, "GetDpiForWindow", w.UINT, w.HWND)
+                dpi = dpi_for_window(hwnd)
+                assert dpi > 0
+                assert all(abs(a-b) <= 1 for a, b in zip(before, (round(340*dpi/96), round(230*dpi/96))))
+                style = window_style(hwnd, -16)
+                extended_style = window_style(hwnd, -20)
+                assert not style & 0x00040000
+                initial = w.RECT()
+                check(get_rect(hwnd, c.byref(initial)))
+                wanted = (width + 40, height + 20)
+                check(set_position(hwnd, None, 0, 0, *wanted, 0x0016))
+                returned = time.monotonic()
+                samples = {}
+                for milliseconds in (0, 100, 400, 1000, 2000):
+                    remaining = returned + milliseconds / 1000 - time.monotonic()
+                    if remaining > 0:
+                        time.sleep(remaining)
+                    bounds = w.RECT()
+                    check(get_rect(hwnd, c.byref(bounds)))
+                    actual = (bounds.right - bounds.left, bounds.bottom - bounds.top)
+                    samples[milliseconds] = actual
+                    if all(0 < n <= 32768 for n in (*before, *wanted, *actual, dpi)):
+                        print(f"WIDGET_GEOMETRY owner=goals at_ms={milliseconds} dpi={dpi} before={width}x{height} requested={wanted[0]}x{wanted[1]} actual={actual[0]}x{actual[1]}", flush=True)
+                    assert (bounds.left, bounds.top) == (initial.left, initial.top)
+                    assert dpi_for_window(hwnd) == dpi
+                    assert window_style(hwnd, -16) == style
+                    assert window_style(hwnd, -20) == extended_style
+                    if milliseconds in (400, 2000):
+                        assert milliseconds-2 <= round((time.monotonic()-returned)*1000) <= milliseconds+250
+                        assert assert_auxiliary(hwnd) == actual
+                # Preserve the original 400ms condition and add the settled
+                # 2s observation: actual RC4 and RC5 both enlarged.
+                assert samples[400] == wanted
+                assert samples[2000] == wanted
+            finally:
+                set_thread_dpi(previous_dpi)
         if measure:
             time.sleep(2)
             sample_started = time.perf_counter()
@@ -492,14 +537,12 @@ def seed_upgrade_state(database):
     account = str(uuid.uuid4())
     with closing(sqlite3.connect(database)) as db, db:
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        db.executemany("INSERT OR REPLACE INTO local_settings(key,value) VALUES(?,?)", [
-            ("active_server", "QA upgrade"), ("profile_nickname", "Upgrade profile"),
-            ("ui_advanced", "1"), ("game_hotkey", ""),
-        ])
+        db.executemany("INSERT OR REPLACE INTO local_settings(key,value) VALUES(?,?)",
+                       {**FIXTURE_PREFS, "profile_nickname": "Upgrade profile", "ui_advanced": "1"}.items())
         db.execute("INSERT INTO accounts(id,server,name,available,balance) VALUES(?, ?, ?, 1, 500)",
-                   (account, "QA upgrade", "Bank"))
+                   (account, "Phoenix", "Bank"))
         db.execute("INSERT INTO entries(id,server,kind,amount,credit,date,category,comment) "
-                   "VALUES(?, ?, 1, 500, ?, 0, '', '')", (str(uuid.uuid4()), "QA upgrade", account))
+                   "VALUES(?, ?, 1, 500, ?, 0, '', '')", (str(uuid.uuid4()), "Phoenix", account))
     return account, version
 
 
@@ -567,10 +610,11 @@ def verify_migration(desktop, dist, temp, schema):
         scripts = ["schema.sql", *(f"schema_v{version}.sql" for version in range(2, 14))]
         for name in scripts:
             db.executescript((sql / name).read_text(encoding="utf-8"))
-        db.execute("INSERT INTO accounts(id,server,name,available,balance) VALUES(?, 'QA', 'Bank', 1, 500)",
+        db.executemany("INSERT OR REPLACE INTO local_settings(key,value) VALUES(?,?)", FIXTURE_PREFS.items())
+        db.execute("INSERT INTO accounts(id,server,name,available,balance) VALUES(?, 'Phoenix', 'Bank', 1, 500)",
                    (account,))
         db.execute("INSERT INTO entries(id,server,kind,amount,credit,date,category,comment) "
-                   "VALUES(?, 'QA', 1, 500, ?, 0, '', '')", (str(uuid.uuid4()), account))
+                   "VALUES(?, 'Phoenix', 1, 500, ?, 0, '', '')", (str(uuid.uuid4()), account))
     exe = Path(shutil.copy2(dist / "Nexora.exe", prior))
     run_app(desktop, exe, measure=False)
     backup, = storage.rglob("before-v13-*.sqlite3")
@@ -677,12 +721,19 @@ def main():
             shutil.copy2(dist / name, temp)
         main_window = run_app(desktop, exe)
         database = fresh_ledger(temp)
-        with closing(sqlite3.connect(database)) as db, db:
+        if database.with_name("legal-library.sqlite3").exists():
+            with closing(sqlite3.connect(database.with_name("legal-library.sqlite3").as_uri()+"?mode=ro", uri=True)) as library:
+                assert library.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+                assert library.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='documents'").fetchone() == (1,)
+        with closing(sqlite3.connect(database.as_uri()+"?mode=rw", uri=True)) as db, db:
             assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             schema = db.execute("PRAGMA user_version").fetchone()[0]
-            db.execute("INSERT INTO local_settings(key,value) VALUES('active_server','QA')")
-            config = dict(enabled=True, pinned=True, passthrough=False, framed=True,
-                          opacity=245, zoom=1.0, size=[400, 220], position=None)
+            assert schema == 21, "Current reviewed ledger schema differs"
+            assert {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")} >= {"accounts", "entries", "local_settings", "cloud_identity"}
+            assert db.execute("SELECT COUNT(*) FROM cloud_identity").fetchone() == (0,)
+            db.executemany("INSERT OR REPLACE INTO local_settings(key,value) VALUES(?,?)", FIXTURE_PREFS.items())
+            config = dict(enabled=True, pinned=True, passthrough=False, background=True, outline=True, blur=None,
+                          opacity=245, zoom=1.0, size=[340, 230], position=None)
             layout = [dict(config, passthrough=True), config]
             db.execute("INSERT OR REPLACE INTO local_settings(key,value) VALUES('widgets_layout',?)",
                        (json.dumps(layout),))
